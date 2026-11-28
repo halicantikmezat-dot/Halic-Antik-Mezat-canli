@@ -1,0 +1,710 @@
+"""Tek platform işçisi. Her süreç bir platformdur; başka platformun portuna bağlanmaz.
+
+Yorumlar bu süreçte veritabanına yazılmaz. Mevcut havuz kapısına HTTP ile bırakılır.
+"""
+
+import argparse
+import json
+import os
+import re
+import subprocess
+import sys
+import threading
+import time
+from collections import deque
+
+KOK = os.path.dirname(os.path.abspath(__file__))
+FLASK_PORT = int(os.environ.get("PORT") or os.environ.get("FLASK_PORT") or 5000)
+BOT_PORT = int(os.environ.get("BOT_PORT") or 5005)
+
+TARAYICI = {
+    "facebook": {"port": 9223, "profil": "fb_profile"},
+    "instagram": {"port": 9224, "profil": "instagram_profile"},
+}
+
+_DURUM_YOL = ""
+_DUR_YOL = ""
+_KILIT = threading.Lock()
+_SON = {"durum": "baglaniyor", "mesaj": "", "son_yorum": "", "isci_pid": os.getpid()}
+
+
+def _simdi():
+    return time.strftime("%Y-%m-%d %H:%M:%S")
+
+
+def _durum_dok():
+    if not _DURUM_YOL:
+        return
+    with _KILIT:
+        paket = dict(_SON)
+        gecici = _DURUM_YOL + ".tmp"
+        try:
+            os.makedirs(os.path.dirname(_DURUM_YOL), exist_ok=True)
+            with open(gecici, "w", encoding="utf-8") as dosya:
+                json.dump(paket, dosya, ensure_ascii=False)
+            os.replace(gecici, _DURUM_YOL)
+        except Exception:
+            pass
+
+
+def durum_yaz(durum, mesaj="", **ek):
+    with _KILIT:
+        _SON["durum"] = durum
+        _SON["mesaj"] = str(mesaj or "")[:240]
+        _SON["nabiz"] = time.time()
+        _SON["isci_pid"] = os.getpid()
+        _SON.update(ek)
+    _durum_dok()
+
+
+def dur_istendi():
+    return bool(_DUR_YOL and os.path.exists(_DUR_YOL))
+
+
+def _bekle(saniye):
+    son = time.time() + float(saniye)
+    while time.time() < son:
+        if dur_istendi():
+            return True
+        time.sleep(0.2)
+    return dur_istendi()
+
+
+def _kalp():
+    while not dur_istendi():
+        with _KILIT:
+            _SON["nabiz"] = time.time()
+            _SON["isci_pid"] = os.getpid()
+        _durum_dok()
+        time.sleep(2)
+
+
+def _post(url, payload):
+    def _gonder():
+        try:
+            import requests
+
+            requests.post(url, json=payload, timeout=0.8)
+        except Exception:
+            pass
+
+    threading.Thread(target=_gonder, daemon=True).start()
+
+
+def yorum_birak(platform, kullanici, metin):
+    """Yorumu mevcut havuz kapısına ve spiker kuyruğuna bırakır."""
+    metin = str(metin or "").strip()
+    kullanici = str(kullanici or "İzleyici").strip()[:80] or "İzleyici"
+    if len(metin) < 2:
+        return
+    kucuk = metin.lower()
+    if any(parca in kucuk for parca in ("hemen al", "aldım", "aldim", "aldık")):
+        _post(
+            "http://127.0.0.1:%s/api/hemen-al-tetikle" % FLASK_PORT,
+            {"platform": platform, "username": kullanici},
+        )
+        durum_yaz(_SON.get("durum") or "bagli", _SON.get("mesaj") or "", son_yorum=_simdi())
+        return
+    anahtar = str(platform or "").strip().lower()
+    if anahtar in ("facebook", "instagram"):
+        _post(
+            "http://127.0.0.1:%s/api/canli-havuz/meta-webhook" % FLASK_PORT,
+            {"platform": anahtar, "kullanici": kullanici, "mesaj": metin[:500]},
+        )
+    else:
+        _post(
+            "http://127.0.0.1:%s/api/canli-yayin/webhook-yorum" % FLASK_PORT,
+            {"platform": anahtar, "kullanici": kullanici, "mesaj": metin[:500]},
+        )
+    _post(
+        "http://127.0.0.1:%s/canli_yorum" % BOT_PORT,
+        {"platform": platform, "user": kullanici, "comment": metin[:500]},
+    )
+    durum_yaz(_SON.get("durum") or "bagli", _SON.get("mesaj") or "", son_yorum=_simdi())
+
+
+def _taze_mi(hafiza, kume, kimlik):
+    if kimlik in kume:
+        return False
+    if len(hafiza) >= 2500:
+        kume.discard(hafiza.popleft())
+    hafiza.append(kimlik)
+    kume.add(kimlik)
+    return True
+
+
+def _chrome_yolu():
+    adaylar = [
+        os.environ.get("CHROME_PATH") or "",
+        r"C:\Program Files\Google\Chrome\Application\chrome.exe",
+        r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",
+    ]
+    for yol in adaylar:
+        if yol and os.path.isfile(yol):
+            return yol
+    return ""
+
+
+def _port_acik(port):
+    import socket
+
+    bag = socket.socket()
+    bag.settimeout(0.4)
+    try:
+        bag.connect(("127.0.0.1", int(port)))
+        return True
+    except OSError:
+        return False
+    finally:
+        bag.close()
+
+
+def _adres(platform, hedef):
+    metin = str(hedef or "").strip()
+    if metin.lower().startswith("http://") or metin.lower().startswith("https://"):
+        return metin
+    temiz = metin.lstrip("@").strip("/")
+    if platform == "facebook":
+        return "https://www.facebook.com/" + temiz
+    if platform == "instagram":
+        return "https://www.instagram.com/" + temiz + "/"
+    return metin
+
+
+def _oturum_yok(driver, platform):
+    try:
+        adres = str(driver.current_url or "").lower()
+    except Exception:
+        return False
+    if platform == "instagram":
+        return "accounts/login" in adres or "/accounts/login" in adres
+    if platform == "facebook":
+        return "/login" in adres or "checkpoint" in adres
+    return False
+
+
+def chrome_hazirla(platform, hedef):
+    """Yalnızca bu platformun profilini ve debug kapısını açar. Sekme gezmez."""
+    ayar = TARAYICI[platform]
+    port = int(ayar["port"])
+    if port == 9222:
+        raise RuntimeError("Ortak 9222 kapısı kullanılmaz.")
+    profil = os.path.join(KOK, ayar["profil"])
+    os.makedirs(profil, exist_ok=True)
+    adres = _adres(platform, hedef)
+    bizim = False
+    chrome_pid = 0
+    if not _port_acik(port):
+        yol = _chrome_yolu()
+        if not yol:
+            raise RuntimeError("Chrome bulunamadı.")
+        gunluk = open(
+            os.path.join(os.path.dirname(_DURUM_YOL), platform + "-chrome.log"),
+            "ab",
+        )
+        surec = subprocess.Popen(
+            [
+                yol,
+                "--remote-debugging-port=%s" % port,
+                "--remote-debugging-address=127.0.0.1",
+                "--user-data-dir=%s" % profil,
+                "--remote-allow-origins=*",
+                "--no-first-run",
+                "--no-default-browser-check",
+                "--new-window",
+                adres,
+            ],
+            stdout=gunluk,
+            stderr=subprocess.STDOUT,
+        )
+        bizim = True
+        chrome_pid = int(surec.pid or 0)
+        durum_yaz("baglaniyor", "Chrome açılıyor", chrome_pid=chrome_pid, chrome_bizim=True, port=port)
+        acildi = False
+        for _ in range(40):
+            if dur_istendi():
+                return None
+            if _port_acik(port):
+                acildi = True
+                break
+            if surec.poll() is not None:
+                break
+            time.sleep(0.5)
+        if not acildi:
+            raise RuntimeError(
+                "Chrome açılmadı. %s başka bir penceredeyse o profili kullanan Chrome'u kapatın."
+                % ayar["profil"]
+            )
+    else:
+        durum_yaz("baglaniyor", "Mevcut pencereye bağlanılıyor", port=port, chrome_bizim=False)
+
+    from selenium import webdriver
+    from selenium.webdriver.chrome.options import Options
+
+    secenek = Options()
+    secenek.add_experimental_option("debuggerAddress", "127.0.0.1:%s" % port)
+    driver = webdriver.Chrome(options=secenek)
+    try:
+        driver.set_page_load_timeout(45)
+    except Exception:
+        pass
+    try:
+        driver.get(adres)
+    except Exception as hata:
+        durum_yaz("baglaniyor", "Sayfa yenileniyor: " + str(hata)[:120], chrome_pid=chrome_pid, chrome_bizim=bizim, port=port)
+    durum_yaz(
+        "baglaniyor",
+        "Sayfa açıldı",
+        chrome_pid=chrome_pid,
+        chrome_bizim=bizim,
+        port=port,
+    )
+    return driver
+
+
+def _facebook_yorumlari(driver):
+    from selenium.webdriver.common.by import By
+
+    gecersiz = {
+        "yanıtla", "gizle", "sabitle", "beğen", "paylaş", "yorumlar", "yorum yaz...",
+        "özellik kontrol listesi", "en alakalı", "tüm yorumlar", "top comments",
+        "canlı videoyu öne çıkar", "videodan bir klip oluştur", "soru", "şıklar",
+        "canlı", "istatistikler", "paneli gör", "canlı gösterge paneli",
+        "hedefleri hedefler", "etkileşimi artırmak", "görüldü", "kurallar",
+    }
+    satirlar = driver.find_elements(By.XPATH, "//div[@role='article'] | //div[@role='feed']//div")
+    if not satirlar:
+        satirlar = driver.find_elements(
+            By.XPATH,
+            "//div[contains(@aria-label, 'Yorumlar') or contains(@aria-label, 'Comments')]//div[@dir='auto']",
+        )
+    bulunan = []
+    for satir in satirlar:
+        metin = (satir.text or "").strip()
+        if not metin or len(metin) < 2:
+            continue
+        parcalar = [
+            p.strip()
+            for p in metin.split("\n")
+            if p.strip()
+            and p.strip().lower() not in gecersiz
+            and not re.match(r"^\d+\s*(?:d|sn|s|dk|m|h)$", p.strip().lower())
+        ]
+        kullanici = ""
+        mesaj = ""
+        if len(parcalar) >= 2:
+            kullanici = parcalar[0]
+            aday = [
+                x
+                for x in parcalar[1:]
+                if x.lower() not in gecersiz and not re.match(r"^\d+\s*(?:d|sn|s|dk|m|h)$", x.lower())
+            ]
+            if aday:
+                mesaj = " ".join(aday)
+        elif len(parcalar) == 1 and ":" in parcalar[0]:
+            kullanici, mesaj = [parca.strip() for parca in parcalar[0].split(":", 1)]
+        if not kullanici or not mesaj:
+            continue
+        if "haliç antik" in kullanici.lower() or "facebook" in kullanici.lower():
+            continue
+        bulunan.append((kullanici, mesaj))
+    return bulunan
+
+
+_IG_JS = r"""
+let sonuclar = [];
+let yanitlar = Array.from(document.querySelectorAll('*')).filter(
+    el => el.children.length === 0 && (el.innerText || '').trim().toLowerCase() === 'yanıtla'
+);
+for (let y of yanitlar) {
+    let blok = y.parentElement;
+    for (let i = 0; i < 4; i++) {
+        if (blok && blok.parentElement) {
+            let metin = blok.parentElement.innerText || '';
+            let sayi = (metin.match(/Yanıtla/g) || []).length;
+            if (sayi > 1) break;
+            blok = blok.parentElement;
+        }
+    }
+    if (blok) {
+        let hamSatir = (blok.innerText || '').split('\n').map(s => s.trim()).filter(
+            s => s.length > 0 && s.toLowerCase() !== 'yanıtla' && s !== '...' && s !== '…'
+        );
+        if (hamSatir.length > 0) sonuclar.push(hamSatir[0]);
+    }
+}
+return sonuclar;
+"""
+
+
+def _instagram_yorumlari(driver):
+    ham = driver.execute_script(_IG_JS) or []
+    bulunan = []
+    for satir in ham:
+        metin = str(satir or "").strip()
+        if len(metin) < 2:
+            continue
+        eslesen = re.match(r"^([a-zA-Z0-9_\.]+)[\s:]+(.+)$", metin)
+        if eslesen:
+            kullanici, mesaj = eslesen.group(1).strip(), eslesen.group(2).strip()
+        else:
+            parcalar = metin.split(maxsplit=1)
+            if len(parcalar) != 2:
+                continue
+            kullanici, mesaj = parcalar[0].strip(), parcalar[1].strip()
+        mesaj = re.sub(r"[\s\.\…]+$", "", mesaj).strip()
+        if not mesaj:
+            continue
+        if any(ign in kullanici.lower() for ign in ("halic", "haliç", "hamdullah", "moderatör", "canlı")):
+            continue
+        if mesaj.lower() in (".", "..", "...", "…", "yanıtla", "katıldı"):
+            continue
+        bulunan.append((kullanici, mesaj))
+    return bulunan
+
+
+def tarayici_dongu(platform, hedef):
+    hafiza = deque()
+    kume = set()
+    driver = chrome_hazirla(platform, hedef)
+    if driver is None:
+        return
+    okuyucu = _facebook_yorumlari if platform == "facebook" else _instagram_yorumlari
+    hata_sayisi = 0
+    try:
+        while not dur_istendi():
+            try:
+                if _oturum_yok(driver, platform):
+                    durum_yaz("hata", "oturum gerekli")
+                    hata_sayisi = 0
+                    if _bekle(2):
+                        break
+                    continue
+                if _SON.get("durum") != "bagli":
+                    durum_yaz("bagli", "Sohbet bağlı")
+                for kullanici, mesaj in okuyucu(driver):
+                    if dur_istendi():
+                        break
+                    if _taze_mi(hafiza, kume, kullanici + ":" + mesaj):
+                        yorum_birak(platform, kullanici, mesaj)
+                hata_sayisi = 0
+                if _bekle(0.5):
+                    break
+            except Exception as hata:
+                hata_sayisi += 1
+                durum_yaz("hata", str(hata)[:180])
+                if hata_sayisi >= 8:
+                    raise
+                if _bekle(1):
+                    break
+    finally:
+        try:
+            driver.quit()
+        except Exception:
+            pass
+
+
+def _cozum(ad, ham):
+    try:
+        import canli_yayin_havuzu as havuz
+
+        return getattr(havuz, ad)(ham)
+    except Exception:
+        return ""
+
+
+def youtube_dongu(hedef):
+    video = _cozum("_youtube_video_id", hedef) or str(hedef or "").strip()
+    if not re.fullmatch(r"[A-Za-z0-9_-]{11}", video):
+        eslesen = re.search(r"([A-Za-z0-9_-]{11})", video)
+        video = eslesen.group(1) if eslesen else ""
+    if not video:
+        durum_yaz("hata", "YouTube video kimliği ayıklanamadı")
+        while not dur_istendi():
+            _bekle(2)
+        return
+    try:
+        import pytchat
+    except ImportError:
+        durum_yaz("hata", "pytchat kurulu değil")
+        while not dur_istendi():
+            _bekle(2)
+        return
+    while not dur_istendi():
+        sohbet = None
+        try:
+            durum_yaz("baglaniyor", "YouTube bağlanıyor")
+            sohbet = pytchat.create(video_id=video)
+            durum_yaz("bagli", "Sohbet bağlı")
+            while not dur_istendi():
+                if hasattr(sohbet, "is_alive") and not sohbet.is_alive():
+                    durum_yaz("hata", "YouTube yayını veya sohbeti kapalı")
+                    break
+                demet = sohbet.get()
+                ogeler = demet.sync_items() if hasattr(demet, "sync_items") else []
+                for satir in ogeler:
+                    yazar = getattr(satir, "author", None)
+                    ad = getattr(yazar, "name", None) or "YouTube"
+                    yorum_birak("youtube", ad, getattr(satir, "message", "") or "")
+                if _bekle(1):
+                    break
+        except Exception as hata:
+            durum_yaz("hata", "YouTube: " + str(hata)[:160])
+        finally:
+            if sohbet is not None:
+                for metod in ("terminate", "stop"):
+                    fn = getattr(sohbet, metod, None)
+                    if callable(fn):
+                        try:
+                            fn()
+                            break
+                        except Exception:
+                            pass
+        if dur_istendi() or _bekle(8):
+            break
+
+
+def tiktok_dongu(hedef):
+    kullanici = _cozum("_tiktok_kullanici", hedef) or str(hedef or "").strip().lstrip("@")
+    if not kullanici:
+        durum_yaz("hata", "TikTok kullanıcı adı ayıklanamadı")
+        while not dur_istendi():
+            _bekle(2)
+        return
+    try:
+        from TikTokLive import TikTokLiveClient
+    except ImportError:
+        durum_yaz("hata", "TikTokLive kurulu değil")
+        while not dur_istendi():
+            _bekle(2)
+        return
+    while not dur_istendi():
+        try:
+            istemci = TikTokLiveClient(unique_id=kullanici)
+        except Exception as hata:
+            durum_yaz("hata", "TikTok: " + str(hata)[:160])
+            if _bekle(8):
+                break
+            continue
+
+        def _izle(aktif=istemci):
+            while not dur_istendi():
+                time.sleep(0.4)
+            for ad in ("disconnect", "stop", "close"):
+                fn = getattr(aktif, ad, None)
+                if callable(fn):
+                    try:
+                        fn()
+                    except Exception:
+                        pass
+                    break
+
+        threading.Thread(target=_izle, daemon=True).start()
+        try:
+            from TikTokLive.events import CommentEvent, ConnectEvent
+
+            async def _bagli(_olay):
+                durum_yaz("bagli", "Sohbet bağlı")
+
+            async def _yorum(olay):
+                user = getattr(olay, "user", None)
+                ad = "TikTok"
+                if user is not None:
+                    ad = getattr(user, "nickname", None) or getattr(user, "unique_id", None) or ad
+                yorum_birak("tiktok", ad, getattr(olay, "comment", None) or "")
+
+            istemci.on(ConnectEvent)(_bagli)
+            istemci.on(CommentEvent)(_yorum)
+        except Exception:
+            def _bagli(_olay):
+                durum_yaz("bagli", "Sohbet bağlı")
+
+            def _yorum(olay):
+                user = getattr(olay, "user", None)
+                ad = "TikTok"
+                if user is not None:
+                    ad = getattr(user, "nickname", None) or getattr(user, "unique_id", None) or ad
+                yorum_birak("tiktok", ad, getattr(olay, "comment", None) or "")
+
+            istemci.on("connect")(_bagli)
+            istemci.on("comment")(_yorum)
+        durum_yaz("baglaniyor", "TikTok bağlanıyor")
+        try:
+            istemci.run()
+        except Exception as hata:
+            durum_yaz("hata", "TikTok: " + str(hata)[:160])
+        if dur_istendi() or _bekle(8):
+            break
+
+
+def _ws():
+    import canli_yayin_havuzu as havuz
+
+    return havuz
+
+
+def twitch_dongu(hedef):
+    kanal = (_cozum("_twitch_kanal", hedef) or str(hedef or "").strip().lstrip("@")).lower()
+    if not kanal:
+        durum_yaz("hata", "Twitch kanalı ayıklanamadı")
+        while not dur_istendi():
+            _bekle(2)
+        return
+    havuz = _ws()
+    import hashlib
+
+    parmak = int(hashlib.sha1(kanal.encode("utf-8")).hexdigest()[:6], 16)
+    nick = "justinfan" + str(10000 + (parmak % 80000))
+    while not dur_istendi():
+        bag = None
+        try:
+            durum_yaz("baglaniyor", "Twitch bağlanıyor")
+            bag = havuz._ws_baglan("irc-ws.chat.twitch.tv", 443, "/")
+            bag.yazi("PASS SCHMOOPIIE\r\nNICK " + nick + "\r\nJOIN #" + kanal + "\r\n")
+            while not dur_istendi():
+                try:
+                    metin = bag.oku(1.0)
+                except TimeoutError:
+                    durum_yaz("bagli", "Sohbet bağlı")
+                    continue
+                if metin is None:
+                    durum_yaz("hata", "Twitch sohbeti kapandı")
+                    break
+                for satir in str(metin).split("\r\n"):
+                    if satir.startswith("PING"):
+                        bag.yazi("PONG :tmi.twitch.tv\r\n")
+                        continue
+                    if " 001 " in satir or (" join #" + kanal) in satir.lower():
+                        durum_yaz("bagli", "Sohbet bağlı")
+                    eslesen = re.match(r":([^! ]+)![^\r\n]* PRIVMSG #[^\s]+ :(.*)$", satir)
+                    if eslesen:
+                        yorum_birak("twitch", eslesen.group(1), eslesen.group(2))
+        except Exception as hata:
+            durum_yaz("hata", "Twitch: " + str(hata)[:160])
+        finally:
+            if bag is not None:
+                try:
+                    bag.kapat()
+                except Exception:
+                    pass
+        if dur_istendi() or _bekle(8):
+            break
+
+
+def kick_dongu(hedef):
+    slug = (_cozum("_kick_kanal", hedef) or str(hedef or "").strip().lstrip("@")).lower()
+    if not slug:
+        durum_yaz("hata", "Kick kanalı ayıklanamadı")
+        while not dur_istendi():
+            _bekle(2)
+        return
+    havuz = _ws()
+    yol = "/app/32cbd69e4b950bf97679?protocol=7&client=js&version=7.6.0&flash=false"
+    while not dur_istendi():
+        bag = None
+        try:
+            durum_yaz("baglaniyor", "Kick bağlanıyor")
+            chat_id = havuz._kick_sohbet_id(slug)
+            if not chat_id:
+                durum_yaz("hata", "Kick sohbet odası bulunamadı")
+                if _bekle(8):
+                    break
+                continue
+            bag = havuz._ws_baglan("ws-us2.pusher.com", 443, yol)
+            abone = False
+            abonelik = json.dumps(
+                {"event": "pusher:subscribe", "data": {"auth": "", "channel": "chatrooms." + chat_id + ".v2"}}
+            )
+            while not dur_istendi():
+                try:
+                    metin = bag.oku(1.0)
+                except TimeoutError:
+                    continue
+                if metin is None:
+                    durum_yaz("hata", "Kick sohbeti kapandı")
+                    break
+                if not metin:
+                    continue
+                try:
+                    paket = json.loads(metin)
+                except ValueError:
+                    continue
+                if not isinstance(paket, dict):
+                    continue
+                olay = str(paket.get("event") or "")
+                if olay == "pusher:ping":
+                    bag.yazi(json.dumps({"event": "pusher:pong", "data": {}}))
+                    continue
+                if not abone and olay == "pusher:connection_established":
+                    bag.yazi(abonelik)
+                    abone = True
+                    durum_yaz("bagli", "Sohbet bağlı")
+                    continue
+                if "ChatMessage" not in olay:
+                    continue
+                ham = paket.get("data")
+                if isinstance(ham, str):
+                    try:
+                        ham = json.loads(ham)
+                    except ValueError:
+                        continue
+                if not isinstance(ham, dict):
+                    continue
+                gonderen = ham.get("sender") if isinstance(ham.get("sender"), dict) else {}
+                ad = gonderen.get("username") or gonderen.get("slug") or "Kick"
+                yorum_birak("kick", ad, ham.get("content") or ham.get("message") or "")
+        except Exception as hata:
+            durum_yaz("hata", "Kick: " + str(hata)[:160])
+        finally:
+            if bag is not None:
+                try:
+                    bag.kapat()
+                except Exception:
+                    pass
+        if dur_istendi() or _bekle(8):
+            break
+
+
+_DONGU = {
+    "facebook": tarayici_dongu,
+    "instagram": tarayici_dongu,
+    "youtube": youtube_dongu,
+    "tiktok": tiktok_dongu,
+    "twitch": twitch_dongu,
+    "kick": kick_dongu,
+}
+
+
+def main():
+    global _DURUM_YOL, _DUR_YOL
+    ayraci = argparse.ArgumentParser()
+    ayraci.add_argument("--platform", required=True)
+    ayraci.add_argument("--hedef", default="")
+    ayraci.add_argument("--durum", required=True)
+    ayraci.add_argument("--dur", required=True)
+    arg = ayraci.parse_args()
+    platform = str(arg.platform or "").strip().lower()
+    if platform not in _DONGU:
+        print("Platform tanınmadı", flush=True)
+        return 2
+    os.chdir(KOK)
+    _DURUM_YOL = os.path.abspath(arg.durum)
+    _DUR_YOL = os.path.abspath(arg.dur)
+    if os.path.exists(_DUR_YOL):
+        try:
+            os.remove(_DUR_YOL)
+        except Exception:
+            pass
+    durum_yaz("baglaniyor", "İşçi başladı", hedef=str(arg.hedef or "")[:500])
+    threading.Thread(target=_kalp, daemon=True).start()
+    try:
+        _DONGU[platform](platform, arg.hedef) if platform in TARAYICI else _DONGU[platform](arg.hedef)
+    except Exception as hata:
+        durum_yaz("hata", str(hata)[:200])
+        return 1
+    durum_yaz("kapali", "Durduruldu")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

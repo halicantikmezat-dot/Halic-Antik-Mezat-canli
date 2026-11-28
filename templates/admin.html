@@ -543,7 +543,7 @@
             <div style="font-size:11px; color:#94a3b8;">Facebook ve Instagram yorumları POST /api/canli-havuz/meta-webhook adresine gelir. Alanlar: platform, kullanici, mesaj. Webhook doğrulama anahtarı veya ilgili kanal açıkken yönetici oturumu aranmaz.</div>
             <div id="sosyalKopruKutu" style="display:flex; flex-direction:column; gap:6px; padding:8px; border:1px dashed var(--card-border); border-radius:6px;">
                 <div style="font-size:12px; color:#e2e8f0; font-weight:bold;">Yorum köprüleri</div>
-                <div style="font-size:11px; color:#94a3b8;">TikTok, Instagram ve Facebook başlat/durdur aynı durumdan okunur. Aynı yorum son 10 saniyede bir kez sohbete düşer.</div>
+                <div style="font-size:11px; color:#94a3b8;">TikTok, Instagram ve Facebook başlat/durdur Sosyal Orkestratör işçisine gider. Aynı yorum son 10 saniyede bir kez sohbete düşer.</div>
                 <div style="display:flex; gap:6px; align-items:center; flex-wrap:wrap;">
                     <span id="kopruTiktokDurum" style="min-width:150px; font-size:12px; color:#cbd5e1;">TikTok: kapalı</span>
                     <button type="button" class="btn btn-green btn-sm" onclick="sosyalKopru('tiktok','baslat')">Başlat</button>
@@ -561,6 +561,7 @@
                 </div>
             </div>
             {% include 'admin_sosyal_kopru_bolumu.html' %}
+            {% include 'admin_sosyal_orkestrator_bolumu.html' %}
             <textarea id="cyDuyuru" rows="3" maxlength="2000" placeholder="Sabit yorum duyurusu. {dukkan_adi} {link} yer tutucuları kullanılabilir."></textarea>
             <div style="display:flex; flex-wrap:wrap; gap:8px;">
                 <button type="button" class="btn btn-yellow btn-sm" onclick="canliYayinAyarKaydet()">Ayarları Kaydet</button>
@@ -2257,31 +2258,8 @@
         sosyalKopruDurumunuCiz(din);
     }
 
-    function sosyalKopruDurumunuCiz(din) {
-        const kaynak = din || {};
-        const satirlar = [
-            ['tiktok', 'kopruTiktokDurum', 'TikTok', 'tiktokDurum'],
-            ['instagram', 'kopruInstagramDurum', 'Instagram', ''],
-            ['facebook', 'kopruFacebookDurum', 'Facebook', '']
-        ];
-        satirlar.forEach(function (satir) {
-            const acik = kaynak[satir[0]] === 'bagli';
-            const notu = String(kaynak[satir[0] + '_mesaj'] || '').trim();
-            const yazi = satir[2] + ': ' + (acik ? 'bağlı' : 'kapalı') + (notu && !acik ? ' · ' + notu : '');
-            const kutu = document.getElementById(satir[1]);
-            if (kutu) {
-                kutu.textContent = yazi;
-                kutu.style.color = acik ? '#86efac' : '#cbd5e1';
-                kutu.title = notu;
-            }
-            if (satir[3]) {
-                const eski = document.getElementById(satir[3]);
-                if (eski) {
-                    eski.textContent = 'Durum: ' + (acik ? 'Bağlı' : (notu || 'Bağlantı Yok'));
-                    eski.style.color = acik ? '#34d399' : '#aaa';
-                }
-            }
-        });
+    function sosyalKopruDurumunuCiz() {
+        return;
     }
 
     function sosyalKopruHedefi(platform) {
@@ -2304,33 +2282,25 @@
             canliYayinNotu(platform + ' için kullanıcı adı veya yayın adresi gerekli.');
             return;
         }
-        const paket = canliYayinFormu('kopru');
-        paket.platform = platform;
-        paket.komut = komut;
-        paket.hedef = hedef;
-        fetch('/api/canli-yayin/kontrol', {
+        const orkAlan = document.getElementById('orkHedef-' + platform);
+        if (orkAlan && hedef && document.activeElement !== orkAlan) orkAlan.value = hedef;
+        const adres = komut === 'durdur' ? '/admin/sosyal-orkestrator/durdur' : '/admin/sosyal-orkestrator/baglan';
+        const govde = komut === 'durdur' ? { platform: platform } : { platform: platform, hedef: hedef };
+        fetch(adres, {
             method: 'POST',
             credentials: 'same-origin',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify(paket)
+            headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' },
+            body: JSON.stringify(govde)
         })
             .then(function (yanit) { return yanit.json().then(function (veri) { return { kod: yanit.status, veri: veri }; }); })
             .then(function (paketYanit) {
                 const veri = paketYanit.veri || {};
-                if (veri.success === false) {
+                if (paketYanit.kod >= 400 || veri.success === false) {
                     canliYayinNotu(veri.mesaj || 'Köprü işlemi tamamlanamadı.');
-                    return;
+                } else {
+                    canliYayinNotu(veri.mesaj || 'Köprü güncellendi.');
                 }
-                canliYayinKaydi = veri;
-                canliYayinPaneliCiz();
-                canliYayinNotu(veri.mesaj || 'Köprü güncellendi.');
-                if (platform !== 'tiktok') return;
-                fetch(komut === 'durdur' ? '/api/social/tiktok/stop' : '/api/social/tiktok/start', {
-                    method: 'POST',
-                    credentials: 'same-origin',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ username: hedef.replace(/^@/, '') })
-                }).catch(function () {});
+                if (veri.platformlar && window.orkestratorKartlariniCiz) window.orkestratorKartlariniCiz(veri.platformlar);
             })
             .catch(function () { canliYayinNotu('Köprü bağlantısı kurulamadı.'); });
     }

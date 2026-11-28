@@ -80,33 +80,19 @@ def konsol_ve_sunucu_test(platform, user, text):
 
 def chrome_baglan():
     options = Options()
-    options.add_experimental_option("debuggerAddress", "127.0.0.1:9222")
+    options.add_experimental_option("debuggerAddress", "127.0.0.1:9223")
     try:
         return webdriver.Chrome(options=options)
     except Exception as e:
-        print(f"❌ Chrome bağlantı hatası (Port 9222 açık mı?): {e}")
+        print(f"❌ Chrome bağlantı hatası (Port 9223 açık mı?): {e}")
         return None
 
 
 def start_listening(callback_func, video_id=None, token=None, hedef="", dur=None, hazir=None):
     driver = chrome_baglan()
     if not driver:
-        print(
-            "⚠️ Chrome 9222 debug portu bulunamadı. Lütfen Chrome'u debug modunda açtığınızdan emin olun."
-        )
+        print("⚠️ Facebook Chrome portu 9223 bulunamadı. Pencereyi Sosyal Orkestratör açar.")
         return False
-
-    # Canlı yayın sekmesine odaklan (Dashboard, Producer veya aktif Facebook sekmesi)
-    for handle in driver.window_handles:
-        driver.switch_to.window(handle)
-        url_lower = driver.current_url.lower()
-        if (
-            "producer" in url_lower
-            or "dashboard" in url_lower
-            or "facebook.com/live" in url_lower
-            or "facebook.com" in url_lower
-        ):
-            break
 
     adres = _facebook_adres(hedef or video_id or "")
     if adres:

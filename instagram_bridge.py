@@ -79,26 +79,19 @@ def konsol_ve_sunucu_test(platform, user, text):
 
 def chrome_baglan():
     options = Options()
-    options.add_experimental_option("debuggerAddress", "127.0.0.1:9222")
+    options.add_experimental_option("debuggerAddress", "127.0.0.1:9224")
     try:
         return webdriver.Chrome(options=options)
     except Exception as e:
-        print(f"❌ Chrome bağlantı hatası (Port 9222 açık mı?): {e}")
+        print(f"❌ Chrome bağlantı hatası (Port 9224 açık mı?): {e}")
         return None
 
 
 def start_listening(callback_func, hedef="", dur=None, hazir=None):
     driver = chrome_baglan()
     if not driver:
-        print("⚠️ Chrome 9222 debug portu bulunamadı.")
+        print("⚠️ Instagram Chrome portu 9224 bulunamadı. Pencereyi Sosyal Orkestratör açar.")
         return False
-
-    # Instagram sekmesine odaklan
-    for handle in driver.window_handles:
-        driver.switch_to.window(handle)
-        url_lower = driver.current_url.lower()
-        if "instagram.com" in url_lower:
-            break
 
     adres = _instagram_adres(hedef)
     if adres:

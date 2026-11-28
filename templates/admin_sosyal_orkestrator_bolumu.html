@@ -1,0 +1,162 @@
+<div id="sosyalOrkestratorKutu" style="display:flex; flex-direction:column; gap:8px; padding:8px; border:1px solid var(--card-border); border-radius:6px;">
+    <div style="font-size:12px; color:#e2e8f0; font-weight:bold;">Bağımsız sosyal orkestratör</div>
+    <div style="font-size:11px; color:#94a3b8;">Her platform kendi sürecindedir. Facebook <code>fb_profile</code> / 9223, Instagram <code>instagram_profile</code> / 9224. Biri hata verirse yalnız o kart kırmızı kalır. Yorumlar mevcut havuz kapısına gider.</div>
+    <div style="display:flex; gap:6px; flex-wrap:wrap;">
+        <button type="button" id="orkTumBaglan" class="btn btn-green btn-sm">Tüm Platformlara Bağlan</button>
+        <button type="button" id="orkTumDurdur" class="btn btn-red btn-sm">Tümünü Durdur</button>
+    </div>
+    <div id="orkNot" style="font-size:12px; color:#86efac; min-height:16px;"></div>
+    <div id="orkKartlar" style="display:grid; grid-template-columns:repeat(auto-fit, minmax(240px, 1fr)); gap:8px;"></div>
+</div>
+<script>
+(function () {
+    var kutu = document.getElementById("orkKartlar");
+    var not = document.getElementById("orkNot");
+    if (!kutu) return;
+    var renk = { bagli: "#86efac", baglaniyor: "#fde68a", hata: "#fca5a5", kapali: "#94a3b8" };
+    var zemin = { bagli: "#14532d", baglaniyor: "#713f12", hata: "#7f1d1d", kapali: "#1e293b" };
+    var etiket = { bagli: "bağlı", baglaniyor: "bağlanıyor", hata: "hata", kapali: "kapalı" };
+
+    function kacis(deger) {
+        return String(deger == null ? "" : deger).replace(/[&<>"']/g, function (harf) {
+            return { "&": "&amp;", "<": "&lt;", ">": "&gt;", "\"": "&quot;", "'": "&#39;" }[harf];
+        });
+    }
+    function notYaz(metin, hata) {
+        if (!not) return;
+        not.style.color = hata ? "#fca5a5" : "#86efac";
+        not.textContent = metin || "";
+    }
+    function rozetMetni(kart) {
+        var mesaj = String(kart.mesaj || "");
+        if (kart.durum === "hata" && mesaj.toLowerCase().indexOf("oturum") >= 0) return "oturum gerekli";
+        return etiket[kart.durum] || kart.durum || "kapalı";
+    }
+    function kartCiz(kart) {
+        return '<div data-ork="' + kacis(kart.kod) + '" style="display:flex; flex-direction:column; gap:6px; padding:8px; border-radius:6px; background:#0f172a; border:1px solid #1e293b;">'
+            + '<div style="display:flex; justify-content:space-between; gap:6px; align-items:center;">'
+            + '<strong style="color:#e2e8f0; font-size:13px;">' + kacis(kart.ad) + "</strong>"
+            + '<span data-ork-rozet="' + kacis(kart.kod) + '" style="padding:2px 8px; border-radius:999px; font-size:11px;"></span>'
+            + "</div>"
+            + '<div data-ork-mesaj="' + kacis(kart.kod) + '" style="font-size:11px; min-height:16px;"></div>'
+            + '<div data-ork-saat="' + kacis(kart.kod) + '" style="font-size:11px; color:#94a3b8;"></div>'
+            + '<input id="orkHedef-' + kacis(kart.kod) + '" type="text" maxlength="500" placeholder="Kullanıcı adı veya yayın adresi" style="margin:0;">'
+            + '<div style="display:flex; gap:6px;">'
+            + '<button type="button" class="btn btn-green btn-sm" data-ork-baslat="' + kacis(kart.kod) + '">Başlat</button>'
+            + '<button type="button" class="btn btn-red btn-sm" data-ork-durdur="' + kacis(kart.kod) + '">Durdur</button>'
+            + "</div></div>";
+    }
+    function boya(kart) {
+        var durum = etiket[kart.durum] ? kart.durum : "kapali";
+        var rozet = kutu.querySelector('[data-ork-rozet="' + kart.kod + '"]');
+        var mesaj = kutu.querySelector('[data-ork-mesaj="' + kart.kod + '"]');
+        var saat = kutu.querySelector('[data-ork-saat="' + kart.kod + '"]');
+        var alan = document.getElementById("orkHedef-" + kart.kod);
+        if (rozet) {
+            rozet.textContent = rozetMetni(kart);
+            rozet.style.background = zemin[durum];
+            rozet.style.color = renk[durum];
+        }
+        if (mesaj) {
+            mesaj.textContent = kart.mesaj || "";
+            mesaj.style.color = renk[durum];
+        }
+        if (saat) saat.textContent = "Son yorum: " + (kart.son_yorum || "—");
+        if (alan && document.activeElement !== alan && alan.value !== (kart.hedef || "")) alan.value = kart.hedef || "";
+        var eskiId = { tiktok: "kopruTiktokDurum", instagram: "kopruInstagramDurum", facebook: "kopruFacebookDurum" }[kart.kod];
+        var eski = eskiId ? document.getElementById(eskiId) : null;
+        if (eski) {
+            var notu = kart.mesaj || "";
+            eski.textContent = kart.ad + ": " + rozetMetni(kart) + (notu && durum !== "bagli" ? " · " + notu : "");
+            eski.style.color = renk[durum];
+            eski.title = notu;
+        }
+        if (kart.kod === "tiktok") {
+            var tiktokKutu = document.getElementById("tiktokDurum");
+            if (tiktokKutu) {
+                tiktokKutu.textContent = "Durum: " + (durum === "bagli" ? "Bağlı" : (kart.mesaj || "Bağlantı Yok"));
+                tiktokKutu.style.color = durum === "bagli" ? "#34d399" : "#aaa";
+            }
+        }
+    }
+    function ciz(platformlar) {
+        var liste = platformlar || [];
+        var varMi = kutu.querySelector("[data-ork]");
+        if (!varMi) {
+            kutu.innerHTML = liste.map(kartCiz).join("");
+        }
+        liste.forEach(boya);
+    }
+    window.orkestratorKartlariniCiz = ciz;
+    function hedefler() {
+        var paket = {};
+        kutu.querySelectorAll("[data-ork]").forEach(function (kart) {
+            var kod = kart.getAttribute("data-ork");
+            var alan = document.getElementById("orkHedef-" + kod);
+            paket[kod] = alan ? alan.value.trim() : "";
+        });
+        return paket;
+    }
+    function yukle() {
+        fetch("/admin/sosyal-orkestrator/durum", { credentials: "same-origin", headers: { "Accept": "application/json" } })
+            .then(function (yanit) { return yanit.json(); })
+            .then(function (veri) {
+                if (!veri || !veri.success) return;
+                ciz(veri.platformlar);
+            })
+            .catch(function () {});
+    }
+    function gonder(adres, govde) {
+        return fetch(adres, {
+            method: "POST",
+            credentials: "same-origin",
+            headers: { "Content-Type": "application/json", "Accept": "application/json" },
+            body: JSON.stringify(govde || {})
+        }).then(function (yanit) { return yanit.json().then(function (veri) { return { kod: yanit.status, veri: veri }; }); });
+    }
+    kutu.addEventListener("click", function (olay) {
+        var baslat = olay.target.closest("[data-ork-baslat]");
+        var durdur = olay.target.closest("[data-ork-durdur]");
+        if (baslat) {
+            var kod = baslat.getAttribute("data-ork-baslat");
+            var alan = document.getElementById("orkHedef-" + kod);
+            gonder("/admin/sosyal-orkestrator/baglan", { platform: kod, hedef: alan ? alan.value.trim() : "" })
+                .then(function (paket) {
+                    var veri = paket.veri || {};
+                    notYaz(veri.mesaj || "Başlatılamadı.", paket.kod >= 400 || veri.success === false);
+                    if (veri.platformlar) ciz(veri.platformlar);
+                })
+                .catch(function () { notYaz("Bağlantı kurulamadı.", true); });
+        }
+        if (durdur) {
+            gonder("/admin/sosyal-orkestrator/durdur", { platform: durdur.getAttribute("data-ork-durdur") })
+                .then(function (paket) {
+                    var veri = paket.veri || {};
+                    notYaz(veri.mesaj || "Durdurulamadı.", veri.success === false);
+                    if (veri.platformlar) ciz(veri.platformlar);
+                })
+                .catch(function () { notYaz("Durdurulamadı.", true); });
+        }
+    });
+    document.getElementById("orkTumBaglan").addEventListener("click", function () {
+        gonder("/admin/sosyal-orkestrator/tumunu-bagla", { hedefler: hedefler() })
+            .then(function (paket) {
+                var veri = paket.veri || {};
+                notYaz(veri.mesaj || "Başlatılamadı.", veri.success === false);
+                if (veri.platformlar) ciz(veri.platformlar);
+            })
+            .catch(function () { notYaz("Bağlantı kurulamadı.", true); });
+    });
+    document.getElementById("orkTumDurdur").addEventListener("click", function () {
+        gonder("/admin/sosyal-orkestrator/tumunu-durdur", {})
+            .then(function (paket) {
+                var veri = paket.veri || {};
+                notYaz(veri.mesaj || "Durdurulamadı.", veri.success === false);
+                if (veri.platformlar) ciz(veri.platformlar);
+            })
+            .catch(function () { notYaz("Durdurulamadı.", true); });
+    });
+    yukle();
+    setInterval(yukle, 2000);
+})();
+</script>

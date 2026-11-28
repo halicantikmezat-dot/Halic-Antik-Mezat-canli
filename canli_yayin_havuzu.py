@@ -1817,7 +1817,7 @@ def _tarayici_kopru_dongu(ad, modul_adi, hedef, _dukkan, dur):
         _dinleyici_mesaj_yaz(ad, _hata_ozeti(hata), hedef)
         return
     if baglandi is False and not (dur is not None and dur.is_set()):
-        _dinleyici_mesaj_yaz(ad, "Chrome 9222 açık değil", hedef)
+        _dinleyici_mesaj_yaz(ad, "İzole Chrome kapısı açık değil", hedef)
 
 
 def _instagram_kopru_dongu(hedef, dukkan, dur):

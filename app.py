@@ -14282,6 +14282,7 @@ except Exception as hata:
 from tedarikci_havuzu import tedarikci_bp
 app.register_blueprint(tedarikci_bp)
 app.register_blueprint(__import__("sosyal_kopru_havuzu").bp)
+app.register_blueprint(__import__("sosyal_orkestrator").bp)
 
 print("[BOOT] fanus yarisi", flush=True)
 try:

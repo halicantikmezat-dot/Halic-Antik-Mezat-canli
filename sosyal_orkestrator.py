@@ -1,0 +1,506 @@
+"""Platform başına ayrı süreç. Bir işçinin hatası diğerlerinin kaydını değiştirmez.
+
+Canlı yayın, sayaç ve pey motoruna bağlanmaz. Yorumu işçi, mevcut havuz kapısına bırakır.
+"""
+
+import json
+import os
+import socket
+import subprocess
+import sys
+import threading
+import time
+from contextlib import contextmanager
+
+from flask import Blueprint, jsonify, request
+
+bp = Blueprint("sosyal_orkestrator", __name__)
+
+KOK = os.path.dirname(os.path.abspath(__file__))
+KLASOR = os.path.join(KOK, "instance", "sosyal_orkestrator")
+HEDEF_DOSYA = os.path.join(KLASOR, "hedefler.json")
+LIDER_PORT = 47321
+ILK_BEKLEME = 8
+TAVAN_BEKLEME = 60
+
+PLATFORMLAR = (
+    ("facebook", "Facebook"),
+    ("instagram", "Instagram"),
+    ("youtube", "YouTube"),
+    ("tiktok", "TikTok"),
+    ("twitch", "Twitch"),
+    ("kick", "Kick"),
+)
+_AD = {kod: ad for kod, ad in PLATFORMLAR}
+
+_KILIT = threading.Lock()
+_IS = {}
+_BEKLEME = {}
+_YENIDEN = {}
+_LIDER = None
+_GOZETCI = False
+
+
+def _yonetici(fn):
+    from functools import wraps
+
+    @wraps(fn)
+    def sarmal(*args, **kwargs):
+        from app import admin_required
+
+        return admin_required(fn)(*args, **kwargs)
+
+    return sarmal
+
+
+def _klasor():
+    os.makedirs(KLASOR, exist_ok=True)
+
+
+@contextmanager
+def _karar():
+    _klasor()
+    yol = os.path.join(KLASOR, "karar.lock")
+    fh = open(yol, "a+b")
+    try:
+        if os.path.getsize(yol) == 0:
+            fh.write(b"\0")
+            fh.flush()
+        fh.seek(0)
+        if os.name == "nt":
+            import msvcrt
+
+            msvcrt.locking(fh.fileno(), msvcrt.LK_LOCK, 1)
+        else:
+            import fcntl
+
+            fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
+        yield
+    finally:
+        try:
+            fh.seek(0)
+            if os.name == "nt":
+                import msvcrt
+
+                msvcrt.locking(fh.fileno(), msvcrt.LK_UNLCK, 1)
+            else:
+                import fcntl
+
+                fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+        except Exception:
+            pass
+        fh.close()
+
+
+def _hedefleri_oku():
+    try:
+        with open(HEDEF_DOSYA, "r", encoding="utf-8") as dosya:
+            ham = json.load(dosya)
+    except Exception:
+        ham = {}
+    if not isinstance(ham, dict):
+        ham = {}
+    temiz = {}
+    for kod, _ad in PLATFORMLAR:
+        satir = ham.get(kod) if isinstance(ham.get(kod), dict) else {}
+        temiz[kod] = {
+            "hedef": str(satir.get("hedef") or "")[:500],
+            "istenen": bool(satir.get("istenen")),
+        }
+    return temiz
+
+
+def _hedefleri_yaz(kayit):
+    _klasor()
+    gecici = HEDEF_DOSYA + ".tmp"
+    with open(gecici, "w", encoding="utf-8") as dosya:
+        json.dump(kayit, dosya, ensure_ascii=False, indent=2)
+    os.replace(gecici, HEDEF_DOSYA)
+
+
+def _durum_yol(kod):
+    return os.path.join(KLASOR, kod + ".json")
+
+
+def _dur_yol(kod):
+    return os.path.join(KLASOR, kod + ".dur")
+
+
+def _durum_oku(kod):
+    try:
+        with open(_durum_yol(kod), "r", encoding="utf-8") as dosya:
+            ham = json.load(dosya)
+    except Exception:
+        ham = {}
+    return ham if isinstance(ham, dict) else {}
+
+
+def _durum_not(kod, durum, mesaj):
+    paket = _durum_oku(kod)
+    paket["durum"] = durum
+    paket["mesaj"] = str(mesaj or "")[:240]
+    paket["nabiz"] = time.time()
+    gecici = _durum_yol(kod) + ".tmp"
+    try:
+        _klasor()
+        with open(gecici, "w", encoding="utf-8") as dosya:
+            json.dump(paket, dosya, ensure_ascii=False)
+        os.replace(gecici, _durum_yol(kod))
+    except Exception:
+        pass
+
+
+def _pid_calisiyor(pid):
+    try:
+        pid = int(pid or 0)
+    except (TypeError, ValueError):
+        return False
+    if pid <= 0:
+        return False
+    if os.name == "nt":
+        import ctypes
+
+        erisim = 0x1000
+        tutamac = ctypes.windll.kernel32.OpenProcess(erisim, False, pid)
+        if not tutamac:
+            return False
+        kod = ctypes.c_ulong()
+        ctypes.windll.kernel32.GetExitCodeProcess(tutamac, ctypes.byref(kod))
+        ctypes.windll.kernel32.CloseHandle(tutamac)
+        return int(kod.value) == 259
+    try:
+        os.kill(pid, 0)
+        return True
+    except OSError:
+        return False
+
+
+def _pid_bitir(pid):
+    if not _pid_calisiyor(pid):
+        return
+    if os.name == "nt":
+        subprocess.run(
+            ["taskkill", "/PID", str(int(pid)), "/T", "/F"],
+            capture_output=True,
+        )
+        return
+    try:
+        os.kill(int(pid), 15)
+    except OSError:
+        pass
+
+
+def _isci_pid(kod):
+    with _KILIT:
+        surec = _IS.get(kod)
+    if surec is not None and surec.poll() is None:
+        return int(surec.pid)
+    return int(_durum_oku(kod).get("isci_pid") or 0)
+
+
+def _baslat_bir(kod, hedef):
+    """Tek platform. İstisna bu fonksiyonun içinde kalır."""
+    hedef = str(hedef or "").strip()[:500]
+    if kod not in _AD:
+        return "hata", "Platform tanınmadı."
+    if not hedef:
+        return "bos", "Hedef yok."
+    try:
+        with _karar():
+            kayit = _hedefleri_oku()
+            ayni = (
+                _pid_calisiyor(_isci_pid(kod))
+                and str(kayit[kod].get("hedef") or "") == hedef
+            )
+            kayit[kod]["hedef"] = hedef
+            kayit[kod]["istenen"] = True
+            _hedefleri_yaz(kayit)
+            if ayni:
+                return "bagli", "Zaten çalışıyor."
+            _durdur_kilit_icinde(kod, istenen_sil=False)
+            dur = _dur_yol(kod)
+            if os.path.exists(dur):
+                try:
+                    os.remove(dur)
+                except Exception:
+                    pass
+            _durum_not(kod, "baglaniyor", "Süreç açılıyor")
+            gunluk_yol = os.path.join(KLASOR, kod + ".log")
+            gunluk = open(gunluk_yol, "a", encoding="utf-8")
+            gunluk.write("\n--- %s ---\n" % time.strftime("%Y-%m-%d %H:%M:%S"))
+            gunluk.flush()
+            surec = subprocess.Popen(
+                [
+                    sys.executable,
+                    "-u",
+                    os.path.join(KOK, "sosyal_isci.py"),
+                    "--platform",
+                    kod,
+                    "--hedef",
+                    hedef,
+                    "--durum",
+                    _durum_yol(kod),
+                    "--dur",
+                    dur,
+                ],
+                cwd=KOK,
+                stdout=gunluk,
+                stderr=subprocess.STDOUT,
+                creationflags=0x08000000 if os.name == "nt" else 0,
+            )
+            with _KILIT:
+                eski = _IS.get(kod)
+                _IS[kod] = surec
+                _BEKLEME[kod] = ILK_BEKLEME
+                _YENIDEN[kod] = 0
+            if eski is not None:
+                try:
+                    eski.wait(timeout=0)
+                except Exception:
+                    pass
+        return "baglaniyor", "Bağlanıyor."
+    except Exception as hata:
+        _durum_not(kod, "hata", str(hata)[:180])
+        return "hata", str(hata)[:180]
+
+
+def _durdur_kilit_icinde(kod, istenen_sil):
+    if istenen_sil:
+        kayit = _hedefleri_oku()
+        kayit[kod]["istenen"] = False
+        _hedefleri_yaz(kayit)
+    try:
+        with open(_dur_yol(kod), "w", encoding="utf-8") as dosya:
+            dosya.write("1")
+    except Exception:
+        pass
+    durum = _durum_oku(kod)
+    pid = _isci_pid(kod)
+    _pid_bitir(pid)
+    if durum.get("chrome_bizim"):
+        _pid_bitir(durum.get("chrome_pid"))
+    with _KILIT:
+        _IS.pop(kod, None)
+        _YENIDEN[kod] = 0
+    _durum_not(kod, "kapali", "Durduruldu")
+
+
+def _durdur_bir(kod):
+    if kod not in _AD:
+        return False
+    with _karar():
+        _durdur_kilit_icinde(kod, istenen_sil=True)
+    return True
+
+
+def _kart(kod, kayit=None):
+    kayit = kayit or _hedefleri_oku()
+    satir = kayit.get(kod) or {"hedef": "", "istenen": False}
+    durum = _durum_oku(kod)
+    calisiyor = _pid_calisiyor(_isci_pid(kod))
+    gorunen = str(durum.get("durum") or "kapali")
+    mesaj = str(durum.get("mesaj") or "")
+    if satir.get("istenen") and not calisiyor:
+        gorunen = "baglaniyor"
+        if not mesaj or gorunen == "kapali":
+            mesaj = "Yeniden bağlanacak"
+    elif not satir.get("istenen") and not calisiyor:
+        gorunen = "kapali"
+    if gorunen not in ("bagli", "baglaniyor", "hata", "kapali"):
+        gorunen = "hata"
+    return {
+        "kod": kod,
+        "ad": _AD[kod],
+        "hedef": satir.get("hedef") or "",
+        "istenen": bool(satir.get("istenen")),
+        "durum": gorunen,
+        "mesaj": mesaj,
+        "son_yorum": str(durum.get("son_yorum") or ""),
+        "port": durum.get("port") or "",
+        "calisiyor": calisiyor,
+    }
+
+
+def _govde():
+    kayit = _hedefleri_oku()
+    return {
+        "success": True,
+        "platformlar": [_kart(kod, kayit) for kod, _ad in PLATFORMLAR],
+    }
+
+
+def _gelen_hedefler(veri):
+    ham = (veri or {}).get("hedefler")
+    if not isinstance(ham, dict):
+        ham = {}
+    kayit = _hedefleri_oku()
+    for kod, _ad in PLATFORMLAR:
+        if kod in ham:
+            kayit[kod]["hedef"] = str(ham.get(kod) or "").strip()[:500]
+        elif kod in (veri or {}) and kod != "hedefler":
+            kayit[kod]["hedef"] = str((veri or {}).get(kod) or "").strip()[:500]
+    return kayit
+
+
+def _gozetci_dongu():
+    while True:
+        time.sleep(3)
+        try:
+            _gozetci_turu()
+        except Exception as hata:
+            print("[SOSYAL ORKESTRATOR] gozetci: %s" % hata, flush=True)
+
+
+def _gozetci_turu():
+    simdi = time.time()
+    kayit = _hedefleri_oku()
+    for kod, _ad in PLATFORMLAR:
+        satir = kayit.get(kod) or {}
+        if not satir.get("istenen") or not str(satir.get("hedef") or "").strip():
+            continue
+        if _pid_calisiyor(_isci_pid(kod)):
+            nabiz = float(_durum_oku(kod).get("nabiz") or 0)
+            if nabiz and simdi - nabiz > 90:
+                with _karar():
+                    if _hedefleri_oku()[kod].get("istenen"):
+                        _durdur_kilit_icinde(kod, istenen_sil=False)
+                        _durum_not(kod, "baglaniyor", "Nabız kesildi, yeniden bağlanacak")
+                        with _KILIT:
+                            _YENIDEN[kod] = simdi + _BEKLEME.get(kod, ILK_BEKLEME)
+            else:
+                if str(_durum_oku(kod).get("durum") or "") == "bagli":
+                    with _KILIT:
+                        _BEKLEME[kod] = ILK_BEKLEME
+            continue
+        with _KILIT:
+            zaman = _YENIDEN.get(kod) or 0
+        if zaman and simdi < zaman:
+            continue
+        _durum_not(kod, "baglaniyor", "Kopan işçi yeniden bağlanıyor")
+        kod_sonuc, _mesaj = _baslat_bir(kod, satir.get("hedef") or "")
+        with _KILIT:
+            bekleme = min(TAVAN_BEKLEME, max(ILK_BEKLEME, _BEKLEME.get(kod, ILK_BEKLEME) * 2))
+            if kod_sonuc == "hata":
+                _BEKLEME[kod] = bekleme
+                _YENIDEN[kod] = time.time() + bekleme
+            else:
+                _YENIDEN[kod] = time.time() + _BEKLEME.get(kod, ILK_BEKLEME)
+
+
+def _gozetci_baslat():
+    global _LIDER, _GOZETCI
+    if _GOZETCI:
+        return
+    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    try:
+        sock.bind(("127.0.0.1", LIDER_PORT))
+        sock.listen(1)
+    except OSError:
+        sock.close()
+        return
+    _LIDER = sock
+    _GOZETCI = True
+    threading.Thread(target=_gozetci_dongu, name="sosyal-orkestrator-gozetci", daemon=True).start()
+
+
+@bp.record_once
+def _kayitta(state):
+    try:
+        _klasor()
+        _gozetci_baslat()
+        print("[SOSYAL ORKESTRATOR] hazir", flush=True)
+    except Exception as hata:
+        print("[SOSYAL ORKESTRATOR] baslangic atlandi: %s" % hata, flush=True)
+
+
+@bp.route("/admin/sosyal-orkestrator/durum", methods=["GET"])
+@_yonetici
+def durum():
+    _gozetci_baslat()
+    return jsonify(_govde())
+
+
+@bp.route("/admin/sosyal-orkestrator/baglan", methods=["POST"])
+@_yonetici
+def baglan():
+    _gozetci_baslat()
+    veri = request.get_json(silent=True) or {}
+    kod = str(veri.get("platform") or "").strip().lower()
+    hedef = str(veri.get("hedef") or "").strip()
+    if kod not in _AD:
+        return jsonify({"success": False, "mesaj": "Platform tanınmadı."}), 400
+    if not hedef:
+        return jsonify({"success": False, "mesaj": _AD[kod] + " için yayın adresi veya kullanıcı adı gerekli.", "platform": kod}), 400
+    sonuc, mesaj = _baslat_bir(kod, hedef)
+    govde = _govde()
+    govde["mesaj"] = mesaj
+    govde["success"] = sonuc != "hata"
+    return jsonify(govde), (200 if sonuc != "hata" else 500)
+
+
+@bp.route("/admin/sosyal-orkestrator/durdur", methods=["POST"])
+@_yonetici
+def durdur():
+    veri = request.get_json(silent=True) or {}
+    kod = str(veri.get("platform") or "").strip().lower()
+    if kod not in _AD:
+        return jsonify({"success": False, "mesaj": "Platform tanınmadı."}), 400
+    _durdur_bir(kod)
+    govde = _govde()
+    govde["mesaj"] = _AD[kod] + " durduruldu."
+    return jsonify(govde)
+
+
+@bp.route("/admin/sosyal-orkestrator/tumunu-bagla", methods=["POST"])
+@_yonetici
+def tumunu_bagla():
+    """Dolu hedefleri peş peşe sürece verir. Biri hata verirse döngü sürer."""
+    _gozetci_baslat()
+    veri = request.get_json(silent=True) or {}
+    kayit = _gelen_hedefler(veri)
+    with _karar():
+        mevcut = _hedefleri_oku()
+        for kod, _ad in PLATFORMLAR:
+            mevcut[kod]["hedef"] = kayit[kod]["hedef"]
+        _hedefleri_yaz(mevcut)
+    notlar = []
+    for kod, ad in PLATFORMLAR:
+        hedef = kayit[kod]["hedef"]
+        if not hedef:
+            try:
+                _durdur_bir(kod)
+            except Exception as hata:
+                _durum_not(kod, "hata", str(hata)[:180])
+                notlar.append(ad + ": " + str(hata)[:80])
+            continue
+        try:
+            _sonuc, mesaj = _baslat_bir(kod, hedef)
+            if _sonuc == "hata":
+                notlar.append(ad + ": " + mesaj)
+        except Exception as hata:
+            _durum_not(kod, "hata", str(hata)[:180])
+            notlar.append(ad + ": " + str(hata)[:80])
+    govde = _govde()
+    if not any(kayit[kod]["hedef"] for kod, _ad in PLATFORMLAR):
+        govde["mesaj"] = "Bağlanacak platform yok. Kartlara yayın adresi veya kullanıcı adı yazın."
+    elif notlar:
+        govde["mesaj"] = " ; ".join(notlar)
+    else:
+        govde["mesaj"] = "Bağlantılar başlatıldı."
+    govde["success"] = True
+    return jsonify(govde)
+
+
+@bp.route("/admin/sosyal-orkestrator/tumunu-durdur", methods=["POST"])
+@_yonetici
+def tumunu_durdur():
+    notlar = []
+    for kod, ad in PLATFORMLAR:
+        try:
+            _durdur_bir(kod)
+        except Exception as hata:
+            notlar.append(ad + ": " + str(hata)[:80])
+    govde = _govde()
+    govde["mesaj"] = "Tüm işçiler durduruldu." if not notlar else " ; ".join(notlar)
+    govde["success"] = True
+    return jsonify(govde)
