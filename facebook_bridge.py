@@ -1,4 +1,5 @@
 from collections import deque
+import os
 import re
 import threading
 import time
@@ -16,27 +17,46 @@ okunan_yorumlar = deque()
 okunan_yorumlar_set = set()
 
 
+def havuz_api_url():
+    """Tanımlıysa yorum ve pey bu köke gider. Yoksa yerel kapı kalır."""
+    adres = (os.environ.get("HAVUZ_API_URL") or "").strip().rstrip("/")
+    if adres.startswith("http://") or adres.startswith("https://"):
+        return adres
+    return ""
+
+
+def _havuz_koku():
+    return havuz_api_url() or "http://127.0.0.1:5000"
+
+
 def _arka_plan_post(url, payload):
+    baslik = {}
+    token = (os.environ.get("ENTEGRASYON_TOKEN") or "").strip()
+    if token:
+        baslik["X-Entegrasyon-Token"] = token
+    bekle = 3 if havuz_api_url() else 0.8
+
     def _gonder():
         try:
-            requests.post(url, json=payload, timeout=0.8)
+            requests.post(url, json=payload, headers=baslik or None, timeout=bekle)
         except Exception:
             pass
     threading.Thread(target=_gonder, daemon=True).start()
 
 
 def _havuza_birak(platform, user, text):
-    """Yorumu doğrudan havuz kapısına bırakır. Ayrı süreçte yerel webhook'a düşer."""
-    try:
-        import canli_yayin_havuzu as havuz
+    """Yorumu havuz kapısına bırakır. HAVUZ_API_URL varsa uzak sunucuya POST atar."""
+    if not havuz_api_url():
+        try:
+            import canli_yayin_havuzu as havuz
 
-        if getattr(havuz, "_HAZIR", False):
-            sonuc = havuz.yerel_kopru_yorumu(platform, user, text)
-            return bool(isinstance(sonuc, dict) and sonuc.get("success"))
-    except Exception:
-        pass
+            if getattr(havuz, "_HAZIR", False):
+                sonuc = havuz.yerel_kopru_yorumu(platform, user, text)
+                return bool(isinstance(sonuc, dict) and sonuc.get("success"))
+        except Exception:
+            pass
     _arka_plan_post(
-        "http://127.0.0.1:5000/api/canli-havuz/meta-webhook",
+        _havuz_koku() + "/api/canli-havuz/meta-webhook",
         {"platform": platform, "kullanici": user, "mesaj": text},
     )
     return True
@@ -59,23 +79,24 @@ def konsol_ve_sunucu_test(platform, user, text):
     # 1. Hemen Al Kontrolü
     if any(h in temiz_kucuk for h in ["hemen al", "aldım", "aldim", "aldık"]):
         _arka_plan_post(
-            "http://127.0.0.1:5000/api/hemen-al-tetikle",
+            _havuz_koku() + "/api/hemen-al-tetikle",
             {"platform": platform, "username": user},
         )
         return
 
-    # 2. Canlı havuz (yerel köprü, 401/409 yok)
+    # 2. Canlı havuz
     if not _havuza_birak(platform, user, text):
         _arka_plan_post(
-            "http://127.0.0.1:5000/api/tiktok-web-chat",
+            _havuz_koku() + "/api/tiktok-web-chat",
             {"platform": platform, "username": user, "message": text},
         )
 
-    # 3. Mezat sunucusu ve pey motoru (Bot Port: 5005)
-    _arka_plan_post(
-        "http://127.0.0.1:5005/canli_yorum",
-        {"platform": platform, "user": user, "comment": text},
-    )
+    # 3. Yerel spiker kuyruğu. Uzak havuzda pey, havuz kapısında işlenir.
+    if not havuz_api_url():
+        _arka_plan_post(
+            "http://127.0.0.1:5005/canli_yorum",
+            {"platform": platform, "user": user, "comment": text},
+        )
 
 
 def chrome_baglan():

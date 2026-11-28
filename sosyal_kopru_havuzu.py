@@ -4,8 +4,12 @@ Sabit TikTok, Instagram ve Facebook köprüleri olduğu gibi kalır.
 Ek sayfalar bu tabloda tutulur; yorumlar merkezi webhook ile ilgili odanın sohbetine iner.
 """
 
+import json
+import os
 import re
 from datetime import datetime, timezone
+from urllib.error import HTTPError
+from urllib.request import Request, urlopen
 
 from flask import Blueprint, current_app, jsonify, request
 from sqlalchemy import text
@@ -471,13 +475,54 @@ def _yonetici(fn):
     return sarmal
 
 
+def havuz_api_url():
+    """Tanımlıysa yorum/pey havuzu bu köktür. Yoksa boş döner."""
+    adres = (os.environ.get("HAVUZ_API_URL") or "").strip().rstrip("/")
+    if adres.startswith("http://") or adres.startswith("https://"):
+        return adres
+    return ""
+
+
+def _webhook_adresi():
+    uzak = havuz_api_url()
+    if uzak:
+        return uzak + "/api/canli_havuz/coklu_yorum"
+    return request.host_url.rstrip("/") + "/api/canli_havuz/coklu_yorum"
+
+
+def _havuza_ilet(adres, veri):
+    govde = json.dumps(veri if isinstance(veri, dict) else {}, ensure_ascii=False).encode("utf-8")
+    baslik = {"Content-Type": "application/json"}
+    token = (os.environ.get("ENTEGRASYON_TOKEN") or "").strip()
+    if token:
+        baslik["X-Entegrasyon-Token"] = token
+    istek = Request(adres, data=govde, headers=baslik, method="POST")
+    try:
+        with urlopen(istek, timeout=3) as yanit:
+            ham = yanit.read().decode("utf-8", "replace")
+            kod = int(getattr(yanit, "status", 200) or 200)
+    except HTTPError as hata:
+        ham = hata.read().decode("utf-8", "replace")
+        kod = int(hata.code or 502)
+    except Exception as hata:
+        print(f"[SOSYAL KOPRU] uzak havuz atlandi: {hata}", flush=True)
+        return jsonify({"success": False, "mesaj": "Uzak havuza iletilemedi."}), 502
+    try:
+        paket = json.loads(ham) if ham else {"success": True}
+    except Exception:
+        paket = {"success": kod < 400, "mesaj": ham[:240]}
+    if not isinstance(paket, dict):
+        paket = {"success": kod < 400}
+    return jsonify(paket), kod
+
+
 def _panel_govdesi():
     return {
         "success": True,
         "kanallar": [_kayit(satir) for satir in _satirlar()],
         "dukkanlar": _dukkan_secenekleri(),
         "platformlar": [{"kod": kod, "ad": ad} for kod, ad in _PLATFORMLAR.items()],
-        "webhook_url": request.host_url.rstrip("/") + "/api/canli_havuz/coklu_yorum",
+        "webhook_url": _webhook_adresi(),
     }
 
 
@@ -608,6 +653,10 @@ def sil():
 @bp.route("/api/canli_havuz/coklu_yorum", methods=["POST"])
 def coklu_yorum():
     veri = request.get_json(silent=True) or {}
+    uzak = havuz_api_url()
+    yerel = request.host_url.rstrip("/").lower()
+    if uzak and yerel != uzak.lower():
+        return _havuza_ilet(uzak + "/api/canli_havuz/coklu_yorum", veri)
     try:
         sonuc = coklu_yorum_isle(veri)
     except Exception as hata:

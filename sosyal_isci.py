@@ -79,12 +79,30 @@ def _kalp():
         time.sleep(2)
 
 
+def havuz_api_url():
+    """Tanımlıysa yorum ve pey bu köke gider. Yoksa yerel kapı kalır."""
+    adres = (os.environ.get("HAVUZ_API_URL") or "").strip().rstrip("/")
+    if adres.startswith("http://") or adres.startswith("https://"):
+        return adres
+    return ""
+
+
+def _havuz_koku():
+    return havuz_api_url() or ("http://127.0.0.1:%s" % FLASK_PORT)
+
+
 def _post(url, payload):
+    baslik = {}
+    token = (os.environ.get("ENTEGRASYON_TOKEN") or "").strip()
+    if token:
+        baslik["X-Entegrasyon-Token"] = token
+    bekle = 3 if havuz_api_url() else 0.8
+
     def _gonder():
         try:
             import requests
 
-            requests.post(url, json=payload, timeout=0.8)
+            requests.post(url, json=payload, headers=baslik or None, timeout=bekle)
         except Exception:
             pass
 
@@ -92,15 +110,16 @@ def _post(url, payload):
 
 
 def yorum_birak(platform, kullanici, metin):
-    """Yorumu mevcut havuz kapısına ve spiker kuyruğuna bırakır."""
+    """Yorumu havuz kapısına bırakır. HAVUZ_API_URL varsa uzak sunucuya POST atar."""
     metin = str(metin or "").strip()
     kullanici = str(kullanici or "İzleyici").strip()[:80] or "İzleyici"
     if len(metin) < 2:
         return
     kucuk = metin.lower()
+    kok = _havuz_koku()
     if any(parca in kucuk for parca in ("hemen al", "aldım", "aldim", "aldık")):
         _post(
-            "http://127.0.0.1:%s/api/hemen-al-tetikle" % FLASK_PORT,
+            kok + "/api/hemen-al-tetikle",
             {"platform": platform, "username": kullanici},
         )
         durum_yaz(_SON.get("durum") or "bagli", _SON.get("mesaj") or "", son_yorum=_simdi())
@@ -108,18 +127,19 @@ def yorum_birak(platform, kullanici, metin):
     anahtar = str(platform or "").strip().lower()
     if anahtar in ("facebook", "instagram"):
         _post(
-            "http://127.0.0.1:%s/api/canli-havuz/meta-webhook" % FLASK_PORT,
+            kok + "/api/canli-havuz/meta-webhook",
             {"platform": anahtar, "kullanici": kullanici, "mesaj": metin[:500]},
         )
     else:
         _post(
-            "http://127.0.0.1:%s/api/canli-yayin/webhook-yorum" % FLASK_PORT,
+            kok + "/api/canli-yayin/webhook-yorum",
             {"platform": anahtar, "kullanici": kullanici, "mesaj": metin[:500]},
         )
-    _post(
-        "http://127.0.0.1:%s/canli_yorum" % BOT_PORT,
-        {"platform": platform, "user": kullanici, "comment": metin[:500]},
-    )
+    if not havuz_api_url():
+        _post(
+            "http://127.0.0.1:%s/canli_yorum" % BOT_PORT,
+            {"platform": platform, "user": kullanici, "comment": metin[:500]},
+        )
     durum_yaz(_SON.get("durum") or "bagli", _SON.get("mesaj") or "", son_yorum=_simdi())
 
 

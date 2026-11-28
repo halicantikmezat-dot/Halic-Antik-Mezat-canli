@@ -3523,6 +3523,22 @@ def _restream_parca_al(veri):
                 if paket and len(paket) > 2000000:
                     paket = b""
         sosyal = _sosyal_parca_dagit(paket, baslik, mime) if paket else {}
+        try:
+            from sosyal_yayin_havuzu import vds_rtmp_adresi as _vds_rtmp_adresi
+        except Exception:
+            def _vds_rtmp_adresi():
+                return ""
+        if _vds_rtmp_adresi():
+            return _sosyal_yanita_ekle(
+                {
+                    "success": True,
+                    "restream": False,
+                    "vds": True,
+                    "sosyal_havuz": bool(sosyal.get("adet")),
+                    "mesaj": "Yayın VDS RTMP adresine aktarılıyor.",
+                },
+                sosyal,
+            )
         if not istek or not hedef:
             if sosyal.get("adet") or sosyal.get("yeniden"):
                 return _sosyal_yanita_ekle(

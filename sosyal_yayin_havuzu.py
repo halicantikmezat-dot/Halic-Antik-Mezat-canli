@@ -266,6 +266,58 @@ def kalici_bagla(oku, yaz):
         print(f"[SOSYAL HAVUZ] kalici aktarim atlandi: {hata}", flush=True)
 
 
+def vds_rtmp_adresi():
+    """VDS değişkenleri tanımlıysa FFmpeg RTMP çıkışı bu adrestir.
+
+    Tanımsızsa boş döner ve mevcut sosyal hedefler kullanılır.
+    """
+    url = (os.environ.get("VDS_RTMP_URL") or "").strip().rstrip("/")
+    if not url:
+        host = (os.environ.get("VDS_HOST") or "").strip()
+        port = (os.environ.get("VDS_RTMP_PORT") or "").strip()
+        if host and re.fullmatch(r"\d{2,5}", port):
+            url = "rtmp://%s:%s/live" % (host, port)
+    if not url:
+        return ""
+    if not _URL.fullmatch(url):
+        return ""
+    return url
+
+
+def _vds_disindakileri_kapat():
+    with _KILIT:
+        eski = [slot for kim, slot in _SLOTLAR.items() if kim != "vds"]
+        for kim in [kim for kim in _SLOTLAR if kim != "vds"]:
+            _SLOTLAR.pop(kim, None)
+    for slot in eski:
+        _slot_sonlandir(slot)
+
+
+def _vds_parca_yaz(adres, paket, baslik, mime):
+    """Tek FFmpeg çıkışını VDS RTMP adresine yazar. Sosyal hedefleri açmaz."""
+    _ortak_kapat()
+    _vds_disindakileri_kapat()
+    slot = _slot_hazirla("vds", adres)
+    with slot["kilit"]:
+        if slot["durum"] == "hata" and not baslik:
+            return {"adet": 0, "yeniden": False, "vds": True}
+        if slot["hedef"] != adres:
+            slot["hedef"] = adres
+            slot["nesil"] = slot.get("nesil", 0) + 1
+            _proc_birak(slot)
+            slot["durum"] = "bekliyor"
+            slot["hata"] = ""
+    try:
+        slot["kuyruk"].put_nowait((bytes(paket), bool(baslik), str(mime or "")))
+    except queue.Full:
+        with slot["kilit"]:
+            slot["durum"] = "hata"
+            slot["hata"] = "Hedef yanıt vermedi"
+            _proc_birak(slot)
+        return {"adet": 0, "yeniden": False, "vds": True}
+    return {"adet": 1, "yeniden": False, "vds": True}
+
+
 def yayin_kapisi(acik):
     """Diğer yayını açılınca havuzu beklemeye alır, kapanınca süreçleri sonlandırır."""
     global _YAYIN, _BASLIK, _MIME
@@ -297,7 +349,13 @@ def parca_yaz(paket, baslik, mime):
                 return {"adet": 0, "yeniden": True}
             _BASLIK = bytes(paket)
             _MIME = mime_norm(mime, paket)
-        hesaplar = [dict(kayit) for kayit in _oku() if kayit.get("dahil")]
+        vds = vds_rtmp_adresi()
+        if vds:
+            hesaplar = []
+        else:
+            hesaplar = [dict(kayit) for kayit in _oku() if kayit.get("dahil")]
+    if vds:
+        return _vds_parca_yaz(vds, paket, baslik, mime)
     hedefler = []
     for hesap in hesaplar:
         hedef = _hedef_url(hesap)

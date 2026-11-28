@@ -198,6 +198,22 @@ def _isci_pid(kod):
     return int(_durum_oku(kod).get("isci_pid") or 0)
 
 
+def havuz_api_url():
+    """İşçinin yorum bırakacağı uzak havuz. Tanımsızsa boş."""
+    adres = (os.environ.get("HAVUZ_API_URL") or "").strip().rstrip("/")
+    if adres.startswith("http://") or adres.startswith("https://"):
+        return adres
+    return ""
+
+
+def _isci_ortami():
+    ortam = os.environ.copy()
+    adres = havuz_api_url()
+    if adres:
+        ortam["HAVUZ_API_URL"] = adres
+    return ortam
+
+
 def _baslat_bir(kod, hedef):
     """Tek platform. İstisna bu fonksiyonun içinde kalır."""
     hedef = str(hedef or "").strip()[:500]
@@ -246,6 +262,7 @@ def _baslat_bir(kod, hedef):
                 cwd=KOK,
                 stdout=gunluk,
                 stderr=subprocess.STDOUT,
+                env=_isci_ortami(),
                 creationflags=0x08000000 if os.name == "nt" else 0,
             )
             with _KILIT:
