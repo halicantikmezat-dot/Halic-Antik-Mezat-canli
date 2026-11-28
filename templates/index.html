@@ -2092,11 +2092,11 @@
         #yuzerCanli {
             position: fixed;
             right: 8px;
-            bottom: calc(12px + env(safe-area-inset-bottom));
-            width: 160px;
+            bottom: calc(78px + env(safe-area-inset-bottom));
+            width: 132px;
             max-width: calc(100vw - 16px);
-            height: 220px;
-            z-index: 12500;
+            height: 176px;
+            z-index: 900;
             display: flex;
             flex-direction: column;
             background: #0b1220;
@@ -2137,7 +2137,8 @@
             cursor: pointer;
             line-height: 1;
         }
-        #yuzerCanliTutamac button { width: 18px; height: 16px; padding: 0; }
+        #yuzerCanliTutamac button { min-width: 18px; height: 16px; padding: 0 4px; }
+        #yuzerCanliKapat { width: auto; font-size: 8px; }
         #yuzerCanliVideo {
             position: relative;
             flex: 1 1 auto;
@@ -2761,7 +2762,7 @@
     <div id="yuzerCanliTutamac">
         <span>CANLI</span>
         <button type="button" id="yuzerCanliPip" hidden onclick="yuzerDisPencere()" title="PiP (Dış Pencere)" aria-label="PiP dış pencere">⧉</button>
-        <button type="button" id="yuzerCanliKapat" onclick="yuzerCanliKapat()" aria-label="Mini yayını kapat">✕</button>
+        <button type="button" id="yuzerCanliKapat" onclick="yuzerCanliKapat()" aria-label="Mini yayını kapat">Kapat</button>
     </div>
     <div id="yuzerCanliVideo"></div>
     <div class="yuzer-canli-serit">
@@ -3117,7 +3118,7 @@
             <div class="mesaj-kutu-yigin">
             <div class="pwa-indir-yigin" id="pwaIndirYigin">
                 <button type="button" id="canliYonlendirmeSeridi" class="{% if _cy_burada %}gorunur kanal-kapsul{% elif _cy_kapsul %}gorunur{% endif %}" {% if not (_cy_kapsul or _cy_burada) %}hidden{% endif %}>
-                    <span class="canli-kayar-yazi" id="canliYonlendirmeMetin">{% if _cy_burada %}🔴 Tüm Kanallarımız{% elif _cy_kapsul %}🔴 Tüm Kanallarımız — Canlı Yayına Katıl   ·   🔴 Tüm Kanallarımız — Canlı Yayına Katıl{% endif %}</span>
+                    <span class="canli-kayar-yazi" id="canliYonlendirmeMetin">{% if _cy_burada %}🔴 Tüm Kanallarımız{% elif _cy_kapsul %}Özel Dükkanda Canlı Yayın Var — Katıl   ·   Özel Dükkanda Canlı Yayın Var — Katıl{% endif %}</span>
                 </button>
             </div>
             <div id="tumKanallarMenu" class="tum-kanallar-menu" hidden role="menu" aria-label="Tüm Kanallarımız"></div>
@@ -3845,6 +3846,7 @@
                 digerIzleyiciZamanlayici = null;
             }
             digerIzleyiciAyrilIste();
+            digerKameraSahneyiBirak();
         }
         socket.emit('leave_dukkan', { dukkan: aktifDukkan });
         aktifDukkan = kod;
@@ -4151,9 +4153,11 @@
 
     function platformRozeti(platform) {
         const p = String(platform || 'Web').toLowerCase();
-        if (p.indexOf('tiktok') !== -1) return { ikon: '🎵', etiket: 'TikTok' };
-        if (p.indexOf('instagram') !== -1) return { ikon: '📸', etiket: 'Instagram' };
-        return { ikon: '🌐', etiket: 'Web' };
+        if (p.indexOf('facebook') !== -1 || p.indexOf('[fb]') !== -1 || p === 'fb') return { ikon: 'f', etiket: 'FB' };
+        if (p.indexOf('instagram') !== -1 || p.indexOf('[ig]') !== -1 || p === 'ig') return { ikon: '◎', etiket: 'IG' };
+        if (p.indexOf('tiktok') !== -1 || p.indexOf('[tt]') !== -1 || p === 'tt') return { ikon: '♪', etiket: 'TT' };
+        if (p.indexOf('youtube') !== -1 || p.indexOf('[yt]') !== -1 || p === 'yt') return { ikon: '▷', etiket: 'YT' };
+        return { ikon: '●', etiket: 'WEB' };
     }
 
     function peyBandinaYaz(platform, ad, tutar) {
@@ -4493,10 +4497,24 @@
         if (bildirim) bildirim.hidden = false;
     }
 
+    function digerKameraSahneyiBirak() {
+        const kutu = document.getElementById('medyaKapsayici');
+        if (kutu) {
+            kutu.classList.remove('canli-kamera-acik');
+            kutu.classList.remove('kamera-bekliyor');
+            const yazi = kutu.querySelector('[data-kamera-bekleme]');
+            if (yazi) yazi.remove();
+        }
+        const video = document.getElementById('canliKameraVideo');
+        const slot = document.getElementById('yuzerCanliVideo');
+        if (video && slot && video.parentNode !== slot) slot.appendChild(video);
+    }
+
     function canliKameraIzle() {
         if (aktifDukkan !== 'diger') {
+            digerKameraSahneyiBirak();
             if (yuzerCanliYayinVarMi()) yuzerCanliAc();
-            else canliKameraKapat();
+            else if (!yuzerCanliAcik) canliKameraKapat();
             return;
         }
         if (yuzerCanliAcik) yuzerCanliSahneyeBirak();
@@ -4577,7 +4595,9 @@
     }
     socket.on('connect', baglantiyiTazele);
     socket.on('kamera_yayin_var', function (veri) {
-        if (!veri || veri.dukkan === 'diger') canliKameraIzle();
+        if (!veri || String(veri.dukkan || '') !== 'diger') return;
+        if (aktifDukkan !== 'diger') return;
+        canliKameraIzle();
     });
     socket.on('kamera_yayin_bitti', function (veri) {
         if (veri && veri.dukkan && veri.dukkan !== 'diger') return;
@@ -5131,7 +5151,7 @@
     });
 
     let sonCanliYayin = window.__ILK_CANLI_YAYIN__ || null;
-    const CANLI_KAPSUL_METIN = '🔴 Tüm Kanallarımız — Canlı Yayına Katıl';
+    const CANLI_KAPSUL_METIN = 'Özel Dükkanda Canlı Yayın Var — Katıl';
     const kanalSirasi = [
         ['youtube', 'YT', 'YouTube'],
         ['instagram', 'IG', 'Instagram'],

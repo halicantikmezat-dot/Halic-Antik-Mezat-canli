@@ -705,7 +705,7 @@ def _pey_karsilastir_ve_uygula(dukkan, platform, kullanici, tutar):
 
 
 def _pey_yaz(dukkan, oda, urun, platform, kullanici, tutar, urun_id):
-    etiket = f"[{platform}] {kullanici}"[:100]
+    etiket = (kisa_rozet(platform) + " " + str(kullanici or "")).strip()[:100]
     with _oda_kilitleri[dukkan]:
         guncel_id = oda.get("aktif_urun_id")
         if guncel_id != urun_id:
@@ -819,7 +819,7 @@ def _yorum_yayinla(dukkan, platform, kullanici, mesaj, reji_ek=None):
             "zaman": time.strftime("%H:%M:%S"),
             "dukkan": dukkan,
             "havuz": True,
-            "rozet": "[" + platform + "]",
+            "rozet": kisa_rozet(platform),
         },
         room=dukkan,
     )
@@ -1115,6 +1115,42 @@ def _dukkan_adi(kod):
 def _platform_coz(ham):
     temiz = str(ham or "").strip().strip("[]").strip().lower()
     return _PLATFORM_AD.get(temiz)
+
+
+_KISA_ROZET = {
+    "web": "WEB",
+    "site": "WEB",
+    "mezat": "WEB",
+    "facebook": "FB",
+    "fb": "FB",
+    "instagram": "IG",
+    "ig": "IG",
+    "tiktok": "TT",
+    "tt": "TT",
+    "youtube": "YT",
+    "yt": "YT",
+}
+
+
+def kisa_rozet(platform):
+    """Ortak yorum ve pey etiketini kısa koda çevirir."""
+    temiz = str(platform or "").strip().strip("[]").strip().lower()
+    kok = temiz.split("-")[0].split(":")[0].strip()
+    kod = _KISA_ROZET.get(kok) or _KISA_ROZET.get(temiz)
+    if not kod:
+        if "facebook" in temiz:
+            kod = "FB"
+        elif "instagram" in temiz:
+            kod = "IG"
+        elif "tiktok" in temiz:
+            kod = "TT"
+        elif "youtube" in temiz:
+            kod = "YT"
+        elif kok in ("web", "site", "mezat", ""):
+            kod = "WEB"
+        else:
+            return "[" + str(platform or "WEB").strip().strip("[]")[:12] + "]"
+    return "[" + kod + "]"
 
 
 def _kanallari_temizle(ham):
@@ -3214,6 +3250,24 @@ def _restream_ebml_mi(paket):
     return len(veri) >= 4 and veri[:4] == b"\x1a\x45\xdf\xa3"
 
 
+def _restream_baslik_mi(paket, mime=""):
+    try:
+        from sosyal_yayin_havuzu import medya_basligi_mi
+
+        return bool(medya_basligi_mi(paket, mime))
+    except Exception:
+        return _restream_ebml_mi(paket)
+
+
+def _restream_mime(mime, paket=b""):
+    try:
+        from sosyal_yayin_havuzu import mime_norm
+
+        return mime_norm(mime, paket)
+    except Exception:
+        return str(mime or "")
+
+
 def _restream_proc_kapat(proc):
     if proc is None:
         return
@@ -3345,7 +3399,7 @@ def _restream_stdin_yaz(stdin, paket):
 
 def _restream_yaz(hedef, paket, baslik, mime):
     global _RESTREAM_PROC, _RESTREAM_BASLIK, _RESTREAM_MIME
-    if baslik and not _restream_ebml_mi(paket):
+    if baslik and not _restream_baslik_mi(paket, mime):
         return "bekliyor"
     eski = None
     erken = None
@@ -3353,9 +3407,9 @@ def _restream_yaz(hedef, paket, baslik, mime):
     proc = None
     on_ek = b""
     with _RESTREAM_KILIT:
-        if baslik and _restream_ebml_mi(paket):
+        if baslik and _restream_baslik_mi(paket, mime):
             _RESTREAM_BASLIK = bytes(paket)
-            _RESTREAM_MIME = str(mime or "")
+            _RESTREAM_MIME = _restream_mime(mime, paket)
         if not _RESTREAM_ISTEK or _RESTREAM_HEDEF != hedef:
             erken = False
         else:
@@ -3369,11 +3423,11 @@ def _restream_yaz(hedef, paket, baslik, mime):
                 eski = proc
                 proc = None
             if erken is None and proc is None:
-                if baslik and _restream_ebml_mi(paket):
-                    proc = _restream_surec_ac(hedef, mime)
-                elif _restream_ebml_mi(_RESTREAM_BASLIK):
+                if baslik and _restream_baslik_mi(paket, mime):
+                    proc = _restream_surec_ac(hedef, _restream_mime(mime, paket))
+                elif _restream_baslik_mi(_RESTREAM_BASLIK, _RESTREAM_MIME):
                     on_ek = _RESTREAM_BASLIK
-                    proc = _restream_surec_ac(hedef, mime or _RESTREAM_MIME)
+                    proc = _restream_surec_ac(hedef, _restream_mime(mime or _RESTREAM_MIME, on_ek))
                 else:
                     erken = "bekliyor"
                 if erken is None:
@@ -3899,6 +3953,78 @@ def _reji_islem(islem, veri):
     if islem in ("platform_cevap", "cevap"):
         return _reji_cevap(veri)
     return {"success": False, "kod": 400, "mesaj": "Geçersiz platform işlemi."}
+
+
+def dinleyici_hedefini_ekle(platform, ad, hedef):
+    """Yeni hesabı reji listesine yazar. Ana dinleyici boşsa yalnız onu doldurur."""
+    hedef = str(hedef or "").strip()[:500]
+    ad = str(ad or hedef or "Kanal").strip()[:80]
+    if not hedef or not ad:
+        return
+    tur = _reji_tur_coz(platform) or "ozel"
+    if tur not in _REJI_TURLER:
+        tur = "ozel"
+    baslat = False
+    with _KILIT:
+        liste = [kayit for kayit in (_BELLEK.get("reji_platformlari") or []) if isinstance(kayit, dict)]
+        bulundu = False
+        for kayit in liste:
+            ayni_tur = str(kayit.get("tur") or "") == tur
+            ayni_hedef = str(kayit.get("sohbet_id") or "") == hedef
+            if ayni_tur and ayni_hedef:
+                kayit["aktif"] = True
+                kayit["ad"] = ad
+                bulundu = True
+                break
+        if not bulundu and len(liste) < 200:
+            taslak = _reji_platform_temizle(
+                {
+                    "id": _reji_yeni_id(),
+                    "ad": ad,
+                    "tur": tur,
+                    "yayin_url": hedef if hedef.startswith("http://") or hedef.startswith("https://") else "",
+                    "sohbet_id": hedef,
+                    "aktif": True,
+                    "son_akis": [],
+                }
+            )
+            if taslak:
+                liste.append(taslak)
+        _BELLEK["reji_platformlari"] = liste
+        if tur in _KANALLAR:
+            kanallar = dict(_BELLEK.get("kanallar") or {})
+            if not str(kanallar.get(tur) or "").strip():
+                aday = (_kanallari_temizle({tur: hedef}).get(tur) or "").strip()
+                if aday:
+                    kanallar[tur] = aday
+                    _BELLEK["kanallar"] = _kanallari_temizle(kanallar)
+                    baslat = True
+        kopya = json.loads(json.dumps(_BELLEK, ensure_ascii=False))
+    _kalici_yaz(kopya)
+    if baslat:
+        try:
+            platform_dinleyici_baslat(kopya)
+        except Exception as hata:
+            print(f"[CANLI YAYIN] ek dinleyici atlandi: {hata}", flush=True)
+
+
+def dinleyici_hedefini_kapat(platform, hedef):
+    """Bu hesaba ait reji satırını pasife alır. Çalışan ana dinleyiciye dokunmaz."""
+    hedef = str(hedef or "").strip()
+    if not hedef:
+        return
+    tur = _reji_tur_coz(platform) or ""
+    with _KILIT:
+        for kayit in _BELLEK.get("reji_platformlari") or []:
+            if not isinstance(kayit, dict):
+                continue
+            if str(kayit.get("sohbet_id") or "") != hedef:
+                continue
+            if tur and str(kayit.get("tur") or "") != tur:
+                continue
+            kayit["aktif"] = False
+        kopya = json.loads(json.dumps(_BELLEK, ensure_ascii=False))
+    _kalici_yaz(kopya)
 
 
 def reji_platform_yaniti():

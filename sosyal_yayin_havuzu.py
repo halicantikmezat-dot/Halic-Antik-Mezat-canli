@@ -40,8 +40,34 @@ def _ebml_mi(paket):
     return len(veri) >= 4 and veri[:4] == _EBML
 
 
+def _mp4_mi(paket):
+    """Safari MediaRecorder parçası ftyp kutusuyla başlar."""
+    veri = bytes(paket or b"")
+    if len(veri) >= 8 and veri[4:8] == b"ftyp":
+        return True
+    return len(veri) >= 4 and veri[:4] == b"ftyp"
+
+
+def medya_basligi_mi(paket, mime=""):
+    """WebM ve MP4 başlığını kabul eder. Diğer parçalar beklemeye alınır."""
+    if _ebml_mi(paket) or _mp4_mi(paket):
+        return True
+    tur = str(mime or "").lower()
+    return ("mp4" in tur or "webm" in tur) and len(bytes(paket or b"")) >= 8
+
+
+def mime_norm(mime, paket=b""):
+    if "mp4" in str(mime or "").lower() or _mp4_mi(paket):
+        return "video/mp4"
+    if mime:
+        return str(mime)
+    if _ebml_mi(paket):
+        return "video/webm"
+    return ""
+
+
 def _giris_bicimi(mime):
-    """Parçalı WebM, pipe üzerinde matroska demuxer ile okunur."""
+    """Parçalı WebM matroska, iOS parçası mp4 demuxer ile okunur."""
     if "mp4" in str(mime or "").lower():
         return "mp4"
     return "matroska"
@@ -73,12 +99,82 @@ def _giris_argumanlari(mime):
     ]
 
 
+def _qr_yolu():
+    kok = os.path.dirname(os.path.abspath(__file__))
+    adaylar = (
+        os.path.join(kok, "static", "img", "qr_halicantik.png"),
+        os.path.join(kok, "static", "img", "qr_halicantik.jpg"),
+        os.path.join(kok, "static", "qr_halicantik.png"),
+    )
+    for yol in adaylar:
+        try:
+            if not os.path.isfile(yol) or os.path.getsize(yol) < 32:
+                continue
+            with open(yol, "rb") as dosya:
+                imza = dosya.read(8)
+        except OSError:
+            continue
+        if imza.startswith(b"\x89PNG") or imza.startswith(b"\xff\xd8"):
+            return yol
+    return ""
+
+
+def _yazi_fontu():
+    adaylar = []
+    if os.name == "nt":
+        windir = os.environ.get("WINDIR") or r"C:\Windows"
+        adaylar.append(os.path.join(windir, "Fonts", "arial.ttf"))
+        adaylar.append(os.path.join(windir, "Fonts", "segoeui.ttf"))
+    adaylar.extend(
+        (
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+            "/usr/share/fonts/TTF/DejaVuSans.ttf",
+            "/usr/share/fonts/dejavu/DejaVuSans.ttf",
+        )
+    )
+    for yol in adaylar:
+        if os.path.isfile(yol):
+            return yol
+    return ""
+
+
+def _video_katmani():
+    """QR varsa sağ alta basar. Yoksa font varsa site adresini yazar.
+
+    Görsel ve font yoksa yalnız ölçek kalır; yayın düşmez.
+    """
+    try:
+        qr = _qr_yolu()
+        if qr:
+            filtre = (
+                "[0:v]scale=1280:-2[taban];"
+                "[1:v]scale=140:-1[qr];"
+                "[taban][qr]overlay=W-w-16:H-h-16[v]"
+            )
+            return (
+                ["-i", qr],
+                ["-filter_complex", filtre, "-map", "[v]", "-map", "0:a:0?"],
+            )
+        font = _yazi_fontu()
+        if font:
+            guvenli = font.replace("\\", "/").replace(":", "\\:")
+            vf = (
+                "scale=1280:-2,drawtext="
+                "fontfile='%s':text='halicantikcanli.com':"
+                "x=w-tw-16:y=h-th-16:fontsize=18:"
+                "fontcolor=white@0.85:box=1:boxcolor=black@0.45:boxborderw=6"
+            ) % guvenli
+            return ([], ["-map", "0:v:0", "-map", "0:a:0?", "-vf", vf])
+    except Exception as hata:
+        print(f"[SOSYAL HAVUZ] katman atlandi: {hata}", flush=True)
+    return ([], ["-map", "0:v:0", "-map", "0:a:0?", "-vf", "scale=1280:-2"])
+
+
 def _kod_argumanlari():
+    ek_girdi, video = _video_katmani()
     return [
-        "-map",
-        "0:v:0",
-        "-map",
-        "0:a:0?",
+        *ek_girdi,
+        *video,
         "-c:v",
         "libx264",
         "-preset",
@@ -93,8 +189,6 @@ def _kod_argumanlari():
         "50",
         "-keyint_min",
         "50",
-        "-vf",
-        "scale=1280:-2",
         "-b:v",
         "2500k",
         "-maxrate",
@@ -199,10 +293,10 @@ def parca_yaz(paket, baslik, mime):
         if not _YAYIN:
             return {"adet": 0, "yeniden": False}
         if baslik:
-            if not _ebml_mi(paket):
+            if not medya_basligi_mi(paket, mime):
                 return {"adet": 0, "yeniden": True}
             _BASLIK = bytes(paket)
-            _MIME = str(mime or "")
+            _MIME = mime_norm(mime, paket)
         hesaplar = [dict(kayit) for kayit in _oku() if kayit.get("dahil")]
     hedefler = []
     for hesap in hesaplar:
@@ -313,6 +407,70 @@ def _ekle(ad, url, anahtar):
         )
         _yaz(hesaplar)
     return {"success": True, "mesaj": "Hesap listeye eklendi.", "hesaplar": liste()}
+
+
+def hesabi_ac(ad, url, anahtar):
+    """Aynı ad ve adresi yeniden eklemeden havuza dahil eder."""
+    temiz_ad = _ad_temizle(ad)
+    temiz_url = _url_temizle(url)
+    temiz_anahtar = _anahtar_temizle(anahtar)
+    if not temiz_ad or not temiz_url or not temiz_anahtar:
+        return {"success": False, "mesaj": "RTMP adresi veya yayın anahtarı geçersiz."}
+    with _KILIT:
+        hesaplar = _oku()
+        bulunan = None
+        for kayit in hesaplar:
+            if kayit["ad"] == temiz_ad and kayit["rtmp_url"] == temiz_url:
+                kayit["stream_key"] = temiz_anahtar
+                kayit["dahil"] = True
+                bulunan = kayit
+                break
+        if bulunan is None:
+            if len(hesaplar) >= _UST_SINIR:
+                return {"success": False, "mesaj": "Havuz üst sınıra ulaştı."}
+            bulunan = {
+                "id": _yeni_id(hesaplar),
+                "ad": temiz_ad,
+                "rtmp_url": temiz_url,
+                "stream_key": temiz_anahtar,
+                "dahil": True,
+            }
+            hesaplar.append(bulunan)
+        _yaz(hesaplar)
+        kim = bulunan["id"]
+        hedef = _hedef_url(bulunan)
+    if _YAYIN and hedef:
+        _slot_hazirla(kim, hedef)
+    return {"success": True, "mesaj": "Hesap yayına dahil edildi.", "hesaplar": liste()}
+
+
+def hesabi_dahil_ad(ad, dahil):
+    """Kayıtlı hesabın yayın seçimini ada göre açar veya kapatır."""
+    temiz_ad = _ad_temizle(ad)
+    if not temiz_ad:
+        return {"success": False, "mesaj": "Hesap adı gerekli."}
+    secili = bool(dahil)
+    with _KILIT:
+        hesaplar = _oku()
+        bulunan = None
+        for kayit in hesaplar:
+            if kayit["ad"] != temiz_ad:
+                continue
+            kayit["dahil"] = secili
+            bulunan = kayit
+        if bulunan is None:
+            return {"success": True, "mesaj": "RTMP kaydı yok."}
+        _yaz(hesaplar)
+        slot = _SLOTLAR.get(bulunan["id"])
+        if not secili and slot is not None:
+            _SLOTLAR.pop(bulunan["id"], None)
+        hedef = _hedef_url(bulunan)
+        kim = bulunan["id"]
+    if not secili and slot is not None:
+        _slot_sonlandir(slot)
+    elif secili and _YAYIN and hedef:
+        _slot_hazirla(kim, hedef)
+    return {"success": True, "mesaj": "Yayın seçimi kaydedildi.", "hesaplar": liste()}
 
 
 def _guncelle(kim, anahtar):
@@ -448,7 +606,7 @@ def _isci(slot):
 def _slot_yaz(slot, paket, baslik, mime):
     if slot.get("ortak"):
         return
-    if baslik and not _ebml_mi(paket):
+    if baslik and not medya_basligi_mi(paket, mime):
         with slot["kilit"]:
             if slot.get("proc") is None:
                 slot["durum"] = "bekliyor"
@@ -487,10 +645,12 @@ def _slot_yaz(slot, paket, baslik, mime):
                     dustu = True
                 else:
                     mime = mime or on_mime
-            elif not _ebml_mi(paket):
+            elif not medya_basligi_mi(paket, mime):
                 slot["durum"] = "bekliyor"
                 slot["hata"] = ""
                 dustu = True
+            else:
+                mime = mime_norm(mime, paket)
             if not dustu:
                 proc = _surec_ac(slot.get("hedef") or "", mime, slot)
                 if proc is None:
@@ -535,7 +695,7 @@ def _hata_kilit_icinde(slot, metin):
 
 def _baslik_kopya():
     with _KILIT:
-        if not _ebml_mi(_BASLIK):
+        if not medya_basligi_mi(_BASLIK, _MIME):
             return b"", ""
         return _BASLIK, _MIME
 
@@ -712,7 +872,7 @@ def _ortak_giris_isci(ortak):
 
 
 def _encoder_yaz(ortak, paket, baslik, mime):
-    if baslik and not _ebml_mi(paket):
+    if baslik and not medya_basligi_mi(paket, mime):
         with ortak["kilit"]:
             proc = ortak.get("proc")
             calisiyor = proc is not None and proc.poll() is None
@@ -755,8 +915,10 @@ def _encoder_yaz(ortak, paket, baslik, mime):
                 else:
                     on_ek = baslik_ek
                     mime = mime or baslik_mime
-            elif not _ebml_mi(paket):
+            elif not medya_basligi_mi(paket, mime):
                 durdu = "bekliyor"
+            else:
+                mime = mime_norm(mime, paket)
             if proc is None and durdu is not True and durdu != "bekliyor":
                 if ortak["kopyalar"]:
                     eski_kopyalar.extend(list(ortak["kopyalar"].values()))

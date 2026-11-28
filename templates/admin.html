@@ -3201,9 +3201,7 @@
             anahtar.value = ayar.restream_stream_key || '';
         }
         if (kamera && document.activeElement !== kamera && ayar.restream_video_id && restreamSecenekVar(kamera, ayar.restream_video_id)) {
-            const secili = kamera.options[kamera.selectedIndex];
-            const iriunSecili = !!(secili && secili.value && /iriun/i.test(secili.textContent || ''));
-            if (!iriunSecili || ayar.restream_video_id === kamera.value) kamera.value = ayar.restream_video_id;
+            kamera.value = ayar.restream_video_id;
         }
         if (mikrofon && document.activeElement !== mikrofon && ayar.restream_audio_id && restreamSecenekVar(mikrofon, ayar.restream_audio_id)) {
             mikrofon.value = ayar.restream_audio_id;
@@ -3249,13 +3247,9 @@
         navigator.mediaDevices.enumerateDevices().then(function (liste) {
             const video = liste.filter(function (cihaz) { return cihaz.kind === 'videoinput'; });
             const ses = liste.filter(function (cihaz) { return cihaz.kind === 'audioinput'; });
-            restreamSecenekleriDoldur('cyRestreamKamera', video, 'Kamera seçin');
+            restreamSecenekleriDoldur('cyRestreamKamera', video, 'Otomatik kamera (arka)');
             restreamSecenekleriDoldur('cyRestreamMikrofon', ses, 'Mikrofon seçin');
             restreamAlanlariniDoldur();
-            const iriun = liste.some(function (cihaz) { return /iriun/i.test(cihaz.label || ''); });
-            if (!iriun && liste.some(function (cihaz) { return cihaz.label; })) {
-                restreamDurumYaz('Iriun cihazı görünmüyor. Listede varsa onu seçin; yoksa Iriun Webcam açık olsun.');
-            }
         }).catch(function () {
             restreamDurumYaz('Cihaz listesi alınamadı.');
         });
@@ -3263,16 +3257,28 @@
 
     function restreamVideoKisit(alan) {
         if (alan && alan.restream_video_id) return { deviceId: { exact: alan.restream_video_id } };
-        return true;
+        return { facingMode: { ideal: 'environment' } };
     }
 
     function restreamKameraAkisiAl(alan) {
-        const video = restreamVideoKisit(alan);
-        const tam = { video: video, audio: true };
-        if (alan && alan.restream_audio_id) tam.audio = { deviceId: { exact: alan.restream_audio_id } };
-        return navigator.mediaDevices.getUserMedia(tam).catch(function () {
-            return navigator.mediaDevices.getUserMedia({ video: video });
+        const ses = (alan && alan.restream_audio_id)
+            ? { deviceId: { exact: alan.restream_audio_id } }
+            : true;
+        const denemeler = [
+            { video: restreamVideoKisit(alan), audio: ses },
+            { video: { facingMode: { ideal: 'environment' } }, audio: true },
+            { video: { facingMode: 'user' }, audio: true },
+            { video: true, audio: true },
+            { video: { facingMode: { ideal: 'environment' } } },
+            { video: true }
+        ];
+        let zincir = Promise.reject();
+        denemeler.forEach(function (kisit) {
+            zincir = zincir.catch(function () {
+                return navigator.mediaDevices.getUserMedia(kisit);
+            });
         });
+        return zincir;
     }
 
     function restreamCihazIzni() {
@@ -3298,9 +3304,14 @@
     function restreamMime(akis) {
         const sesVar = !!(akis && akis.getAudioTracks && akis.getAudioTracks().length);
         const adaylar = sesVar
-            ? ['video/webm;codecs=vp8,opus', 'video/webm;codecs=vp8', 'video/webm']
-            : ['video/webm;codecs=vp8', 'video/webm'];
-        if (!window.MediaRecorder || !MediaRecorder.isTypeSupported) return '';
+            ? ['video/webm;codecs=vp8,opus', 'video/webm;codecs=vp8', 'video/webm', 'video/mp4;codecs=avc1,mp4a.40.2', 'video/mp4']
+            : ['video/webm;codecs=vp8', 'video/webm', 'video/mp4'];
+        if (!window.MediaRecorder) return '';
+        if (typeof MediaRecorder.isTypeSupported !== 'function') {
+            const ios = /iPad|iPhone|iPod/.test(navigator.userAgent || '')
+                || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+            return ios ? 'video/mp4' : '';
+        }
         for (let i = 0; i < adaylar.length; i++) {
             if (MediaRecorder.isTypeSupported(adaylar[i])) return adaylar[i];
         }
@@ -3333,7 +3344,7 @@
         if (!restreamSecenekVar(kutu, deviceId)) {
             const oge = document.createElement('option');
             oge.value = deviceId;
-            oge.textContent = 'Iriun Webcam';
+            oge.textContent = 'Seçilen kamera';
             kutu.appendChild(oge);
         }
         if (document.activeElement !== kutu) kutu.value = deviceId;
@@ -3343,8 +3354,10 @@
         if (!navigator.mediaDevices || !navigator.mediaDevices.enumerateDevices) return Promise.resolve('');
         return navigator.mediaDevices.enumerateDevices().then(function (liste) {
             const video = (liste || []).filter(function (cihaz) { return cihaz.kind === 'videoinput'; });
-            const secili = String((restreamAlanlari().restream_video_id) || '');
+            const kutu = document.getElementById('cyRestreamKamera');
+            const secili = kutu ? String(kutu.value || '') : String((restreamAlanlari().restream_video_id) || '');
             if (secili && video.some(function (cihaz) { return cihaz.deviceId === secili; })) return secili;
+            if (kutu && kutu.selectedIndex > 0) return '';
             const iriun = video.find(function (cihaz) { return /iriun/i.test(cihaz.label || ''); });
             return iriun && iriun.deviceId ? String(iriun.deviceId) : '';
         }).catch(function () { return ''; });
@@ -3393,14 +3406,14 @@
             restreamAkis = null;
             akis.getTracks().forEach(function (iz) { try { iz.stop(); } catch (e) {} });
         }
-        restreamDurumYaz('Iriun kamera bağlantısı bekleniyor...');
+        restreamDurumYaz('Kamera bağlantısı bekleniyor...');
         iriunBeklemeyiBaslat();
     }
 
     function iriunBeklemeyiBaslat() {
         if (!iriunCanliMi()) return;
         restreamAcik = true;
-        if (!iriunVideoCanli(restreamAkis)) restreamDurumYaz('Iriun kamera bağlantısı bekleniyor...');
+        if (!iriunVideoCanli(restreamAkis)) restreamDurumYaz('Kamera bağlantısı bekleniyor...');
         if (iriunBekleme) return;
         iriunBekleme = setInterval(iriunYenidenDene, 2000);
         iriunYenidenDene();
@@ -3422,13 +3435,19 @@
                 return iriunCihazBul();
             }).catch(function () { return ''; });
         }).then(function (deviceId) {
-            if (!deviceId || !restreamAcik || !iriunCanliMi() || iriunVideoCanli(restreamAkis)) return null;
+            if (!restreamAcik || !iriunCanliMi() || iriunVideoCanli(restreamAkis)) return null;
             const alan = restreamAlanlari();
             return restreamKameraAkisiAl({
-                restream_video_id: deviceId,
+                restream_video_id: deviceId || '',
                 restream_audio_id: alan.restream_audio_id
             }).then(function (akis) {
-                return { akis: akis, deviceId: deviceId };
+                let secilen = deviceId || '';
+                try {
+                    const iz = akis.getVideoTracks()[0];
+                    const ayar = iz && iz.getSettings ? iz.getSettings() : null;
+                    if (ayar && ayar.deviceId) secilen = String(ayar.deviceId);
+                } catch (e) {}
+                return { akis: akis, deviceId: secilen };
             });
         }).then(function (sonuc) {
             iriunDenemeSuruyor = false;
@@ -3442,7 +3461,7 @@
         }).catch(function () {
             iriunDenemeSuruyor = false;
             if (restreamAcik && iriunCanliMi() && !iriunVideoCanli(restreamAkis)) {
-                restreamDurumYaz('Iriun kamera bağlantısı bekleniyor...');
+                restreamDurumYaz('Kamera bağlantısı bekleniyor...');
             }
         });
     }
@@ -3486,20 +3505,28 @@
         iriunBeklemeyiBaslat();
     }
 
+    function restreamKayitAc(akis, mime) {
+        if (mime) {
+            try { return new MediaRecorder(akis, { mimeType: mime }); } catch (e) {}
+        }
+        try { return new MediaRecorder(akis); } catch (e2) {}
+        try { return new MediaRecorder(akis, { mimeType: 'video/mp4' }); } catch (e3) {}
+        return null;
+    }
+
     function restreamKaydiBaslat() {
         if (!restreamAkis || !window.MediaRecorder) return;
         const mime = restreamMime(restreamAkis);
-        let rec;
-        try {
-            rec = mime ? new MediaRecorder(restreamAkis, { mimeType: mime }) : new MediaRecorder(restreamAkis);
-        } catch (e) {
+        const rec = restreamKayitAc(restreamAkis, mime);
+        if (!rec) {
             restreamDurumYaz('Tarayıcı kayıt biçimi Restream köprüsüne uymadı. Kamera vitrinde açık.');
             return;
         }
+        const gidenMime = rec.mimeType || mime || '';
         let ilk = true;
         rec.ondataavailable = function (olay) {
             if (!olay.data || !olay.data.size || !restreamAcik) return;
-            restreamParcaGonder(olay.data, ilk, mime);
+            restreamParcaGonder(olay.data, ilk, rec.mimeType || gidenMime);
             ilk = false;
         };
         rec.onerror = function () {

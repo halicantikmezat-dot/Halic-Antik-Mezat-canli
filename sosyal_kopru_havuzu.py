@@ -59,8 +59,13 @@ def hesap_anahtari(ham):
     return kod.casefold()
 
 
-def etiket_metni(platform_adi, sayfa_adi):
-    return "[" + str(platform_adi or "").strip() + " - " + str(sayfa_adi or "").strip() + "]"
+def etiket_metni(platform_adi, sayfa_adi=""):
+    try:
+        from canli_yayin_havuzu import kisa_rozet
+
+        return kisa_rozet(platform_adi or sayfa_adi)
+    except Exception:
+        return "[WEB]"
 
 
 def _semayi_hazirla():
@@ -171,7 +176,7 @@ def _kayit(satir):
     }
 
 
-def kanal_ekle(platform, sayfa_adi, hesap_kodu, hedef_dukkan):
+def kanal_ekle(platform, sayfa_adi, hesap_kodu, hedef_dukkan, rtmp_url="", stream_key=""):
     platform_kodu = str(platform or "").strip().lower()
     if platform_kodu not in _PLATFORMLAR:
         return None, "Platform tanınmadı."
@@ -194,7 +199,7 @@ def kanal_ekle(platform, sayfa_adi, hesap_kodu, hedef_dukkan):
             INSERT INTO sosyal_kanallar
                 (platform, sayfa_adi, hesap_kodu, hedef_dukkan, aktif, durum, son_etkinlik, olusturma_tarihi)
             VALUES
-                (:platform, :sayfa_adi, :hesap_kodu, :hedef_dukkan, 0, 'durduruldu', '', :olusturma)
+                (:platform, :sayfa_adi, :hesap_kodu, :hedef_dukkan, 1, 'canli', '', :olusturma)
             RETURNING id, platform, sayfa_adi, hesap_kodu, hedef_dukkan, aktif, durum, son_etkinlik, olusturma_tarihi
             """
         ),
@@ -207,7 +212,11 @@ def kanal_ekle(platform, sayfa_adi, hesap_kodu, hedef_dukkan):
         },
     ).mappings().first()
     db.session.commit()
-    return _kayit(satir), ""
+    kayit = _kayit(satir)
+    notlar = _hesabi_yayina_al(kayit, rtmp_url, stream_key)
+    if notlar:
+        kayit["uyari"] = " ".join(notlar)
+    return kayit, ""
 
 
 def kanal_durumu(kanal_id, aktif):
@@ -225,7 +234,80 @@ def kanal_durumu(kanal_id, aktif):
         {"aktif": bayrak, "durum": durum, "id": int(kanal_id)},
     )
     db.session.commit()
-    return int(sonuc.rowcount or 0) > 0
+    oldu = int(sonuc.rowcount or 0) > 0
+    if oldu:
+        satir = None
+        for aday in _satirlar():
+            if int(aday.get("id") or 0) == int(kanal_id):
+                satir = aday
+                break
+        if satir is not None:
+            kayit = _kayit(satir)
+            if aktif:
+                _hesabi_yayina_al(kayit, "", "")
+            else:
+                _hesabi_yayindan_cikar(kayit)
+    return oldu
+
+
+def _hesabi_yayina_al(kayit, rtmp_url, stream_key):
+    """RTMP havuzu ve yorum dinleyicisi. Biri aksa kanal kaydı durur."""
+    notlar = []
+    ad = str((kayit or {}).get("sayfa_adi") or "").strip()
+    url = str(rtmp_url or "").strip()
+    anahtar = str(stream_key or "").strip()
+    try:
+        import sosyal_yayin_havuzu as havuz
+
+        if url or anahtar:
+            sonuc = havuz.hesabi_ac(ad, url, anahtar)
+            if not sonuc.get("success"):
+                notlar.append(str(sonuc.get("mesaj") or "RTMP eklenemedi."))
+        elif ad:
+            havuz.hesabi_dahil_ad(ad, True)
+    except Exception as hata:
+        notlar.append("RTMP havuzu atlandı.")
+        print(f"[SOSYAL KOPRU] rtmp atlandi: {hata}", flush=True)
+    try:
+        from canli_yayin_havuzu import dinleyici_hedefini_ekle
+
+        dinleyici_hedefini_ekle(
+            (kayit or {}).get("platform"),
+            ad,
+            (kayit or {}).get("hesap_kodu"),
+        )
+    except Exception as hata:
+        print(f"[SOSYAL KOPRU] dinleyici atlandi: {hata}", flush=True)
+    try:
+        import sosyal_orkestrator as orkestrator
+
+        orkestrator.bos_slotu_doldur((kayit or {}).get("platform"), (kayit or {}).get("hesap_kodu"))
+    except Exception as hata:
+        print(f"[SOSYAL KOPRU] orkestrator atlandi: {hata}", flush=True)
+    return notlar
+
+
+def _hesabi_yayindan_cikar(kayit):
+    ad = str((kayit or {}).get("sayfa_adi") or "").strip()
+    try:
+        import sosyal_yayin_havuzu as havuz
+
+        if ad:
+            havuz.hesabi_dahil_ad(ad, False)
+    except Exception as hata:
+        print(f"[SOSYAL KOPRU] rtmp kapatma atlandi: {hata}", flush=True)
+    try:
+        from canli_yayin_havuzu import dinleyici_hedefini_kapat
+
+        dinleyici_hedefini_kapat((kayit or {}).get("platform"), (kayit or {}).get("hesap_kodu"))
+    except Exception as hata:
+        print(f"[SOSYAL KOPRU] dinleyici kapatma atlandi: {hata}", flush=True)
+    try:
+        import sosyal_orkestrator as orkestrator
+
+        orkestrator.hedefi_birak((kayit or {}).get("platform"), (kayit or {}).get("hesap_kodu"))
+    except Exception as hata:
+        print(f"[SOSYAL KOPRU] orkestrator kapatma atlandi: {hata}", flush=True)
 
 
 def tum_kanallar(aktif):
@@ -237,16 +319,30 @@ def tum_kanallar(aktif):
         {"aktif": bayrak, "durum": durum},
     )
     db.session.commit()
+    for satir in _satirlar():
+        kayit = _kayit(satir)
+        if aktif:
+            _hesabi_yayina_al(kayit, "", "")
+        else:
+            _hesabi_yayindan_cikar(kayit)
 
 
 def kanal_sil(kanal_id):
     db = _db()
+    satir = None
+    for aday in _satirlar():
+        if int(aday.get("id") or 0) == int(kanal_id):
+            satir = aday
+            break
     sonuc = db.session.execute(
         text("DELETE FROM sosyal_kanallar WHERE id = :id"),
         {"id": int(kanal_id)},
     )
     db.session.commit()
-    return int(sonuc.rowcount or 0) > 0
+    oldu = int(sonuc.rowcount or 0) > 0
+    if oldu and satir is not None:
+        _hesabi_yayindan_cikar(_kayit(satir))
+    return oldu
 
 
 def _yayindaki_kod():
@@ -418,6 +514,8 @@ def ekle():
             veri.get("sayfa_adi"),
             veri.get("hesap_kodu"),
             veri.get("hedef_dukkan"),
+            veri.get("rtmp_url") or "",
+            veri.get("stream_key") or veri.get("yayin_anahtari") or "",
         )
     except Exception as hata:
         try:
@@ -428,7 +526,10 @@ def ekle():
         return jsonify({"success": False, "mesaj": "Kanal kaydedilemedi."}), 500
     if kayit is None:
         return jsonify({"success": False, "mesaj": hata}), 400
-    return jsonify({"success": True, "kanal": kayit, "mesaj": "Sayfa eklendi."})
+    mesaj = "Sayfa eklendi ve yayına alındı."
+    if kayit.get("uyari"):
+        mesaj = "Sayfa eklendi. " + str(kayit.get("uyari"))
+    return jsonify({"success": True, "kanal": kayit, "mesaj": mesaj})
 
 
 @bp.route("/admin/sosyal-kopru/durum-ayarla", methods=["POST"])

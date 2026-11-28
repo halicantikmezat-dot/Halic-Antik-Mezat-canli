@@ -285,6 +285,33 @@ def _durdur_kilit_icinde(kod, istenen_sil):
     _durum_not(kod, "kapali", "Durduruldu")
 
 
+def bos_slotu_doldur(platform, hedef):
+    """Platform işçisi boşsa bu hesabı bağlar. Doluysa çalışan hedefi değiştirmez."""
+    kod = str(platform or "").strip().lower()
+    if kod not in _AD:
+        return "atlandi", "Platform işçisi yok."
+    hedef = str(hedef or "").strip()[:500]
+    if not hedef:
+        return "bos", "Hedef yok."
+    kayit = _hedefleri_oku()
+    mevcut = str((kayit.get(kod) or {}).get("hedef") or "").strip()
+    if mevcut and mevcut != hedef:
+        return "dolu", "Mevcut dinleyici duruyor."
+    return _baslat_bir(kod, hedef)
+
+
+def hedefi_birak(platform, hedef):
+    """Yalnızca bu hesabın işçisini durdurur."""
+    kod = str(platform or "").strip().lower()
+    hedef = str(hedef or "").strip()
+    if kod not in _AD or not hedef:
+        return False
+    kayit = _hedefleri_oku()
+    if str((kayit.get(kod) or {}).get("hedef") or "").strip() != hedef:
+        return False
+    return _durdur_bir(kod)
+
+
 def _durdur_bir(kod):
     if kod not in _AD:
         return False

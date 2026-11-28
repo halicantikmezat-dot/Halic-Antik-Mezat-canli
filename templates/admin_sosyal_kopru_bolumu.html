@@ -17,11 +17,13 @@
             <option value="telegram">Telegram</option>
         </select>
         <input type="text" id="skhSayfaAdi" maxlength="120" placeholder="Sayfa görünen adı (örn: Haliç Antika 2)" autocomplete="off" required style="margin:0;">
-        <input type="text" id="skhHesap" maxlength="200" placeholder="Kullanıcı adı veya sayfa/webhook kodu (@halicantika2 veya Page ID)" autocomplete="off" required style="margin:0;">
+        <input type="text" id="skhHesap" maxlength="200" placeholder="Kullanıcı ID veya yayın URL (@halicantika2 veya Page ID)" autocomplete="off" required style="margin:0;">
         <select id="skhHedef" style="margin:0;" required>
             <option value="yayindaki">O An Yayındaki Dükkan</option>
         </select>
-        <button type="submit" class="btn btn-green btn-sm" style="grid-column:1 / -1;">+ Yeni Sayfa / Kanal Ekle</button>
+        <input type="text" id="skhRtmp" maxlength="500" placeholder="RTMP URL (isteğe bağlı)" autocomplete="off" spellcheck="false" style="margin:0;">
+        <input type="password" id="skhAnahtar" maxlength="400" placeholder="Yayın anahtarı (isteğe bağlı)" autocomplete="new-password" spellcheck="false" style="margin:0;">
+        <button type="submit" class="btn btn-green btn-sm" style="grid-column:1 / -1;">+ Hesabı Ekle ve Yayına Al</button>
     </form>
     <div style="display:flex; gap:6px; align-items:center;">
         <input type="text" id="skhWebhook" readonly spellcheck="false" style="margin:0; flex:1; font-size:12px;" value="/api/canli_havuz/coklu_yorum">
@@ -134,12 +136,16 @@
             platform: document.getElementById("skhPlatform").value,
             sayfa_adi: document.getElementById("skhSayfaAdi").value,
             hesap_kodu: document.getElementById("skhHesap").value,
-            hedef_dukkan: hedef.value
+            hedef_dukkan: hedef.value,
+            rtmp_url: document.getElementById("skhRtmp").value,
+            stream_key: document.getElementById("skhAnahtar").value
         }).then(function (veri) {
             notYaz((veri && veri.mesaj) || "Kaydedilemedi.", !(veri && veri.success));
             if (veri && veri.success) {
                 document.getElementById("skhSayfaAdi").value = "";
                 document.getElementById("skhHesap").value = "";
+                document.getElementById("skhRtmp").value = "";
+                document.getElementById("skhAnahtar").value = "";
                 yukle();
             }
         }).catch(function () { notYaz("Kanal kaydedilemedi.", true); });
