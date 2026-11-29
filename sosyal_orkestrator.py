@@ -92,12 +92,11 @@ def _karar():
         fh.close()
 
 
-def _hedefleri_oku():
-    try:
-        with open(HEDEF_DOSYA, "r", encoding="utf-8") as dosya:
-            ham = json.load(dosya)
-    except Exception:
-        ham = {}
+_HEDEF_AYAR = "sosyal_orkestrator_hedefler"
+_DOSYA_AKTARILDI = False
+
+
+def _hedef_temizle(ham):
     if not isinstance(ham, dict):
         ham = {}
     temiz = {}
@@ -110,12 +109,84 @@ def _hedefleri_oku():
     return temiz
 
 
+def _dosya_ham_oku():
+    try:
+        with open(HEDEF_DOSYA, "r", encoding="utf-8") as dosya:
+            ham = json.load(dosya)
+    except Exception:
+        ham = {}
+    return ham if isinstance(ham, dict) else {}
+
+
+def _db_hedef_oku():
+    """Kalıcı kayıt ayar tablosunda. Dosya yalnızca yedek."""
+    try:
+        from app import app, db, Ayar
+    except Exception:
+        return None
+    try:
+        with app.app_context():
+            satir = Ayar.query.filter_by(anahtar=_HEDEF_AYAR).first()
+            if satir is None or not str(satir.deger or "").strip():
+                return None
+            ham = json.loads(satir.deger)
+            return ham if isinstance(ham, dict) else None
+    except Exception as hata:
+        print("[SOSYAL ORKESTRATOR] hedef okunamadi: %s" % hata, flush=True)
+        try:
+            from app import db
+
+            db.session.rollback()
+        except Exception:
+            pass
+        return None
+
+
+def _db_hedef_yaz(kayit):
+    from app import app, db, Ayar
+
+    metin = json.dumps(kayit, ensure_ascii=False)
+    with app.app_context():
+        try:
+            satir = Ayar.query.filter_by(anahtar=_HEDEF_AYAR).first()
+            if satir is None:
+                db.session.add(Ayar(anahtar=_HEDEF_AYAR, deger=metin))
+            else:
+                satir.deger = metin
+            db.session.commit()
+        except Exception:
+            db.session.rollback()
+            raise
+
+
+def _hedefleri_oku():
+    global _DOSYA_AKTARILDI
+    ham = _db_hedef_oku()
+    dosyadan = not isinstance(ham, dict)
+    if dosyadan:
+        ham = _dosya_ham_oku()
+    temiz = _hedef_temizle(ham)
+    if dosyadan and not _DOSYA_AKTARILDI:
+        try:
+            _db_hedef_yaz(temiz)
+            _DOSYA_AKTARILDI = True
+        except Exception as hata:
+            print("[SOSYAL ORKESTRATOR] hedef aktarilamadi: %s" % hata, flush=True)
+    return temiz
+
+
 def _hedefleri_yaz(kayit):
+    global _DOSYA_AKTARILDI
     _klasor()
     gecici = HEDEF_DOSYA + ".tmp"
     with open(gecici, "w", encoding="utf-8") as dosya:
         json.dump(kayit, dosya, ensure_ascii=False, indent=2)
     os.replace(gecici, HEDEF_DOSYA)
+    try:
+        _db_hedef_yaz(kayit)
+        _DOSYA_AKTARILDI = True
+    except Exception as hata:
+        print("[SOSYAL ORKESTRATOR] hedef veritabanina yazilamadi: %s" % hata, flush=True)
 
 
 def _durum_yol(kod):
@@ -462,6 +533,24 @@ def _kayitta(state):
 def durum():
     _gozetci_baslat()
     return jsonify(_govde())
+
+
+@bp.route("/admin/sosyal-orkestrator/hedef-kaydet", methods=["POST"])
+@_yonetici
+def hedef_kaydet():
+    """Kullanıcı adı / yayın adresini işçiyi başlatmadan kalıcı yazar."""
+    veri = request.get_json(silent=True) or {}
+    kod = str(veri.get("platform") or "").strip().lower()
+    if kod not in _AD:
+        return jsonify({"success": False, "mesaj": "Platform tanınmadı."}), 400
+    hedef = str(veri.get("hedef") if "hedef" in veri else "").strip()[:500]
+    with _karar():
+        kayit = _hedefleri_oku()
+        kayit[kod]["hedef"] = hedef
+        _hedefleri_yaz(kayit)
+    govde = _govde()
+    govde["mesaj"] = _AD[kod] + " adresi kaydedildi."
+    return jsonify(govde)
 
 
 @bp.route("/admin/sosyal-orkestrator/baglan", methods=["POST"])

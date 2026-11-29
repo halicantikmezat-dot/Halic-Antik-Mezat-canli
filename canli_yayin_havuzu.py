@@ -654,11 +654,22 @@ def _alanlari_isle(kayit, veri, kod):
     if "duyuru_metni" in veri:
         kayit["duyuru_metni"] = str(veri.get("duyuru_metni") or "").strip()[:2000]
     if "restream_rtmp_url" in veri or "restream_stream_key" in veri:
-        url, anahtar = _restream_url_ve_anahtar(
-            veri.get("restream_rtmp_url", kayit.get("restream_rtmp_url")),
-            veri.get("restream_stream_key", kayit.get("restream_stream_key")),
+        gelen_anahtar = (
+            veri.get("restream_stream_key")
+            if "restream_stream_key" in veri
+            else kayit.get("restream_stream_key")
         )
-        kayit["restream_rtmp_url"] = url
+        if "restream_rtmp_url" in veri and not str(veri.get("restream_rtmp_url") or "").strip():
+            url = ""
+            anahtar = _restream_anahtar_temizle(gelen_anahtar)
+        else:
+            gelen_url = (
+                veri.get("restream_rtmp_url")
+                if "restream_rtmp_url" in veri
+                else kayit.get("restream_rtmp_url")
+            )
+            url, anahtar = _restream_url_ve_anahtar(gelen_url, gelen_anahtar)
+        kayit["restream_rtmp_url"] = url or ""
         kayit["restream_stream_key"] = anahtar
     if "restream_video_id" in veri:
         kayit["restream_video_id"] = str(veri.get("restream_video_id") or "").strip()[:256]

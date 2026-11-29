@@ -572,7 +572,7 @@
             <div id="restreamKopruKutu" style="margin-top:4px; padding-top:8px; border-top:1px dashed var(--card-border); display:flex; flex-direction:column; gap:8px;">
                 <div style="font-size:12px; color:#e2e8f0; font-weight:bold;">Restream RTMP Köprüsü (opsiyonel)</div>
                 <div style="font-size:11px; color:#94a3b8;">Boş bırakılırsa mevcut web yayını eskisi gibi sürer. Yalnızca Diğer - Her Şey canlı yayını açıkken ve iki alan da doluyken köprü kurulur.</div>
-                <input type="text" id="cyRestreamUrl" value="rtmp://live.restream.io/live" placeholder="Restream RTMP URL" autocomplete="off" spellcheck="false">
+                <input type="text" id="cyRestreamUrl" placeholder="rtmp://live.restream.io/live" autocomplete="off" spellcheck="false">
                 <div style="display:flex; gap:6px; align-items:center;">
                     <input type="password" id="cyRestreamKey" placeholder="Restream Akış Anahtarı (Stream Key)" autocomplete="new-password" data-lpignore="true" spellcheck="false" style="flex:1; margin:0;">
                     <button type="button" id="cyRestreamKeyGoster" class="btn btn-sm" style="background:#1e293b; color:#e2e8f0;">Göster</button>
@@ -2319,6 +2319,7 @@
     }
 
     function canliYayinGonder(islem) {
+        const ayarKaydi = islem === 'ayar_kaydet';
         fetch('/api/canli-yayin/kontrol', {
             method: 'POST',
             credentials: 'same-origin',
@@ -2332,6 +2333,7 @@
                     return;
                 }
                 canliYayinKaydi = paket.veri;
+                if (ayarKaydi) window.__restreamUrlZorla = true;
                 canliYayinPaneliCiz();
                 canliYayinNotu(paket.veri.mesaj || 'Kaydedildi.');
             })
@@ -3194,8 +3196,11 @@
         const anahtar = document.getElementById('cyRestreamKey');
         const kamera = document.getElementById('cyRestreamKamera');
         const mikrofon = document.getElementById('cyRestreamMikrofon');
-        if (url && document.activeElement !== url && Object.prototype.hasOwnProperty.call(ayar, 'restream_rtmp_url')) {
-            url.value = ayar.restream_rtmp_url || 'rtmp://live.restream.io/live';
+        const urlZorla = !!window.__restreamUrlZorla;
+        if (urlZorla) window.__restreamUrlZorla = false;
+        if (url && Object.prototype.hasOwnProperty.call(ayar, 'restream_rtmp_url') && (urlZorla || (document.activeElement !== url && !url.dataset.yaziliyor))) {
+            url.value = ayar.restream_rtmp_url == null ? '' : String(ayar.restream_rtmp_url);
+            if (urlZorla) delete url.dataset.yaziliyor;
         }
         if (anahtar && document.activeElement !== anahtar && Object.prototype.hasOwnProperty.call(ayar, 'restream_stream_key')) {
             anahtar.value = ayar.restream_stream_key || '';
@@ -3206,6 +3211,13 @@
         if (mikrofon && document.activeElement !== mikrofon && ayar.restream_audio_id && restreamSecenekVar(mikrofon, ayar.restream_audio_id)) {
             mikrofon.value = ayar.restream_audio_id;
         }
+    }
+
+    const restreamUrlKutusu = document.getElementById('cyRestreamUrl');
+    if (restreamUrlKutusu) {
+        restreamUrlKutusu.addEventListener('input', function () {
+            restreamUrlKutusu.dataset.yaziliyor = '1';
+        });
     }
 
     function restreamSecenekVar(secim, deger) {
@@ -5747,6 +5759,7 @@
                 + '<span style="color:#94a3b8; word-break:break-all;">' + htmlKacis(k.url || '') + '</span>'
                 + '<span style="color:' + (aktif ? '#86efac' : '#fca5a5') + ';">' + (aktif ? 'Aktif' : 'Pasif') + '</span>'
                 + '<span style="color:#86efac;">Son senkron: ' + htmlKacis(k.son_senkron || '—') + '</span>'
+                + (k.son_hata ? '<span style="color:#fca5a5;">' + htmlKacis(k.son_hata) + '</span>' : '')
                 + '<label style="color:#fef08a;">Kâr % <input id="xmlKar-' + id + '" type="number" min="0" step="1" value="' + htmlKacis(k.kar_orani || 0) + '" style="width:70px; margin:0;"></label>'
                 + '<button type="button" class="btn btn-yellow btn-sm" onclick="xmlToptanciKarKaydet(\'' + id + '\')">Kârı Kaydet</button>'
                 + '<button type="button" class="btn btn-sm" onclick="xmlToptanciDurum(\'' + id + '\', ' + (aktif ? 'false' : 'true') + ')">' + (aktif ? 'Pasifleştir' : 'Aktifleştir') + '</button>'
@@ -5781,6 +5794,10 @@
             xmlToptanciListesiniYaz(d.toptancilar || []);
             if (d.mesaj) alert(d.mesaj);
             setTimeout(xmlToptanciListesiniYukle, 8000);
+            if (govde && govde.senkron) {
+                setTimeout(xmlToptanciListesiniYukle, 30000);
+                setTimeout(xmlToptanciListesiniYukle, 90000);
+            }
         }).catch(() => alert('Toptancı listesi kaydedilemedi.'));
     }
 

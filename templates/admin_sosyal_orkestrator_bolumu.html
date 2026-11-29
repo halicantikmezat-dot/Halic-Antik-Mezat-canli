@@ -40,7 +40,7 @@
             + "</div>"
             + '<div data-ork-mesaj="' + kacis(kart.kod) + '" style="font-size:11px; min-height:16px;"></div>'
             + '<div data-ork-saat="' + kacis(kart.kod) + '" style="font-size:11px; color:#94a3b8;"></div>'
-            + '<input id="orkHedef-' + kacis(kart.kod) + '" type="text" maxlength="500" placeholder="Kullanıcı adı veya yayın adresi" style="margin:0;">'
+            + '<input id="orkHedef-' + kacis(kart.kod) + '" type="text" maxlength="500" autocomplete="off" spellcheck="false" placeholder="Kullanıcı adı veya yayın adresi" value="' + kacis(kart.hedef || "") + '" style="margin:0;">'
             + '<div style="display:flex; gap:6px;">'
             + '<button type="button" class="btn btn-green btn-sm" data-ork-baslat="' + kacis(kart.kod) + '">Başlat</button>'
             + '<button type="button" class="btn btn-red btn-sm" data-ork-durdur="' + kacis(kart.kod) + '">Durdur</button>'
@@ -51,7 +51,6 @@
         var rozet = kutu.querySelector('[data-ork-rozet="' + kart.kod + '"]');
         var mesaj = kutu.querySelector('[data-ork-mesaj="' + kart.kod + '"]');
         var saat = kutu.querySelector('[data-ork-saat="' + kart.kod + '"]');
-        var alan = document.getElementById("orkHedef-" + kart.kod);
         if (rozet) {
             rozet.textContent = rozetMetni(kart);
             rozet.style.background = zemin[durum];
@@ -62,7 +61,6 @@
             mesaj.style.color = renk[durum];
         }
         if (saat) saat.textContent = "Son yorum: " + (kart.son_yorum || "—");
-        if (alan && document.activeElement !== alan && alan.value !== (kart.hedef || "")) alan.value = kart.hedef || "";
         var eskiId = { tiktok: "kopruTiktokDurum", instagram: "kopruInstagramDurum", facebook: "kopruFacebookDurum" }[kart.kod];
         var eski = eskiId ? document.getElementById(eskiId) : null;
         if (eski) {
@@ -155,6 +153,32 @@
                 if (veri.platformlar) ciz(veri.platformlar);
             })
             .catch(function () { notYaz("Durdurulamadı.", true); });
+    });
+    var kayitSayac = {};
+    function hedefiSakla(kod) {
+        var alan = document.getElementById("orkHedef-" + kod);
+        if (!alan) return;
+        gonder("/admin/sosyal-orkestrator/hedef-kaydet", {
+            platform: kod,
+            hedef: alan.value.trim()
+        }).then(function (paket) {
+            var veri = paket.veri || {};
+            if (paket.kod >= 400 || veri.success === false) notYaz(veri.mesaj || "Adres kaydedilemedi.", true);
+        }).catch(function () { notYaz("Adres kaydedilemedi.", true); });
+    }
+    kutu.addEventListener("input", function (olay) {
+        var alan = olay.target;
+        if (!alan || !alan.id || alan.id.indexOf("orkHedef-") !== 0) return;
+        var kod = alan.id.substring(9);
+        clearTimeout(kayitSayac[kod]);
+        kayitSayac[kod] = setTimeout(function () { hedefiSakla(kod); }, 600);
+    });
+    kutu.addEventListener("focusout", function (olay) {
+        var alan = olay.target;
+        if (!alan || !alan.id || alan.id.indexOf("orkHedef-") !== 0) return;
+        var kod = alan.id.substring(9);
+        clearTimeout(kayitSayac[kod]);
+        hedefiSakla(kod);
     });
     yukle();
     setInterval(yukle, 2000);
