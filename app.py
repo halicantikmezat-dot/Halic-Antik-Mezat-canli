@@ -11134,22 +11134,20 @@ def _xml_govde_urun_icerir(ham):
     return any(parca in kucuk for parca in ("<urun", "<product", "<item", "<offer", "<entry"))
 
 
-def _xml_surec_bekle(surec, sure):
-    import gevent
+def _xml_popen():
+    """gevent yaması Popen'i boş bırakırsa standart süreç açıcıya döner."""
+    import subprocess
 
-    son = time.time() + sure
-    while surec.poll() is None:
-        if time.time() >= son:
-            try:
-                surec.kill()
-            except Exception:
-                pass
-            try:
-                surec.wait(timeout=5)
-            except Exception:
-                pass
-            raise TimeoutError("XML indirme zaman aşımı")
-        gevent.sleep(0.25)
+    popen = subprocess.Popen
+    try:
+        from gevent.monkey import get_original
+
+        aday = get_original("subprocess", "Popen")
+        if callable(aday):
+            popen = aday
+    except Exception:
+        pass
+    return popen
 
 
 def _xml_kaynagi_indir(url):
@@ -11186,11 +11184,22 @@ def _xml_kaynagi_indir(url):
         "                dosya.write(parca)\n"
         "        if boyut < 32:\n"
         "            raise OSError('XML govdesi bos')\n"
+        "fabrika = getattr(ssl, 'create_default_context', None)\n"
+        "if not callable(fabrika):\n"
+        "    def fabrika():\n"
+        "        return ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)\n"
         "try:\n"
-        "    indir(ssl.create_default_context())\n"
+        "    indir(fabrika())\n"
         "except ssl.SSLError as ssl_hata:\n"
         "    try:\n"
-        "        indir(ssl._create_unverified_context())\n"
+        "        yedek_fabrika = getattr(ssl, '_create_unverified_context', None)\n"
+        "        if not callable(yedek_fabrika):\n"
+        "            def yedek_fabrika():\n"
+        "                ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)\n"
+        "                ctx.check_hostname = False\n"
+        "                ctx.verify_mode = ssl.CERT_NONE\n"
+        "                return ctx\n"
+        "        indir(yedek_fabrika())\n"
         "    except Exception as yedek:\n"
         "        sys.stderr.write(('SSL: %s | %s' % (ssl_hata, yedek))[:500])\n"
         "        raise SystemExit(1)\n"
@@ -11202,27 +11211,32 @@ def _xml_kaynagi_indir(url):
     )
 
     def _bir_kez():
-        from gevent.monkey import get_original
         import subprocess
         import sys
         import tempfile
 
         fd, yol = tempfile.mkstemp(suffix=".xml")
         os.close(fd)
-        Popen = get_original("subprocess", "Popen")
+        Popen = _xml_popen()
+        if not callable(Popen):
+            raise TypeError("XML indirme süreci açılamadı.")
         try:
             surec = Popen(
                 [sys.executable, "-c", betik, str(url), yol, str(_XML_LAB_BAYT)],
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
-                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0,
             )
             try:
-                _xml_surec_bekle(surec, 200)
-            except TimeoutError:
-                raise
-            _cikti, hata = surec.communicate(timeout=5)
+                _cikti, hata = surec.communicate(timeout=200)
+            except subprocess.TimeoutExpired:
+                surec.kill()
+                try:
+                    surec.communicate(timeout=5)
+                except Exception:
+                    pass
+                raise TimeoutError("XML indirme zaman aşımı")
             if surec.returncode == 2:
                 raise ValueError("XML yanıtı 40 MB sınırını aşıyor.")
             if surec.returncode != 0:
@@ -11238,45 +11252,36 @@ def _xml_kaynagi_indir(url):
 
     import gevent
 
-    son_hata = None
-    for deneme in range(3):
-        try:
-            ham = _bir_kez()
-            if _xml_govde_urun_icerir(ham):
-                return ham
-            son_hata = ValueError("Kaynak ürün XML'i yerine başka bir sayfa döndürdü.")
-        except Exception as hata:
-            son_hata = hata
-        if deneme < 2:
-            gevent.sleep(2)
-    if son_hata is None:
-        son_hata = ValueError("XML indirilemedi.")
-    raise son_hata
+    def _denemeler():
+        son_hata = None
+        for deneme in range(3):
+            try:
+                ham = _bir_kez()
+                if _xml_govde_urun_icerir(ham):
+                    return ham
+                son_hata = ValueError("Kaynak ürün XML'i yerine başka bir sayfa döndürdü.")
+            except Exception as hata:
+                son_hata = hata
+            if deneme < 2:
+                _xml_kisa_bekle(2)
+        if son_hata is None:
+            son_hata = ValueError("XML indirilemedi.")
+        raise son_hata
+
+    try:
+        return gevent.get_hub().threadpool.spawn(_denemeler).get(timeout=220)
+    except gevent.Timeout as hata:
+        raise TimeoutError("XML indirme zaman aşımı") from hata
 
 
 def _xml_ayri_is(islem, zaman_asimi):
-    """Ayrıştırmayı paylaşılan gevent havuzundan ayrı iş parçacığında yürütür."""
-    from gevent.monkey import get_original
+    """Ayrıştırmayı hub'ı kilitlemeden mevcut iş havuzunda yürütür."""
     import gevent
 
-    kutu = {}
-
-    def _sar():
-        try:
-            kutu["sonuc"] = islem()
-        except Exception as hata:
-            kutu["hata"] = hata
-
-    isci = get_original("threading", "Thread")(target=_sar, daemon=True)
-    isci.start()
-    son = time.time() + zaman_asimi
-    while isci.is_alive():
-        if time.time() >= son:
-            raise TimeoutError("XML ayrıştırma zaman aşımı")
-        gevent.sleep(0.2)
-    if "hata" in kutu:
-        raise kutu["hata"]
-    return kutu.get("sonuc")
+    try:
+        return gevent.get_hub().threadpool.spawn(islem).get(timeout=zaman_asimi)
+    except gevent.Timeout as hata:
+        raise TimeoutError("XML ayrıştırma zaman aşımı") from hata
 
 
 def _xml_kaynagini_ayikla(ham, uzanti):
@@ -12210,6 +12215,36 @@ def _xml_toptanci_ekle(ad, url, kar_orani=None):
     return liste
 
 
+def _xml_kisa_bekle(saniye):
+    """İş havuzu içinden gevent'in uyku fonksiyonuna gitmez."""
+    try:
+        from gevent.monkey import get_original
+
+        uyu = get_original("time", "sleep")
+    except Exception:
+        uyu = None
+    if not callable(uyu):
+        return
+    uyu(saniye)
+
+
+def _xml_hata_kisa(hata):
+    """Kartta fonksiyon adını da gösterir."""
+    import traceback
+
+    metin = "".join(traceback.format_exception_only(type(hata), hata)).strip()
+    kareler = traceback.extract_tb(hata.__traceback__)
+    if kareler:
+        son = kareler[-1]
+        metin = "%s:%s %s %s" % (
+            os.path.basename(son.filename),
+            son.lineno,
+            son.name,
+            metin,
+        )
+    return metin.replace("\n", " ")[:240]
+
+
 _XML_STOK_CALISIYOR = False
 _XML_STOK_BASLAMA = 0.0
 _XML_STOK_NESIL = 0
@@ -12259,8 +12294,8 @@ def xml_stok_senkron_calistir(yalniz_id=None):
                         print(f"XML stok önbelleği güncellendi: {len(harita)} ürün.", flush=True)
                     except Exception as hata:
                         db.session.rollback()
-                        kaynak["son_hata"] = str(hata).replace("\n", " ")[:240]
-                        print(f"XML stok senkronu atlandı: {hata}", flush=True)
+                        kaynak["son_hata"] = _xml_hata_kisa(hata)
+                        print(f"XML stok senkronu atlandı: {kaynak['son_hata']}", flush=True)
                 _xml_toptanci_listesi_yaz(liste)
                 if liste:
                     _ayar_yaz(_XML_STOK_AYAR_URL, liste[0]["url"])
