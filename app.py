@@ -10223,8 +10223,6 @@ def _studyo_gorsel_analiz(mime, ham_bayt):
     ]
 
     def _tamamla(response_format):
-        import subprocess
-
         govde = {
             "model": "gpt-4o-mini",
             "temperature": 0.4,
@@ -10233,54 +10231,19 @@ def _studyo_gorsel_analiz(mime, ham_bayt):
         }
         if response_format:
             govde["response_format"] = response_format
-        ham_govde = json.dumps(govde, ensure_ascii=False).encode("utf-8")
-        if os.name == "nt":
-            komut = [
-                "curl.exe",
-                "-sS",
-                "-k",
-                "--ssl-no-revoke",
-                "-X", "POST",
-                "https://api.openai.com/v1/chat/completions",
-                "-H", "Authorization: Bearer " + anahtar,
-                "-H", "Content-Type: application/json",
-                "-H", "Accept: application/json",
-                "--data-binary", "@-",
-                "-w", "\n%{http_code}",
-            ]
-        else:
-            komut = [
-                "curl",
-                "-sS",
-                "-X", "POST",
-                "https://api.openai.com/v1/chat/completions",
-                "-H", "Authorization: Bearer " + anahtar,
-                "-H", "Content-Type: application/json",
-                "-H", "Accept: application/json",
-                "--data-binary", "@-",
-                "-w", "\n%{http_code}",
-            ]
-        proc = subprocess.run(
-            komut,
-            input=ham_govde,
-            capture_output=True,
-            timeout=90,
+        yanit = requests.post(
+            "https://api.openai.com/v1/chat/completions",
+            headers={
+                "Authorization": "Bearer " + anahtar,
+                "Accept": "application/json",
+            },
+            json=govde,
+            timeout=30,
         )
-        if proc.returncode != 0:
-            hata = (proc.stderr or proc.stdout or b"").decode("utf-8", errors="replace").strip()
-            raise RuntimeError(hata or ("curl çıkış kodu " + str(proc.returncode)))
-        parca = (proc.stdout or b"").rsplit(b"\n", 1)
-        if len(parca) != 2:
-            raise RuntimeError("curl yanıtı okunamadı.")
-        veri, kod_ham = parca
-        try:
-            kod = int((kod_ham or b"").strip() or b"0")
-        except ValueError:
-            kod = 0
-        if kod != 200:
-            ozet = veri.decode("utf-8", errors="replace").replace("\n", " ")[:500]
-            raise RuntimeError("HTTP " + str(kod) + ": " + ozet)
-        cozulen = json.loads(veri.decode("utf-8"))
+        if yanit.status_code != 200:
+            ozet = (yanit.text or "").replace("\n", " ")[:500]
+            raise RuntimeError("HTTP " + str(yanit.status_code) + ": " + ozet)
+        cozulen = yanit.json()
         secim = (cozulen.get("choices") or [{}])[0]
         icerik = (secim.get("message") or {}).get("content") or ""
         return icerik

@@ -214,10 +214,9 @@ def _openai_anahtari():
 def urunu_analiz_et(ham_kare):
     """Iriun karesinden ad ve secere. Anahtar veya hata varsa yedek adla döner."""
     import base64
-    import json
-    import os
     import re
-    import subprocess
+
+    import requests
 
     yedek = {"urun_adi": AD, "secere": "", "ai": False}
     bayt = kare_bayti(ham_kare)
@@ -255,32 +254,19 @@ def urunu_analiz_et(ham_kare):
             },
         ],
     }
-    ham_govde = json.dumps(govde, ensure_ascii=False).encode("utf-8")
-    curl = "curl.exe" if os.name == "nt" else "curl"
-    komut = [
-        curl, "-sS", "-X", "POST",
-        "https://api.openai.com/v1/chat/completions",
-        "-H", "Authorization: Bearer " + anahtar,
-        "-H", "Content-Type: application/json",
-        "-H", "Accept: application/json",
-        "--data-binary", "@-",
-        "-w", "\n%{http_code}",
-        "--max-time", "20",
-    ]
-    if os.name == "nt":
-        komut[1:1] = ["-k", "--ssl-no-revoke"]
     try:
-        proc = subprocess.run(komut, input=ham_govde, capture_output=True, timeout=25)
-        if proc.returncode != 0:
+        yanit = requests.post(
+            "https://api.openai.com/v1/chat/completions",
+            headers={
+                "Authorization": "Bearer " + anahtar,
+                "Accept": "application/json",
+            },
+            json=govde,
+            timeout=30,
+        )
+        if yanit.status_code != 200:
             raise RuntimeError("vision")
-        parca = (proc.stdout or b"").rsplit(b"\n", 1)
-        if len(parca) != 2:
-            raise RuntimeError("vision")
-        veri, kod_ham = parca
-        kod = int((kod_ham or b"").strip() or b"0")
-        if kod != 200:
-            raise RuntimeError("vision")
-        cozulen = json.loads(veri.decode("utf-8"))
+        cozulen = yanit.json()
         secim = (cozulen.get("choices") or [{}])[0]
         icerik = (secim.get("message") or {}).get("content") or ""
         ayik = _json_ayikla(icerik)

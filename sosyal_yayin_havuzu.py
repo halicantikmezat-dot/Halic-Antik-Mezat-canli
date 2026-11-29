@@ -267,9 +267,10 @@ def kalici_bagla(oku, yaz):
 
 
 def vds_rtmp_adresi():
-    """VDS değişkenleri tanımlıysa FFmpeg RTMP çıkışı bu adrestir.
+    """VDS_RTMP_URL veya VDS_HOST tanımlıysa köprü adresini döndürür.
 
-    Tanımsızsa boş döner ve mevcut sosyal hedefler kullanılır.
+    Boşsa yalnız paneldeki aktif RTMP listesi kullanılır.
+    Doluysa bu adres, dahil hedeflerle birlikte aynı akışa girer.
     """
     url = (os.environ.get("VDS_RTMP_URL") or "").strip().rstrip("/")
     if not url:
@@ -284,38 +285,19 @@ def vds_rtmp_adresi():
     return url
 
 
-def _vds_disindakileri_kapat():
-    with _KILIT:
-        eski = [slot for kim, slot in _SLOTLAR.items() if kim != "vds"]
-        for kim in [kim for kim in _SLOTLAR if kim != "vds"]:
-            _SLOTLAR.pop(kim, None)
-    for slot in eski:
-        _slot_sonlandir(slot)
-
-
-def _vds_parca_yaz(adres, paket, baslik, mime):
-    """Tek FFmpeg çıkışını VDS RTMP adresine yazar. Sosyal hedefleri açmaz."""
-    _ortak_kapat()
-    _vds_disindakileri_kapat()
-    slot = _slot_hazirla("vds", adres)
-    with slot["kilit"]:
-        if slot["durum"] == "hata" and not baslik:
-            return {"adet": 0, "yeniden": False, "vds": True}
-        if slot["hedef"] != adres:
-            slot["hedef"] = adres
-            slot["nesil"] = slot.get("nesil", 0) + 1
-            _proc_birak(slot)
-            slot["durum"] = "bekliyor"
-            slot["hata"] = ""
-    try:
-        slot["kuyruk"].put_nowait((bytes(paket), bool(baslik), str(mime or "")))
-    except queue.Full:
-        with slot["kilit"]:
-            slot["durum"] = "hata"
-            slot["hata"] = "Hedef yanıt vermedi"
-            _proc_birak(slot)
-        return {"adet": 0, "yeniden": False, "vds": True}
-    return {"adet": 1, "yeniden": False, "vds": True}
+def _yayin_hedefleri():
+    """VDS köprüsü ve panelde dahil işaretli her RTMP hedefini birlikte döndürür."""
+    hedefler = []
+    vds = vds_rtmp_adresi()
+    if vds:
+        hedefler.append({"id": "vds", "hedef": vds})
+    for kayit in _oku():
+        if not kayit.get("dahil"):
+            continue
+        hedef = _hedef_url(kayit)
+        if hedef:
+            hedefler.append({"id": kayit["id"], "hedef": hedef})
+    return hedefler, bool(vds)
 
 
 def yayin_kapisi(acik):
@@ -337,7 +319,11 @@ def yayin_kapisi(acik):
 
 
 def parca_yaz(paket, baslik, mime):
-    """Aynı medya parçasını işaretli her hesaba ayrı süreçle dağıtır."""
+    """Aynı parçayı VDS köprüsüne ve dahil RTMP hedeflerine birlikte basar.
+
+    İki veya daha fazla adres tek kodlayıcıdan mpegts kopyasıyla gider.
+    VDS yoksa yalnız paneldeki aktif liste kullanılır.
+    """
     global _BASLIK, _MIME
     if not paket:
         return {"adet": 0, "yeniden": False}
@@ -349,46 +335,38 @@ def parca_yaz(paket, baslik, mime):
                 return {"adet": 0, "yeniden": True}
             _BASLIK = bytes(paket)
             _MIME = mime_norm(mime, paket)
-        vds = vds_rtmp_adresi()
-        if vds:
-            hesaplar = []
-        else:
-            hesaplar = [dict(kayit) for kayit in _oku() if kayit.get("dahil")]
-    if vds:
-        return _vds_parca_yaz(vds, paket, baslik, mime)
-    hedefler = []
-    for hesap in hesaplar:
-        hedef = _hedef_url(hesap)
-        if hedef:
-            hedefler.append({"id": hesap["id"], "hedef": hedef})
+        hedefler, vds_var = _yayin_hedefleri()
+    if not hedefler:
+        _ortak_kapat()
+        return {"adet": 0, "yeniden": False, "vds": False}
     if len(hedefler) >= 2:
-        return _ortak_dagit(hedefler, paket, baslik, mime)
+        sonuc = _ortak_dagit(hedefler, paket, baslik, mime)
+        sonuc["vds"] = vds_var
+        return sonuc
     _ortak_kapat()
     _ortak_bayrak([], False)
-    adet = 0
-    for hesap in hesaplar:
-        hedef = _hedef_url(hesap)
-        if not hedef:
-            continue
-        slot = _slot_hazirla(hesap["id"], hedef)
+    satir = hedefler[0]
+    hedef = satir["hedef"]
+    slot = _slot_hazirla(satir["id"], hedef)
+    with slot["kilit"]:
+        slot["ortak"] = False
+        if slot["durum"] == "hata" and not baslik:
+            return {"adet": 0, "yeniden": False, "vds": vds_var}
+        if slot["hedef"] != hedef:
+            slot["hedef"] = hedef
+            slot["nesil"] = slot.get("nesil", 0) + 1
+            _proc_birak(slot)
+            slot["durum"] = "bekliyor"
+            slot["hata"] = ""
+    try:
+        slot["kuyruk"].put_nowait((bytes(paket), bool(baslik), str(mime or "")))
+    except queue.Full:
         with slot["kilit"]:
-            if slot["durum"] == "hata" and not baslik:
-                continue
-            if slot["hedef"] != hedef:
-                slot["hedef"] = hedef
-                slot["nesil"] = slot.get("nesil", 0) + 1
-                _proc_birak(slot)
-                slot["durum"] = "bekliyor"
-                slot["hata"] = ""
-        try:
-            slot["kuyruk"].put_nowait((bytes(paket), bool(baslik), str(mime or "")))
-            adet += 1
-        except queue.Full:
-            with slot["kilit"]:
-                slot["durum"] = "hata"
-                slot["hata"] = "Hedef yanıt vermedi"
-                _proc_birak(slot)
-    return {"adet": adet, "yeniden": False}
+            slot["durum"] = "hata"
+            slot["hata"] = "Hedef yanıt vermedi"
+            _proc_birak(slot)
+        return {"adet": 0, "yeniden": False, "vds": vds_var}
+    return {"adet": 1, "yeniden": False, "vds": vds_var}
 
 
 def api(islem, veri):
@@ -1046,6 +1024,10 @@ def _kopyalari_ac(ortak, zorla=False):
     with ortak["kilit"]:
         istenen = dict(ortak.get("hedefler") or {})
         mevcut = dict(ortak.get("kopyalar") or {})
+        dusen = [kim for kim in mevcut if kim not in istenen]
+        ayrilan = [ortak["kopyalar"].pop(kim) for kim in dusen if kim in ortak["kopyalar"]]
+    for kopya in ayrilan:
+        _kopya_sonlandir(kopya)
     for kim, hedef in istenen.items():
         slot = _SLOTLAR.get(kim)
         if not zorla and slot is not None and slot.get("durum") == "hata":

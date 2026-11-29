@@ -233,18 +233,29 @@ def _ekle():
 
 
 def _video_kare(yol):
-    import subprocess
-    komut = [
-        "ffmpeg", "-y", "-ss", "0.5", "-i", yol,
-        "-frames:v", "1", "-f", "image2pipe", "-vcodec", "mjpeg", "pipe:1",
-    ]
+    """Kare ayırma yerel FFmpeg işidir. Hub'ı kilitlememek için iş parçacığı havuzunda yürür."""
+
+    def _cek():
+        import subprocess
+
+        komut = [
+            "ffmpeg", "-y", "-ss", "0.5", "-i", yol,
+            "-frames:v", "1", "-f", "image2pipe", "-vcodec", "mjpeg", "pipe:1",
+        ]
+        try:
+            proc = subprocess.run(komut, capture_output=True, timeout=25)
+        except Exception:
+            return b""
+        if proc.returncode != 0 or not proc.stdout:
+            return b""
+        return proc.stdout
+
     try:
-        proc = subprocess.run(komut, capture_output=True, timeout=25)
+        import gevent
+
+        return gevent.get_hub().threadpool.spawn(_cek).get(timeout=30) or b""
     except Exception:
         return b""
-    if proc.returncode != 0 or not proc.stdout:
-        return b""
-    return proc.stdout
 
 
 def _onerilen_dukkan(baslik, aciklama, kategori):

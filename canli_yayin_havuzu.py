@@ -3540,13 +3540,20 @@ def _restream_parca_al(veri):
             def _vds_rtmp_adresi():
                 return ""
         if _vds_rtmp_adresi():
+            adet = int(sosyal.get("adet") or 0)
+            if adet > 1:
+                mesaj = "Yayın VDS köprüsüne ve paneldeki aktif RTMP hedeflerine basılıyor."
+            elif adet == 1:
+                mesaj = "Yayın VDS RTMP adresine aktarılıyor."
+            else:
+                mesaj = "VDS adresi var. Panelde dahil RTMP hedefi yok."
             return _sosyal_yanita_ekle(
                 {
                     "success": True,
                     "restream": False,
                     "vds": True,
-                    "sosyal_havuz": bool(sosyal.get("adet")),
-                    "mesaj": "Yayın VDS RTMP adresine aktarılıyor.",
+                    "sosyal_havuz": adet > 0,
+                    "mesaj": mesaj,
                 },
                 sosyal,
             )
