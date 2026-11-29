@@ -33,6 +33,9 @@ def _arka_plan_post(url, payload):
     token = (os.environ.get("ENTEGRASYON_TOKEN") or "").strip()
     if token:
         baslik["X-Entegrasyon-Token"] = token
+    sir = (os.environ.get("WEBHOOK_SECRET") or "").strip()
+    if sir:
+        baslik["X-Webhook-Secret"] = sir
     bekle = 3 if havuz_api_url() else 0.8
 
     def _gonder():

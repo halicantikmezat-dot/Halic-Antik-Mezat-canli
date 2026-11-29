@@ -708,7 +708,11 @@ def _tts_uret(metin):
         if veri:
             return veri, "openai"
         print("[SES] OpenAI yanıt vermedi; Edge TTS deneniyor.", flush=True)
-    veri = _edge_tts_yedek(soylenen)
+    try:
+        veri = _havuzda_calistir(lambda: _edge_tts_yedek(soylenen), 50)
+    except Exception as hata:
+        print(f"[SES HATA] Edge TTS havuzu: {hata}", flush=True)
+        veri = b""
     if veri:
         return veri, "edge"
     print("[SES] OpenAI ve Edge TTS yanıt vermedi; sessiz kalınıyor.", flush=True)

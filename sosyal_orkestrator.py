@@ -258,10 +258,22 @@ def _pid_bitir(pid):
     if not _pid_calisiyor(pid):
         return
     if os.name == "nt":
-        subprocess.run(
-            ["taskkill", "/PID", str(int(pid)), "/T", "/F"],
-            capture_output=True,
-        )
+        def _kes():
+            subprocess.run(
+                ["taskkill", "/PID", str(int(pid)), "/T", "/F"],
+                capture_output=True,
+                timeout=8,
+            )
+
+        try:
+            import gevent
+
+            gevent.get_hub().threadpool.spawn(_kes).get(timeout=10)
+        except Exception:
+            try:
+                _kes()
+            except Exception:
+                pass
         return
     try:
         os.kill(int(pid), 15)

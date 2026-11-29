@@ -142,6 +142,7 @@ _DINLEYICI_DUKKAN = {ad: "" for ad in _DINLEYICI_ADLAR}
 _DINLEYICI_DUR = {ad: None for ad in _DINLEYICI_ADLAR}
 _DINLEYICI_IS = {ad: None for ad in _DINLEYICI_ADLAR}
 _DINLEYICI_ISTEMCI = {ad: None for ad in _DINLEYICI_ADLAR}
+_ORK_DEVIR = {}
 _OLCUM = {"toplam_yorum": 0, "otomatik_pey": 0}
 _WEBHOOK_SON = {"basarili": False, "zaman": ""}
 _SON_OLCUM_YAYIN = 0.0
@@ -1671,26 +1672,118 @@ def push_abone_yaniti():
     return jsonify({"success": True, "abone": _push_sayisi()})
 
 
+def _orkestrator_adaylari(kayit):
+    kanallar = kayit.get("kanallar") or {}
+    yt_ham = str(kanallar.get("youtube") or "")
+    tt_ham = str(kanallar.get("tiktok") or "")
+    tw_ham = str(kanallar.get("twitch") or "")
+    kk_ham = str(kanallar.get("kick") or "")
+    return (
+        (
+            "youtube",
+            _youtube_video_id(yt_ham, kayit.get("yayin_url") or ""),
+            yt_ham or str(kayit.get("yayin_url") or ""),
+            "YouTube video kimliği ayıklanamadı",
+        ),
+        ("tiktok", _tiktok_kullanici(tt_ham), tt_ham, "TikTok kullanıcı adı ayıklanamadı"),
+        ("twitch", _twitch_kanal(tw_ham), tw_ham, "Twitch kullanıcı adı ayıklanamadı"),
+        ("kick", _kick_kanal(kk_ham), kk_ham, "Kick kullanıcı adı ayıklanamadı"),
+    )
+
+
+def _orkestrator_al():
+    try:
+        import sosyal_orkestrator as orkestrator
+    except Exception as hata:
+        print(f"[CANLI YAYIN] orkestrator acilamadi: {hata}", flush=True)
+        return None
+    return orkestrator
+
+
+def _orkestrator_birak(sahip):
+    if not sahip:
+        return
+    orkestrator = _orkestrator_al()
+    if orkestrator is None:
+        return
+    for ad, hedef in sahip.items():
+        try:
+            orkestrator.hedefi_birak(ad, hedef)
+        except Exception as hata:
+            print(f"[CANLI YAYIN] {ad} orkestrator: {hata}", flush=True)
+
+
+def _orkestrator_not(ad, metin, bagli=False):
+    _dinleyici_mesaj_yaz(ad, metin)
+    if not bagli:
+        return
+    with _DINLEYICI_KILIT:
+        _DINLEYICI_DURUM[ad] = "bagli"
+    _olcum_yayinla(zorla=True)
+
+
+def _orkestratore_devret(kayit):
+    """Bu dört platformu havuz döngüsü okumaz. Yalnızca orkestratör işçisi dinler."""
+    orkestrator = _orkestrator_al()
+    with _DINLEYICI_KILIT:
+        eski = dict(_ORK_DEVIR)
+    yeni = {}
+    birak = {}
+    for ad, hedef, ham, hata_metin in _orkestrator_adaylari(kayit):
+        _dinleyici_yenile(ad, "", "", None)
+        onceki = eski.get(ad) or ""
+        if not hedef:
+            if onceki:
+                birak[ad] = onceki
+            if str(ham or "").strip():
+                _orkestrator_not(ad, hata_metin)
+            continue
+        if orkestrator is None:
+            _orkestrator_not(ad, "Orkestratör açılamadı")
+            continue
+        if onceki and onceki != hedef:
+            _orkestrator_birak({ad: onceki})
+        try:
+            durum, _mesaj = orkestrator.bos_slotu_doldur(ad, hedef)
+        except Exception as hata:
+            print(f"[CANLI YAYIN] {ad} orkestrator: {hata}", flush=True)
+            _orkestrator_not(ad, "Orkestratör açılamadı")
+            continue
+        if durum in ("baglaniyor", "bagli"):
+            _orkestrator_not(ad, "Orkestratör dinliyor", bagli=True)
+            if durum == "baglaniyor" or onceki == hedef:
+                yeni[ad] = hedef
+        elif durum == "dolu":
+            _orkestrator_not(ad, "Orkestratör başka hesabı dinliyor")
+        else:
+            _orkestrator_not(ad, "Orkestratör açılamadı")
+    with _DINLEYICI_KILIT:
+        _ORK_DEVIR.clear()
+        _ORK_DEVIR.update(yeni)
+    _orkestrator_birak(birak)
+
+
 def platform_dinleyici_baslat(kayit=None):
-    """YouTube, TikTok, Twitch ve Kick sohbetini mezat döngüsünden ayrı işçide açar."""
+    """YouTube, TikTok, Twitch ve Kick sohbetini yalnız orkestratör işçisine bırakır."""
     kayit = kayit or _kopya()
     kod = str(kayit.get("aktif_dukkan") or "")
     if not kod:
         platform_dinleyici_durdur()
         return _dinleyici_ozet(kayit)
-    kanallar = kayit.get("kanallar") or {}
-    for ad in ("youtube", "tiktok", "twitch", "kick"):
-        _dinleyici_yenile(ad, "", "", None)
-        _dinleyici_mesaj_yaz(ad, "Orkestratör dinliyor")
+    _orkestratore_devret(kayit)
     _meta_not("Yorum ucu açık", True)
     return _dinleyici_ozet(kayit)
 
 
 def platform_dinleyici_durdur():
+    with _DINLEYICI_KILIT:
+        sahip = dict(_ORK_DEVIR)
+        _ORK_DEVIR.clear()
     _dinleyici_yenile("youtube", "", "", None)
     _dinleyici_yenile("tiktok", "", "", None)
     _dinleyici_yenile("twitch", "", "", None)
     _dinleyici_yenile("kick", "", "", None)
+    _orkestrator_birak(sahip)
     _meta_not("", False)
 
 
@@ -1930,6 +2023,17 @@ def _kopru_yonet(veri, islem):
         return {"success": False, "mesaj": "Köprü platformu tanınmadı."}
     komut = str((veri or {}).get("komut") or "").strip().lower()
     if islem == "kopru_durdur" or komut in ("durdur", "stop", "kapat"):
+        if platform == "tiktok":
+            kullanici = _tiktok_kullanici(
+                str((veri or {}).get("hedef") or "")
+                or str((_kanallar(_kopya()).get("tiktok")) or "")
+            )
+            with _DINLEYICI_KILIT:
+                sahip = _ORK_DEVIR.pop("tiktok", "")
+            if kullanici:
+                _orkestrator_birak({"tiktok": kullanici})
+            elif sahip:
+                _orkestrator_birak({"tiktok": sahip})
         _dinleyici_yenile(platform, "", "", None)
         return _kopru_paketi(_KANAL_ETIKET[platform] + " köprüsü durduruldu.")
     hedef = str((veri or {}).get("hedef") or "").strip()
@@ -1941,14 +2045,18 @@ def _kopru_yonet(veri, islem):
         if not kullanici:
             return {"success": False, "mesaj": "TikTok kullanıcı adı veya linki gerekli."}
         _kanal_yaz("tiktok", _tiktok_kaynak(hedef))
-        try:
-            import sosyal_orkestrator as _orkestrator
-
-            _orkestrator.bos_slotu_doldur("tiktok", kullanici)
-        except Exception as hata:
-            print(f"[CANLI YAYIN] tiktok orkestrator: {hata}", flush=True)
+        orkestrator = _orkestrator_al()
+        durum = "hata"
+        if orkestrator is not None:
+            try:
+                durum, _mesaj = orkestrator.bos_slotu_doldur("tiktok", kullanici)
+            except Exception as hata:
+                print(f"[CANLI YAYIN] tiktok orkestrator: {hata}", flush=True)
         _dinleyici_yenile("tiktok", "", "", None)
-        _dinleyici_mesaj_yaz("tiktok", "Orkestratör dinliyor")
+        if durum == "baglaniyor":
+            with _DINLEYICI_KILIT:
+                _ORK_DEVIR["tiktok"] = kullanici
+        _orkestrator_not("tiktok", "Orkestratör dinliyor", bagli=durum in ("baglaniyor", "bagli"))
         return _kopru_paketi("@" + kullanici + " TikTok orkestratörde dinleniyor.")
     if platform == "instagram":
         kayit = _profil_kaynak(hedef)
