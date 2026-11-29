@@ -25,21 +25,41 @@ graceful_timeout = 30
 keepalive = 5
 
 
+def _gevent_ssl_kapali():
+    """GeventWebSocketWorker.patch() da patch_all() cagirir. ssl her zaman kapali."""
+    from gevent import monkey
+
+    gercek = getattr(monkey.patch_all, "_halic_gercek", monkey.patch_all)
+
+    def _ssl_kapali(*args, **kwargs):
+        if len(args) >= 7:
+            args = list(args)
+            args[6] = False
+            args = tuple(args)
+        else:
+            kwargs["ssl"] = False
+        return gercek(*args, **kwargs)
+
+    _ssl_kapali._halic_gercek = gercek
+    monkey.patch_all = _ssl_kapali
+    return _ssl_kapali
+
+
+_gevent_ssl_kapali()
+
+
 def post_fork(server, worker):
     """Sema ve indeks DDL'i burada calismaz.
 
     Uygulama yuklenmeden gevent yamasi vurulur. eventlet secilmez;
     thread ve contextvars acik kalir ki arka plan yesil ipligi
     SQLAlchemy app_context kaydini uyku sirasinda dusurmesin.
+    ssl kapali: SSLContext.minimum_version sonsuz donguye girer.
     """
-    import sys
-    from gevent import monkey
+    import requests  # noqa: F401
+    import ssl  # noqa: F401
+    import urllib3  # noqa: F401
 
-    ssl_onceden = "ssl" in sys.modules
-    monkey.patch_all(thread=True, contextvars=True, ssl=not ssl_onceden)
+    _gevent_ssl_kapali()(thread=True, contextvars=True, ssl=False)
     os.environ["GUNICORN_WORKER_PID"] = str(worker.pid)
-    worker.log.info(
-        "worker %s gevent baglami hazir ssl=%s",
-        worker.pid,
-        "0" if ssl_onceden else "1",
-    )
+    worker.log.info("worker %s gevent baglami hazir ssl=0", worker.pid)

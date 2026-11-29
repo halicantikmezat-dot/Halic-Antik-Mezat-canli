@@ -1,16 +1,33 @@
 import sys
 
-# Yük testi yaması Flask ve SQLAlchemy'den önce olmalı.
-# thread + contextvars: her yeşil iplik kendi app_context'ini uyku boyunca tutar.
-# ssl süreç açılışında yüklendiyse yarım yama uygulanmaz.
-_ssl_onceden = "ssl" in sys.modules
+# ssl, urllib3 ve requests yamadan once yuklenir.
+# Gevent SSLContext.minimum_version Python 3'te sonsuz donguye girer; ssl yamasi kapali kalir.
+import ssl  # noqa: F401
+import urllib3  # noqa: F401
+import requests  # noqa: F401
+
 from gevent import monkey
-monkey.patch_all(thread=True, contextvars=True, ssl=not _ssl_onceden)
-print(
-    "[BOOT] gevent yamasi thread=1 contextvars=1 ssl="
-    + ("0" if _ssl_onceden else "1"),
-    flush=True,
-)
+
+
+def _gevent_ssl_kapali():
+    gercek = getattr(monkey.patch_all, "_halic_gercek", monkey.patch_all)
+
+    def _ssl_kapali(*args, **kwargs):
+        if len(args) >= 7:
+            args = list(args)
+            args[6] = False
+            args = tuple(args)
+        else:
+            kwargs["ssl"] = False
+        return gercek(*args, **kwargs)
+
+    _ssl_kapali._halic_gercek = gercek
+    monkey.patch_all = _ssl_kapali
+    return _ssl_kapali
+
+
+_gevent_ssl_kapali()(thread=True, contextvars=True, ssl=False)
+print("[BOOT] gevent yamasi thread=1 contextvars=1 ssl=0", flush=True)
 
 
 def _eventlet_monkey_patch_engelle():
@@ -11134,15 +11151,209 @@ def _xml_govde_urun_icerir(ham):
     return any(parca in kucuk for parca in ("<urun", "<product", "<item", "<offer", "<entry"))
 
 
+def _xml_orijinal_baglan():
+    try:
+        from gevent.monkey import get_original, is_module_patched
+
+        if is_module_patched("socket"):
+            fn = get_original("socket", "create_connection")
+            if callable(fn):
+                return fn
+    except Exception:
+        pass
+    import socket
+
+    return socket.create_connection
+
+
+class _XmlSslSoket:
+    """C düzeyinde TLS. ssl.SSLContext.minimum_version okunmaz."""
+
+    def __init__(self, sslobj, ham):
+        self._ssl = sslobj
+        self._ham = ham
+
+    def recv(self, boyut):
+        return self._ssl.read(boyut)
+
+    def sendall(self, veri):
+        kalan = veri
+        while kalan:
+            yazilan = self._ssl.write(kalan)
+            if not yazilan:
+                raise OSError("XML soketine yazılamadı.")
+            kalan = kalan[yazilan:]
+
+    def close(self):
+        try:
+            self._ssl.shutdown()
+        except Exception:
+            pass
+        try:
+            self._ham.close()
+        except Exception:
+            pass
+
+
+def _xml_tls_sar(sock, host):
+    """stdlib SSLContext.minimum_version okunmaz. Gevent dongusune girmez."""
+    import ssl
+    import _ssl
+
+    ctx = _ssl._SSLContext(ssl.PROTOCOL_TLS)
+    ctx.check_hostname = False
+    ctx.verify_mode = _ssl.CERT_NONE
+    try:
+        sslobj = ctx._wrap_socket(sock, False, host, owner=sock, session=None)
+    except TypeError:
+        sslobj = ctx._wrap_socket(sock, False, host)
+    sslobj.do_handshake()
+    return _XmlSslSoket(sslobj, sock)
+
+
+def _xml_parcacik_coz(ham):
+    parcalar = []
+    yer = 0
+    while yer < len(ham):
+        satir = ham.find(b"\r\n", yer)
+        if satir < 0:
+            break
+        try:
+            boyut = int(ham[yer:satir].split(b";", 1)[0].strip() or b"0", 16)
+        except ValueError:
+            break
+        if boyut == 0:
+            break
+        bas = satir + 2
+        parcalar.append(ham[bas:bas + boyut])
+        yer = bas + boyut + 2
+    return b"".join(parcalar)
+
+
+def _xml_soket_govdesi(sock, sinir):
+    veri = b""
+    while b"\r\n\r\n" not in veri:
+        parca = sock.recv(65536)
+        if not parca:
+            break
+        veri += parca
+        if len(veri) > sinir:
+            raise ValueError("XML yanıtı 40 MB sınırını aşıyor.")
+    if b"\r\n\r\n" not in veri:
+        raise ValueError("XML yanıt başlığı okunamadı.")
+    baslik_ham, govde = veri.split(b"\r\n\r\n", 1)
+    satirlar = baslik_ham.decode("iso-8859-1", "replace").split("\r\n")
+    try:
+        kod = int(satirlar[0].split(" ", 2)[1])
+    except (IndexError, ValueError):
+        kod = 0
+    basliklar = {}
+    for satir in satirlar[1:]:
+        if ":" not in satir:
+            continue
+        ad, deger = satir.split(":", 1)
+        basliklar[ad.strip().lower()] = deger.strip()
+    uzunluk = basliklar.get("content-length", "")
+    if uzunluk.isdigit():
+        hedef = int(uzunluk)
+        while len(govde) < hedef:
+            parca = sock.recv(65536)
+            if not parca:
+                break
+            govde += parca
+            if len(baslik_ham) + 4 + len(govde) > sinir:
+                raise ValueError("XML yanıtı 40 MB sınırını aşıyor.")
+        govde = govde[:hedef]
+    else:
+        while True:
+            parca = sock.recv(65536)
+            if not parca:
+                break
+            govde += parca
+            if len(govde) > sinir:
+                raise ValueError("XML yanıtı 40 MB sınırını aşıyor.")
+    if "chunked" in basliklar.get("transfer-encoding", "").lower():
+        govde = _xml_parcacik_coz(govde)
+    kodlama = basliklar.get("content-encoding", "").lower()
+    if "gzip" in kodlama:
+        import gzip
+
+        govde = gzip.decompress(govde)
+    elif "deflate" in kodlama:
+        import zlib
+
+        try:
+            govde = zlib.decompress(govde)
+        except zlib.error:
+            govde = zlib.decompress(govde, -zlib.MAX_WBITS)
+    if len(govde) > sinir:
+        raise ValueError("XML yanıtı 40 MB sınırını aşıyor.")
+    return kod, basliklar, govde
+
+
+def _xml_soketle_indir(url, sinir):
+    """requests donguye girerse ayni surecte duz soket. Alt surec yok."""
+    from urllib.parse import urlsplit, urljoin
+
+    bagla = _xml_orijinal_baglan()
+    adres = str(url)
+    for _adim in range(6):
+        parca = urlsplit(adres)
+        if parca.scheme not in ("http", "https") or not parca.hostname:
+            raise ValueError("XML linki http veya https olmalı.")
+        yol = parca.path or "/"
+        if parca.query:
+            yol = yol + "?" + parca.query
+        port = parca.port or (443 if parca.scheme == "https" else 80)
+        sock = bagla((parca.hostname, port), 60)
+        try:
+            if parca.scheme == "https":
+                sock = _xml_tls_sar(sock, parca.hostname)
+            host = parca.hostname if parca.port in (None, 80, 443) else "%s:%s" % (parca.hostname, parca.port)
+            istek = (
+                "GET %s HTTP/1.1\r\nHost: %s\r\n"
+                "User-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+                "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36\r\n"
+                "Accept: application/xml,text/xml,application/octet-stream,*/*;q=0.8\r\n"
+                "Accept-Encoding: gzip, deflate\r\n"
+                "Connection: close\r\n\r\n"
+            ) % (yol, host)
+            sock.sendall(istek.encode("ascii", "ignore"))
+            kod, basliklar, govde = _xml_soket_govdesi(sock, sinir)
+        finally:
+            try:
+                sock.close()
+            except Exception:
+                pass
+        if kod in (301, 302, 303, 307, 308):
+            yer = basliklar.get("location") or ""
+            if not yer:
+                raise ValueError("HTTP %s yönlendirme adresi yok." % kod)
+            adres = urljoin(adres, yer)
+            continue
+        if kod >= 400 or kod < 200:
+            raise ValueError("HTTP %s" % kod)
+        if len(govde) < 32:
+            raise ValueError("XML gövdesi boş.")
+        return govde
+    raise ValueError("XML yönlendirmesi çok uzun.")
+
+
+def _xml_govde_denetle(ham):
+    if len(ham) > _XML_LAB_BAYT:
+        raise ValueError("XML yanıtı 40 MB sınırını aşıyor.")
+    if len(ham) < 32:
+        raise ValueError("XML gövdesi boş.")
+    return ham
+
+
 def _xml_kaynagi_indir(url):
-    """XML gövdesini requests ile indirir."""
+    """XML gövdesini requests ile indirir. Olmazsa duz soket kullanir."""
     if not str(url or "").lower().startswith(("http://", "https://")):
         raise ValueError("XML linki http veya https olmalı.")
-    import urllib3
-
     urllib3.disable_warnings()
 
-    def _bir_kez():
+    def _requests_ile():
         yanit = requests.get(
             str(url),
             verify=False,
@@ -11159,12 +11370,23 @@ def _xml_kaynagi_indir(url):
         if yanit.status_code >= 400:
             ozet = (yanit.text or "").replace("\n", " ")[:180]
             raise ValueError(("HTTP %s %s" % (yanit.status_code, ozet)).strip())
-        ham = yanit.content or b""
-        if len(ham) > _XML_LAB_BAYT:
-            raise ValueError("XML yanıtı 40 MB sınırını aşıyor.")
-        if len(ham) < 32:
-            raise ValueError("XML gövdesi boş.")
-        return ham
+        return _xml_govde_denetle(yanit.content or b"")
+
+    def _bir_kez():
+        try:
+            return _requests_ile()
+        except RecursionError as hata:
+            try:
+                return _xml_soketle_indir(str(url), _XML_LAB_BAYT)
+            except Exception as yedek:
+                raise ValueError("XML indirilemedi: %s | yedek: %s" % (hata, yedek)) from yedek
+        except ValueError:
+            raise
+        except Exception as hata:
+            try:
+                return _xml_soketle_indir(str(url), _XML_LAB_BAYT)
+            except Exception as yedek:
+                raise ValueError("XML indirilemedi: %s | yedek: %s" % (hata, yedek)) from yedek
 
     son_hata = None
     for deneme in range(3):
