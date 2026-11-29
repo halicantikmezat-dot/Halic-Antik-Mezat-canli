@@ -7,6 +7,7 @@ import argparse
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import threading
@@ -25,7 +26,13 @@ TARAYICI = {
 _DURUM_YOL = ""
 _DUR_YOL = ""
 _KILIT = threading.Lock()
+_KALICI = threading.Event()
 _SON = {"durum": "baglaniyor", "mesaj": "", "son_yorum": "", "isci_pid": os.getpid()}
+CHROME_YOK_METIN = "Sunucuda Chrome yok (Yerel PC veya VDS köprüsü gerekir)"
+
+
+class ChromeYok(RuntimeError):
+    """Bu sunucuda Chrome veya Chromium yok. Gözetçi yeniden başlatmasın."""
 
 
 def _simdi():
@@ -36,15 +43,21 @@ def _durum_dok():
     if not _DURUM_YOL:
         return
     with _KILIT:
+        if _KALICI.is_set() and not _SON.get("kalici"):
+            return
         paket = dict(_SON)
-        gecici = _DURUM_YOL + ".tmp"
-        try:
-            os.makedirs(os.path.dirname(_DURUM_YOL), exist_ok=True)
-            with open(gecici, "w", encoding="utf-8") as dosya:
-                json.dump(paket, dosya, ensure_ascii=False)
-            os.replace(gecici, _DURUM_YOL)
-        except Exception:
-            pass
+    gecici = _DURUM_YOL + ".tmp"
+    try:
+        os.makedirs(os.path.dirname(_DURUM_YOL), exist_ok=True)
+        with _KILIT:
+            if _KALICI.is_set() and not _SON.get("kalici"):
+                return
+            paket = dict(_SON)
+        with open(gecici, "w", encoding="utf-8") as dosya:
+            json.dump(paket, dosya, ensure_ascii=False)
+        os.replace(gecici, _DURUM_YOL)
+    except Exception:
+        pass
 
 
 def durum_yaz(durum, mesaj="", **ek):
@@ -54,6 +67,8 @@ def durum_yaz(durum, mesaj="", **ek):
         _SON["nabiz"] = time.time()
         _SON["isci_pid"] = os.getpid()
         _SON.update(ek)
+        if ek.get("kalici"):
+            _KALICI.set()
     _durum_dok()
 
 
@@ -73,6 +88,8 @@ def _bekle(saniye):
 def _kalp():
     while not dur_istendi():
         with _KILIT:
+            if _SON.get("kalici"):
+                return
             _SON["nabiz"] = time.time()
             _SON["isci_pid"] = os.getpid()
         _durum_dok()
@@ -161,10 +178,19 @@ def _chrome_yolu():
         os.environ.get("CHROME_PATH") or "",
         r"C:\Program Files\Google\Chrome\Application\chrome.exe",
         r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",
+        "/usr/bin/google-chrome",
+        "/usr/bin/google-chrome-stable",
+        "/usr/bin/chromium",
+        "/usr/bin/chromium-browser",
+        "/snap/bin/chromium",
     ]
     for yol in adaylar:
         if yol and os.path.isfile(yol):
             return yol
+    for ad in ("google-chrome", "google-chrome-stable", "chromium", "chromium-browser", "chrome"):
+        yer = shutil.which(ad)
+        if yer:
+            return yer
     return ""
 
 
@@ -220,7 +246,7 @@ def chrome_hazirla(platform, hedef):
     if not _port_acik(port):
         yol = _chrome_yolu()
         if not yol:
-            raise RuntimeError("Chrome bulunamadı.")
+            raise ChromeYok(CHROME_YOK_METIN)
         gunluk = open(
             os.path.join(os.path.dirname(_DURUM_YOL), platform + "-chrome.log"),
             "ab",
@@ -722,6 +748,9 @@ def main():
     threading.Thread(target=_kalp, daemon=True).start()
     try:
         _DONGU[platform](platform, arg.hedef) if platform in TARAYICI else _DONGU[platform](arg.hedef)
+    except ChromeYok as hata:
+        durum_yaz("hata", str(hata)[:200], kalici="chrome_yok")
+        return 1
     except Exception as hata:
         durum_yaz("hata", str(hata)[:200])
         return 1

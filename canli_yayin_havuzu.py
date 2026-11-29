@@ -312,9 +312,10 @@ def meta_webhook_yaniti():
 
 
 def webhook_yorum_yaniti():
-    if _kopru_kabul is not None and not _kopru_kabul():
-        return jsonify({"success": False, "mesaj": "Köprü anahtarı geçersiz."}), 401
+    """Yerel işçi, WEBHOOK_SECRET veya mevcut köprü kabulü. Üçü de yoksa 401."""
     veri = request.get_json(silent=True) or {}
+    if not (_yerel_istek_mi() or webhook_kabul(veri)):
+        return jsonify({"success": False, "mesaj": "Köprü anahtarı geçersiz."}), 401
     dukkan = str(veri.get("dukkan") or veri.get("shop") or "").strip()
     platform = veri.get("platform") or veri.get("kaynak") or ""
     kullanici = veri.get("kullanici") or veri.get("username") or veri.get("user") or ""
@@ -1678,6 +1679,8 @@ def _orkestrator_adaylari(kayit):
     tt_ham = str(kanallar.get("tiktok") or "")
     tw_ham = str(kanallar.get("twitch") or "")
     kk_ham = str(kanallar.get("kick") or "")
+    ig_ham = str(kanallar.get("instagram") or "")
+    fb_ham = str(kanallar.get("facebook") or "")
     return (
         (
             "youtube",
@@ -1688,6 +1691,18 @@ def _orkestrator_adaylari(kayit):
         ("tiktok", _tiktok_kullanici(tt_ham), tt_ham, "TikTok kullanıcı adı ayıklanamadı"),
         ("twitch", _twitch_kanal(tw_ham), tw_ham, "Twitch kullanıcı adı ayıklanamadı"),
         ("kick", _kick_kanal(kk_ham), kk_ham, "Kick kullanıcı adı ayıklanamadı"),
+        (
+            "instagram",
+            _profil_kaynak(ig_ham),
+            ig_ham,
+            "Instagram kullanıcı adı veya yayın adresi ayıklanamadı",
+        ),
+        (
+            "facebook",
+            _profil_kaynak(fb_ham),
+            fb_ham,
+            "Facebook kullanıcı adı veya yayın adresi ayıklanamadı",
+        ),
     )
 
 
@@ -1723,7 +1738,7 @@ def _orkestrator_not(ad, metin, bagli=False):
 
 
 def _orkestratore_devret(kayit):
-    """Bu dört platformu havuz döngüsü okumaz. Yalnızca orkestratör işçisi dinler."""
+    """Üst kutu adreslerini orkestratör kartına bırakır. Havuz döngüsü bu hesapları okumaz."""
     orkestrator = _orkestrator_al()
     with _DINLEYICI_KILIT:
         eski = dict(_ORK_DEVIR)
@@ -1764,7 +1779,7 @@ def _orkestratore_devret(kayit):
 
 
 def platform_dinleyici_baslat(kayit=None):
-    """YouTube, TikTok, Twitch ve Kick sohbetini yalnız orkestratör işçisine bırakır."""
+    """YouTube, TikTok, Twitch, Kick, Instagram ve Facebook adresini orkestratöre bırakır."""
     kayit = kayit or _kopya()
     kod = str(kayit.get("aktif_dukkan") or "")
     if not kod:
@@ -1783,6 +1798,8 @@ def platform_dinleyici_durdur():
     _dinleyici_yenile("tiktok", "", "", None)
     _dinleyici_yenile("twitch", "", "", None)
     _dinleyici_yenile("kick", "", "", None)
+    _dinleyici_yenile("instagram", "", "", None)
+    _dinleyici_yenile("facebook", "", "", None)
     _orkestrator_birak(sahip)
     _meta_not("", False)
 

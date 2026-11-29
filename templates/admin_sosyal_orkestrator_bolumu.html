@@ -29,6 +29,7 @@
     }
     function rozetMetni(kart) {
         var mesaj = String(kart.mesaj || "");
+        if (kart.durum === "hata" && mesaj.indexOf("Sunucuda Chrome yok") >= 0) return "chrome yok";
         if (kart.durum === "hata" && mesaj.toLowerCase().indexOf("oturum") >= 0) return "oturum gerekli";
         return etiket[kart.durum] || kart.durum || "kapalı";
     }

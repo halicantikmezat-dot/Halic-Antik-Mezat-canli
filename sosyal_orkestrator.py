@@ -22,6 +22,7 @@ HEDEF_DOSYA = os.path.join(KLASOR, "hedefler.json")
 LIDER_PORT = 47321
 ILK_BEKLEME = 8
 TAVAN_BEKLEME = 60
+CHROME_YOK_METIN = "Sunucuda Chrome yok (Yerel PC veya VDS köprüsü gerekir)"
 
 PLATFORMLAR = (
     ("facebook", "Facebook"),
@@ -214,11 +215,15 @@ def _durum_oku(kod):
     return ham if isinstance(ham, dict) else {}
 
 
-def _durum_not(kod, durum, mesaj):
+def _durum_not(kod, durum, mesaj, kalici=None):
     paket = _durum_oku(kod)
     paket["durum"] = durum
     paket["mesaj"] = str(mesaj or "")[:240]
     paket["nabiz"] = time.time()
+    if kalici:
+        paket["kalici"] = kalici
+    else:
+        paket.pop("kalici", None)
     gecici = _durum_yol(kod) + ".tmp"
     try:
         _klasor()
@@ -428,6 +433,28 @@ def _durdur_bir(kod):
     return True
 
 
+def _chrome_yok_mu(durum):
+    if str((durum or {}).get("kalici") or "") == "chrome_yok":
+        return True
+    mesaj = str((durum or {}).get("mesaj") or "").lower()
+    return "chrome bulunamadı" in mesaj or "sunucuda chrome yok" in mesaj
+
+
+def _chrome_kalici_dur(kod):
+    """Chrome yoksa isteği kapatır. Karttaki hata metni durur, işçi yeniden açılmaz."""
+    with _karar():
+        kayit = _hedefleri_oku()
+        satir = kayit.get(kod)
+        if isinstance(satir, dict) and satir.get("istenen"):
+            satir["istenen"] = False
+            _hedefleri_yaz(kayit)
+        with _KILIT:
+            _IS.pop(kod, None)
+            _YENIDEN[kod] = 0
+            _BEKLEME[kod] = ILK_BEKLEME
+    _durum_not(kod, "hata", CHROME_YOK_METIN, kalici="chrome_yok")
+
+
 def _kart(kod, kayit=None):
     kayit = kayit or _hedefleri_oku()
     satir = kayit.get(kod) or {"hedef": "", "istenen": False}
@@ -435,6 +462,18 @@ def _kart(kod, kayit=None):
     calisiyor = _pid_calisiyor(_isci_pid(kod))
     gorunen = str(durum.get("durum") or "kapali")
     mesaj = str(durum.get("mesaj") or "")
+    if _chrome_yok_mu(durum) and not calisiyor:
+        return {
+            "kod": kod,
+            "ad": _AD[kod],
+            "hedef": satir.get("hedef") or "",
+            "istenen": False,
+            "durum": "hata",
+            "mesaj": CHROME_YOK_METIN,
+            "son_yorum": str(durum.get("son_yorum") or ""),
+            "port": durum.get("port") or "",
+            "calisiyor": False,
+        }
     if satir.get("istenen") and not calisiyor:
         gorunen = "baglaniyor"
         if not mesaj or gorunen == "kapali":
@@ -492,6 +531,9 @@ def _gozetci_turu():
     for kod, _ad in PLATFORMLAR:
         satir = kayit.get(kod) or {}
         if not satir.get("istenen") or not str(satir.get("hedef") or "").strip():
+            continue
+        if _chrome_yok_mu(_durum_oku(kod)) and not _pid_calisiyor(_isci_pid(kod)):
+            _chrome_kalici_dur(kod)
             continue
         if _pid_calisiyor(_isci_pid(kod)):
             nabiz = float(_durum_oku(kod).get("nabiz") or 0)
