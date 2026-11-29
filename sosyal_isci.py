@@ -462,16 +462,120 @@ def _cozum(ad, ham):
         return ""
 
 
-def youtube_dongu(hedef):
-    video = _cozum("_youtube_video_id", hedef) or str(hedef or "").strip()
-    if not re.fullmatch(r"[A-Za-z0-9_-]{11}", video):
-        eslesen = re.search(r"([A-Za-z0-9_-]{11})", video)
-        video = eslesen.group(1) if eslesen else ""
-    if not video:
-        durum_yaz("hata", "YouTube video kimliği ayıklanamadı")
-        while not dur_istendi():
-            _bekle(2)
-        return
+def _youtube_api_anahtari():
+    return (os.environ.get("YOUTUBE_API_KEY") or "").strip()
+
+
+def _youtube_json(yol, params):
+    import requests
+
+    yanit = requests.get(
+        "https://www.googleapis.com/youtube/v3/" + yol,
+        params=params,
+        timeout=20,
+    )
+    try:
+        veri = yanit.json()
+    except Exception:
+        veri = {}
+    if yanit.status_code >= 400:
+        hata = veri.get("error") if isinstance(veri, dict) else {}
+        mesaj = ""
+        if isinstance(hata, dict):
+            mesaj = str(hata.get("message") or "")
+            nedenler = hata.get("errors") or []
+            if nedenler and isinstance(nedenler[0], dict):
+                neden = str(nedenler[0].get("reason") or "")
+                if neden and neden not in mesaj:
+                    mesaj = (neden + " " + mesaj).strip()
+        raise RuntimeError(mesaj or ("HTTP %s" % yanit.status_code))
+    return veri if isinstance(veri, dict) else {}
+
+
+def _youtube_sohbet_bitti(metin):
+    kucuk = str(metin or "").lower()
+    return any(
+        iz in kucuk
+        for iz in ("livechatended", "livechatdisabled", "no longer live", "not found", "video not found")
+    )
+
+
+def _youtube_api_dongu(video, anahtar):
+    """Resmi Data API v3. Herkese açık ve liste dışı canlı sohbeti ortak havuza bırakır."""
+    hafiza = deque()
+    kume = set()
+    sohbet_id = ""
+    sayfa = ""
+    while not dur_istendi():
+        try:
+            if not sohbet_id:
+                durum_yaz("baglaniyor", "YouTube Data API bağlanıyor")
+                detay = _youtube_json(
+                    "videos",
+                    {"part": "liveStreamingDetails", "id": video, "key": anahtar},
+                )
+                ogeler = detay.get("items") or []
+                canli = (ogeler[0].get("liveStreamingDetails") or {}) if ogeler else {}
+                sohbet_id = str(canli.get("activeLiveChatId") or "").strip()
+                sayfa = ""
+                if not sohbet_id:
+                    durum_yaz("baglaniyor", "Canlı sohbet kimliği bekleniyor")
+                    if _bekle(5):
+                        return
+                    continue
+                durum_yaz("bagli", "Sohbet bağlı")
+            params = {
+                "liveChatId": sohbet_id,
+                "part": "snippet,authorDetails",
+                "key": anahtar,
+                "maxResults": "200",
+            }
+            if sayfa:
+                params["pageToken"] = sayfa
+            veri = _youtube_json("liveChat/messages", params)
+            bitti = False
+            for oge in veri.get("items") or []:
+                kimlik = str(oge.get("id") or "")
+                if kimlik and not _taze_mi(hafiza, kume, kimlik):
+                    continue
+                snippet = oge.get("snippet") if isinstance(oge.get("snippet"), dict) else {}
+                if str(snippet.get("type") or "") == "chatEndedEvent":
+                    bitti = True
+                    break
+                yazar = oge.get("authorDetails") if isinstance(oge.get("authorDetails"), dict) else {}
+                metin = str(snippet.get("displayMessage") or "").strip()
+                if not metin:
+                    ayrinti = snippet.get("textMessageDetails")
+                    if isinstance(ayrinti, dict):
+                        metin = str(ayrinti.get("messageText") or "").strip()
+                ad = str(yazar.get("displayName") or "YouTube").strip() or "YouTube"
+                if metin:
+                    yorum_birak("youtube", ad, metin)
+            if bitti:
+                sohbet_id = ""
+                sayfa = ""
+                durum_yaz("hata", "YouTube yayını veya sohbeti kapalı")
+                if _bekle(5):
+                    return
+                continue
+            sayfa = str(veri.get("nextPageToken") or "")
+            try:
+                bekle_sn = max(1.0, min(15.0, float(veri.get("pollingIntervalMillis") or 2000) / 1000.0))
+            except (TypeError, ValueError):
+                bekle_sn = 2.0
+            if _bekle(bekle_sn):
+                return
+        except Exception as hata:
+            metin = str(hata)[:160]
+            durum_yaz("hata", "YouTube API: " + metin)
+            if _youtube_sohbet_bitti(metin):
+                sohbet_id = ""
+                sayfa = ""
+            if _bekle(8):
+                return
+
+
+def _youtube_pytchat_dongu(video):
     try:
         import pytchat
     except ImportError:
@@ -511,6 +615,23 @@ def youtube_dongu(hedef):
                             pass
         if dur_istendi() or _bekle(8):
             break
+
+
+def youtube_dongu(hedef):
+    video = _cozum("_youtube_video_id", hedef) or str(hedef or "").strip()
+    if not re.fullmatch(r"[A-Za-z0-9_-]{11}", video):
+        eslesen = re.search(r"([A-Za-z0-9_-]{11})", video)
+        video = eslesen.group(1) if eslesen else ""
+    if not video:
+        durum_yaz("hata", "YouTube video kimliği ayıklanamadı")
+        while not dur_istendi():
+            _bekle(2)
+        return
+    anahtar = _youtube_api_anahtari()
+    if anahtar:
+        _youtube_api_dongu(video, anahtar)
+        return
+    _youtube_pytchat_dongu(video)
 
 
 def tiktok_dongu(hedef):

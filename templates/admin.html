@@ -127,15 +127,52 @@
         }
         .reji-sahne-baslik {
             flex: 0 0 auto;
+            display: flex;
+            align-items: center;
+            gap: 8px;
             font-size: 11px;
             font-weight: 800;
             color: #fef08a;
             background: #111827;
-            padding: 8px 10px;
+            padding: 6px 8px 6px 10px;
             border-bottom: 1px solid #283548;
+        }
+        .reji-sahne-baslik-yazi {
+            flex: 1 1 auto;
+            min-width: 0;
             white-space: nowrap;
             overflow: hidden;
             text-overflow: ellipsis;
+        }
+        .reji-sahne-boyut {
+            flex: 0 0 auto;
+            min-height: 32px;
+            padding: 6px 10px;
+            border-radius: 6px;
+            border: 1px solid #d4af37;
+            background: #1f2937;
+            color: #fef08a;
+            font-size: 11px;
+            font-weight: 800;
+            cursor: pointer;
+        }
+        #rejiKapsayici.reji-dikey .reji-sahne-sutun.reji-sahne-dar {
+            width: min(148px, 38vw);
+            max-height: min(264px, 46dvh);
+        }
+        body:has(#rejiKapsayici.reji-dikey):has(#rejiSahneSutunu.reji-sahne-dar) .container {
+            margin-right: calc(min(148px, 38vw) + 16px);
+        }
+        @media (max-width: 900px) {
+            #rejiKapsayici.reji-dikey .reji-sahne-sutun.reji-sahne-dar {
+                top: 8px;
+                right: 8px;
+                width: min(112px, 30vw);
+                max-height: 210px;
+            }
+            body:has(#rejiKapsayici.reji-dikey):has(#rejiSahneSutunu.reji-sahne-dar) .container {
+                margin-right: calc(min(112px, 30vw) + 12px);
+            }
         }
         .reji-sahne-sutun iframe {
             flex: 1 1 auto;
@@ -854,7 +891,10 @@
             </div>
         </div>
         <div id="rejiSahneSutunu" class="reji-sahne-sutun" aria-hidden="true">
-            <div class="reji-sahne-baslik">Canlı Sahne İzleme · Diğer - Her Şey · sessiz</div>
+            <div class="reji-sahne-baslik">
+                <span class="reji-sahne-baslik-yazi">Canlı Sahne İzleme · Diğer - Her Şey · sessiz</span>
+                <button type="button" id="rejiSahneBoyut" class="reji-sahne-boyut" aria-pressed="false" title="Sahne önizlemesini küçült" onclick="rejiSahneBoyutunuCevir()">Küçült</button>
+            </div>
             <iframe id="rejiSahneOnizleme" title="Diğer - Her Şey canlı sahne önizleme" allow="autoplay" scrolling="no"></iframe>
         </div>
     </div>
@@ -2129,6 +2169,17 @@
                 });
             }
         } catch (e) {}
+    }
+
+    function rejiSahneBoyutunuCevir() {
+        const sutun = document.getElementById('rejiSahneSutunu');
+        const dugme = document.getElementById('rejiSahneBoyut');
+        if (!sutun) return;
+        const dar = sutun.classList.toggle('reji-sahne-dar');
+        if (!dugme) return;
+        dugme.textContent = dar ? 'Genişlet' : 'Küçült';
+        dugme.setAttribute('aria-pressed', dar ? 'true' : 'false');
+        dugme.title = dar ? 'Sahne önizlemesini genişlet' : 'Sahne önizlemesini küçült';
     }
 
     function rejiIzgarayiCiz(acik) {
@@ -3518,11 +3569,12 @@
     }
 
     function restreamKayitAc(akis, mime) {
-        if (mime) {
-            try { return new MediaRecorder(akis, { mimeType: mime }); } catch (e) {}
-        }
-        try { return new MediaRecorder(akis); } catch (e2) {}
-        try { return new MediaRecorder(akis, { mimeType: 'video/mp4' }); } catch (e3) {}
+        const secenek = { videoBitsPerSecond: 2200000 };
+        if (mime) secenek.mimeType = mime;
+        try { return new MediaRecorder(akis, secenek); } catch (e) {}
+        try { return new MediaRecorder(akis, { videoBitsPerSecond: 2200000 }); } catch (e2) {}
+        try { return new MediaRecorder(akis); } catch (e3) {}
+        try { return new MediaRecorder(akis, { mimeType: 'video/mp4', videoBitsPerSecond: 2200000 }); } catch (e4) {}
         return null;
     }
 
