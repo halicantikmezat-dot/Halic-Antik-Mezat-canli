@@ -138,6 +138,15 @@ logging.getLogger("werkzeug").setLevel(logging.ERROR)
 
 app = Flask(__name__)
 
+
+@app.before_request
+def static_py_indirilmesin():
+    """Deneme betikleri static altından HTTP ile inmesin."""
+    yol = (request.path or "").split("?", 1)[0].lower()
+    if yol.startswith("/static/") and yol.endswith(".py"):
+        return Response("Not Found", status=404, mimetype="text/plain")
+
+
 # ==========================================
 # NGROK / CLOUDFLARE VE WOOCOMMERCE CORS BAŞLIKLARI
 # ==========================================
@@ -232,6 +241,14 @@ print(
     "[BOOT] veritabani hedefi " + ("sqlite" if IS_SQLITE else "postgresql"),
     flush=True,
 )
+if not (os.environ.get("DATABASE_URL") or "").strip():
+    print(
+        "[KALICILIK] DATABASE_URL yok. Uygulama SQLite dosyasina dusuyor. "
+        "Render yeniden basladiginda veya deploy aldiginda bu dosya silinirse "
+        "sosyal_yayin_havuzu ve sosyal_orkestrator_hedefler kaybolur. "
+        "PostgreSQL DATABASE_URL veya kalici disk baglayin.",
+        flush=True,
+    )
 
 _ADMIN_PAROLA_ORTAMDA = bool((os.environ.get("ADMIN_PASSWORD") or "").strip())
 _ADMIN_OZET_ORTAMDA = bool((os.environ.get("ADMIN_PASSWORD_HASH") or "").strip())

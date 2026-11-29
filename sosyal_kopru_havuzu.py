@@ -496,6 +496,9 @@ def _havuza_ilet(adres, veri):
     token = (os.environ.get("ENTEGRASYON_TOKEN") or "").strip()
     if token:
         baslik["X-Entegrasyon-Token"] = token
+    sir = (os.environ.get("WEBHOOK_SECRET") or "").strip()
+    if sir:
+        baslik["X-Webhook-Secret"] = sir
     istek = Request(adres, data=govde, headers=baslik, method="POST")
     try:
         with urlopen(istek, timeout=3) as yanit:
@@ -653,6 +656,12 @@ def sil():
 @bp.route("/api/canli_havuz/coklu_yorum", methods=["POST"])
 def coklu_yorum():
     veri = request.get_json(silent=True) or {}
+    try:
+        from canli_yayin_havuzu import webhook_kabul
+    except Exception:
+        webhook_kabul = None
+    if not callable(webhook_kabul) or not webhook_kabul(veri):
+        return jsonify({"success": False, "mesaj": "Webhook anahtarı veya oturum gerekli."}), 401
     uzak = havuz_api_url()
     yerel = request.host_url.rstrip("/").lower()
     if uzak and yerel != uzak.lower():

@@ -1471,6 +1471,28 @@ def _sosyal_depo_var_mi():
     return _REDIS is not None or (_app is not None and _db is not None)
 
 
+def _ayar_oku(anahtar):
+    from app import Ayar
+
+    satir = Ayar.query.filter_by(anahtar=anahtar).first()
+    if satir is None or not str(satir.deger or "").strip():
+        return None
+    ham = json.loads(satir.deger)
+    return ham if isinstance(ham, dict) else None
+
+
+def _ayar_yansit(anahtar, paket):
+    from app import Ayar
+
+    metin = json.dumps(paket, ensure_ascii=False)
+    satir = Ayar.query.filter_by(anahtar=anahtar).first()
+    if satir is None:
+        _db.session.add(Ayar(anahtar=anahtar, deger=metin))
+    else:
+        satir.deger = metin
+    _db.session.commit()
+
+
 def _sosyal_depo_oku():
     """Depo yoksa None. Kayıt varsa kayitli=True, depo boşsa kayitli=False."""
     if not _sosyal_depo_var_mi():
@@ -1506,6 +1528,14 @@ def _sosyal_depo_oku():
                 except Exception as hata:
                     print(f"[SOSYAL HAVUZ] Redis yazilamadi: {hata}", flush=True)
             return {"kayitli": True, "hesaplar": uzak["hesaplar"]}
+        try:
+            with _app.app_context():
+                yedek = _ayar_oku("sosyal_yayin_havuzu")
+        except Exception as hata:
+            print(f"[KALICILIK] sosyal_yayin_havuzu okunamadi: {hata}", flush=True)
+            yedek = None
+        if isinstance(yedek, dict) and isinstance(yedek.get("hesaplar"), list):
+            return {"kayitli": True, "hesaplar": yedek["hesaplar"]}
     return {"kayitli": False, "hesaplar": []}
 
 
@@ -1513,24 +1543,35 @@ def _sosyal_depo_yaz(hesaplar):
     if not _sosyal_depo_var_mi():
         return False
     paket = {"hesaplar": list(hesaplar or [])}
-    yazildi = False
     if _REDIS is not None:
         try:
             _REDIS.set(_SOSYAL_REDIS, json.dumps(paket, ensure_ascii=False))
-            yazildi = True
         except Exception as hata:
             print(f"[SOSYAL HAVUZ] Redis yazilamadi: {hata}", flush=True)
+    yazildi = False
     if _app is not None and _db is not None:
         try:
             with _app.app_context():
                 _db_satir_yaz(_SOSYAL_DB_ANAHTAR, paket)
+                _ayar_yansit("sosyal_yayin_havuzu", paket)
             yazildi = True
         except Exception as hata:
-            print(f"[SOSYAL HAVUZ] veritabani yazilamadi: {hata}", flush=True)
+            print(f"[KALICILIK] sosyal_yayin_havuzu tabloya yazilamadi: {hata}", flush=True)
             try:
                 _db.session.rollback()
             except Exception:
                 pass
+            try:
+                with _app.app_context():
+                    _ayar_yansit("sosyal_yayin_havuzu", paket)
+                yazildi = True
+            except Exception as yedek_hata:
+                print(
+                    f"[KALICILIK] sosyal_yayin_havuzu ayar satiri yazilamadi: {yedek_hata}",
+                    flush=True,
+                )
+    if not yazildi:
+        print("[KALICILIK] sosyal_yayin_havuzu veritabaninda kalici degil", flush=True)
     return yazildi
 
 
@@ -1638,27 +1679,10 @@ def platform_dinleyici_baslat(kayit=None):
         platform_dinleyici_durdur()
         return _dinleyici_ozet(kayit)
     kanallar = kayit.get("kanallar") or {}
-    yt_ham = str(kanallar.get("youtube") or "")
-    yt = _youtube_video_id(yt_ham, kayit.get("yayin_url") or "")
-    tt_ham = str(kanallar.get("tiktok") or "")
-    tt = _tiktok_kullanici(tt_ham)
-    tw_ham = str(kanallar.get("twitch") or "")
-    tw = _twitch_kanal(tw_ham)
-    kk_ham = str(kanallar.get("kick") or "")
-    kk = _kick_kanal(kk_ham)
-    _dinleyici_yenile("youtube", yt, kod, _youtube_dongu)
-    _dinleyici_yenile("tiktok", tt, kod, _tiktok_dongu)
-    _dinleyici_yenile("twitch", tw, kod, _twitch_dongu)
-    _dinleyici_yenile("kick", kk, kod, _kick_dongu)
+    for ad in ("youtube", "tiktok", "twitch", "kick"):
+        _dinleyici_yenile(ad, "", "", None)
+        _dinleyici_mesaj_yaz(ad, "Orkestratör dinliyor")
     _meta_not("Yorum ucu açık", True)
-    if (yt_ham.strip() or str(kayit.get("yayin_url") or "").strip()) and not yt:
-        _dinleyici_mesaj_yaz("youtube", "YouTube video kimliği ayıklanamadı")
-    if tt_ham.strip() and not tt:
-        _dinleyici_mesaj_yaz("tiktok", "TikTok kullanıcı adı ayıklanamadı")
-    if tw_ham.strip() and not tw:
-        _dinleyici_mesaj_yaz("twitch", "Twitch kullanıcı adı ayıklanamadı")
-    if kk_ham.strip() and not kk:
-        _dinleyici_mesaj_yaz("kick", "Kick kullanıcı adı ayıklanamadı")
     return _dinleyici_ozet(kayit)
 
 
@@ -1746,6 +1770,8 @@ def _youtube_sohbeti_kapat(chat):
 
 
 def _youtube_dongu(video_id, dukkan, dur):
+    _dinleyici_mesaj_yaz("youtube", "Orkestratör dinliyor", video_id)
+    return
     if not _PYTCHAT_VAR or pytchat is None:
         _pasif_uyar("youtube", "[CANLI YAYIN] pytchat kurulu degil, YouTube dinleyici pasif")
         _dinleyici_mesaj_yaz("youtube", "pytchat kurulu değil", video_id)
@@ -1791,6 +1817,8 @@ def _youtube_dongu(video_id, dukkan, dur):
 
 
 def _tiktok_dongu(kullanici, dukkan, dur):
+    _dinleyici_mesaj_yaz("tiktok", "Orkestratör dinliyor", kullanici)
+    return
     unique = str(kullanici or "").strip().lstrip("@")
     if not _TIKTOK_VAR or TikTokLiveClient is None:
         _pasif_uyar("tiktok", "[CANLI YAYIN] TikTokLive kurulu degil, TikTok dinleyici pasif")
@@ -1913,8 +1941,15 @@ def _kopru_yonet(veri, islem):
         if not kullanici:
             return {"success": False, "mesaj": "TikTok kullanıcı adı veya linki gerekli."}
         _kanal_yaz("tiktok", _tiktok_kaynak(hedef))
-        _dinleyici_yenile("tiktok", kullanici, kod, _tiktok_dongu)
-        return _kopru_paketi("@" + kullanici + " TikTok köprüsü başlatıldı.")
+        try:
+            import sosyal_orkestrator as _orkestrator
+
+            _orkestrator.bos_slotu_doldur("tiktok", kullanici)
+        except Exception as hata:
+            print(f"[CANLI YAYIN] tiktok orkestrator: {hata}", flush=True)
+        _dinleyici_yenile("tiktok", "", "", None)
+        _dinleyici_mesaj_yaz("tiktok", "Orkestratör dinliyor")
+        return _kopru_paketi("@" + kullanici + " TikTok orkestratörde dinleniyor.")
     if platform == "instagram":
         kayit = _profil_kaynak(hedef)
         if not kayit:
@@ -2325,6 +2360,7 @@ def _sabit_esit_metin(gelen, beklenen):
 def _webhook_anahtarlari():
     bulunan = []
     for ad in (
+        "WEBHOOK_SECRET",
         "META_WEBHOOK_VERIFY_TOKEN",
         "ENTEGRASYON_TOKEN",
         "MAKE_N8N_TOKEN",
@@ -2361,6 +2397,7 @@ def _webhook_anahtari_gecerli(veri=None):
         return False
     govde = veri if isinstance(veri, dict) else {}
     adaylar = [
+        request.headers.get("X-Webhook-Secret"),
         request.headers.get("X-Entegrasyon-Token"),
         request.headers.get("X-Mezat-Key"),
         request.headers.get("X-Webhook-Token"),
@@ -2395,14 +2432,17 @@ def _meta_kanal_aktif():
     return bool(str(kanallar.get("instagram") or "").strip() or str(kanallar.get("facebook") or "").strip())
 
 
+def webhook_kabul(veri=None):
+    """Yönetici oturumu, yerel köprü veya WEBHOOK_SECRET. Açık kanal tek başına yetmez."""
+    if _kopru_kabul is not None and _kopru_kabul():
+        return True
+    govde = veri if isinstance(veri, dict) else {}
+    return _webhook_anahtari_gecerli(govde)
+
+
 def _meta_post_kabul():
-    """Yönetici oturumu şart değil: yerel köprü, doğrulama anahtarı veya açık kanal yeter."""
-    if _kopru_kabul is None or _kopru_kabul():
-        return True
     veri = request.get_json(silent=True) or {}
-    if _webhook_anahtari_gecerli(veri):
-        return True
-    return _meta_kanal_aktif()
+    return webhook_kabul(veri)
 
 
 def _meta_ping_challenge(veri):
@@ -2486,6 +2526,8 @@ def _meta_duz_satir(veri):
 
 
 def _twitch_dongu(kanal, dukkan, dur):
+    _dinleyici_mesaj_yaz("twitch", "Orkestratör dinliyor", kanal)
+    return
     parmak = int(hashlib.sha1(str(kanal).encode("utf-8")).hexdigest()[:6], 16)
     nick = "justinfan" + str(10000 + (parmak % 80000))
     while _yayin_dinleniyor_mu(dur):
@@ -2562,6 +2604,8 @@ def _kick_sohbet_id(slug):
 
 
 def _kick_dongu(slug, dukkan, dur):
+    _dinleyici_mesaj_yaz("kick", "Orkestratör dinliyor", slug)
+    return
     yol = "/app/32cbd69e4b950bf97679?protocol=7&client=js&version=7.6.0&flash=false"
     while _yayin_dinleniyor_mu(dur):
         bag = None

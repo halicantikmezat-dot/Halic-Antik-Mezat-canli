@@ -1382,9 +1382,14 @@ def _oku():
 
 
 def _yaz(hesaplar):
-    if _depo_yaz(hesaplar):
-        return
-    _json_yaz(hesaplar)
+    oldu = _depo_yaz(hesaplar)
+    try:
+        _json_yaz(hesaplar)
+    except Exception as hata:
+        print(f"[SOSYAL HAVUZ] json yedek yazilamadi: {hata}", flush=True)
+    if not oldu:
+        print("[KALICILIK] sosyal_yayin_havuzu tabloya yazilamadi", flush=True)
+    return oldu
 
 
 def _depo_oku():

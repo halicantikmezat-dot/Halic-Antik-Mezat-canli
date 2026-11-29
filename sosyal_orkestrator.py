@@ -182,11 +182,19 @@ def _hedefleri_yaz(kayit):
     with open(gecici, "w", encoding="utf-8") as dosya:
         json.dump(kayit, dosya, ensure_ascii=False, indent=2)
     os.replace(gecici, HEDEF_DOSYA)
-    try:
-        _db_hedef_yaz(kayit)
-        _DOSYA_AKTARILDI = True
-    except Exception as hata:
-        print("[SOSYAL ORKESTRATOR] hedef veritabanina yazilamadi: %s" % hata, flush=True)
+    son_hata = None
+    for _deneme in range(2):
+        try:
+            _db_hedef_yaz(kayit)
+            _DOSYA_AKTARILDI = True
+            return
+        except Exception as hata:
+            son_hata = hata
+            time.sleep(0.2)
+    print(
+        "[KALICILIK] sosyal_orkestrator_hedefler tabloya yazilamadi: %s" % son_hata,
+        flush=True,
+    )
 
 
 def _durum_yol(kod):
