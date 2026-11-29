@@ -768,6 +768,7 @@ def _pey_yaz(dukkan, oda, urun, platform, kullanici, tutar, urun_id):
         if (
             oda.get("mevat_asama") == "karar"
             and oda.get("sayac_aktif")
+            and not oda.get("gizli_pazarlik_aktif")
             and 0 < int(oda.get("sayac_kalan") or 0) <= 15
             and _iki_oda is not None
         ):
@@ -776,15 +777,15 @@ def _pey_yaz(dukkan, oda, urun, platform, kullanici, tutar, urun_id):
             import time
 
             oda["durum"]["sure_bitis"] = time.time() + 15
-            asama = oda.get("asama") or oda.get("mevat_asama") or "karar"
             _iki_oda(
                 "sayac_uzatildi",
                 {
                     "dukkan": dukkan,
                     "kalan": 15,
                     "kalan_sure": 15,
-                    "asama": asama,
-                    "mesaj": "Son saniye teklifi nedeniyle süre 15 sn uzatıldı!",
+                    "asama": "karar",
+                    "sayac_gorunsun": True,
+                    "mesaj": "Son 15 saniye yenilendi",
                 },
                 dukkan,
             )
@@ -795,7 +796,7 @@ def _pey_yaz(dukkan, oda, urun, platform, kullanici, tutar, urun_id):
                     "kalan": 15,
                     "kalan_sure": 15,
                     "sayac_gorunsun": True,
-                    "asama": asama,
+                    "asama": "karar",
                 },
                 dukkan,
             )

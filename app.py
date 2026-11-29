@@ -2670,47 +2670,119 @@ def _pazarligi_hazirla(oda, urun):
     return oda["sayac_gorev_id"]
 
 
-def _fiyati_acilisa_cek(dukkan, oda):
-    """60 sn kararının başında güncel pey açılış fiyatına döner."""
-    urun_id = oda.get("aktif_urun_id")
-    acilis = float(oda.get("acilis_tabani") or 0)
-    with app.app_context():
-        urun = db.session.get(Urun, urun_id) if urun_id else None
-        if urun is not None and acilis <= 0:
-            acilis = float(urun.acilis_fiyati or 0)
-        if urun is not None:
-            urun.guncel_fiyat = acilis
-            urun.kazanan_adi = "Yok"
-            urun.kazanan_id = None
-            db.session.add(urun)
-            db.session.commit()
-        _oturumu_birak()
-    oda["acilis_tabani"] = acilis
-    oda["durum"]["pey"] = acilis
-    oda["durum"]["kazanan"] = "Yok"
-    oda["durum"]["kazanan_id"] = None
-    oda["son_teklif_veren_id"] = None
-    oda["karar_pey_geldi"] = False
-    oda["mevat_asama"] = "karar"
-    oda["gizli_pazarlik_aktif"] = False
-    oda["gizli_taban_fiyat"] = None
+def _karar_gecisi_bozuldu_mu(oda, gorev_id, urun_id):
+    """Satış, sahne değişimi veya düşen sayaç açılış sıfırlamasını iptal eder."""
+    if gorev_id is not None and oda.get("sayac_gorev_id") != gorev_id:
+        return True
+    if not oda.get("sayac_aktif"):
+        return True
+    if oda["durum"].get("durum") == "Satıldı":
+        return True
+    return oda.get("aktif_urun_id") != urun_id
+
+
+def _fiyati_acilisa_cek(
+    dukkan,
+    oda,
+    gorev_id=None,
+    kilit_hazir=False,
+    pey_beklenti=None,
+    kazanan_beklenti=None,
+):
+    """60 sn kararının başında güncel pey açılış fiyatına döner.
+
+    Oda kilidi tutulur. Kilit alınırken Hemen Al veya yeni bir pey
+    görüldüyse açılış fiyatı yazılmaz; yeni pey karara olduğu gibi kalır.
+    """
+
+    def _uygula():
+        urun_id = oda.get("aktif_urun_id")
+        if _karar_gecisi_bozuldu_mu(oda, gorev_id, urun_id):
+            return None
+        try:
+            pey_simdi = float(oda["durum"].get("pey") or 0)
+        except (TypeError, ValueError):
+            pey_simdi = 0.0
+        kazanan_simdi = oda["durum"].get("kazanan")
+        yeni_pey = False
+        if pey_beklenti is not None:
+            try:
+                yeni_pey = float(pey_simdi) != float(pey_beklenti)
+            except (TypeError, ValueError):
+                yeni_pey = True
+        if kazanan_beklenti is not None and (kazanan_simdi or "") != (kazanan_beklenti or ""):
+            yeni_pey = True
+        if yeni_pey:
+            oda["mevat_asama"] = "karar"
+            oda["gizli_pazarlik_aktif"] = False
+            oda["gizli_taban_fiyat"] = None
+            oda["karar_pey_geldi"] = True
+            oda["durum"]["durum"] = "Sayim"
+            oda["durum"]["sure_bitis"] = time.time() + int(oda.get("sayac_kalan") or 0)
+            return {
+                "tur": "korundu",
+                "pey": pey_simdi,
+                "kazanan": kazanan_simdi,
+                "urun_id": urun_id,
+            }
+        acilis = float(oda.get("acilis_tabani") or 0)
+        with app.app_context():
+            urun = db.session.get(Urun, urun_id) if urun_id else None
+            if _karar_gecisi_bozuldu_mu(oda, gorev_id, urun_id):
+                return None
+            if urun is not None and acilis <= 0:
+                acilis = float(urun.acilis_fiyati or 0)
+            if urun is not None:
+                urun.guncel_fiyat = acilis
+                urun.kazanan_adi = "Yok"
+                urun.kazanan_id = None
+                db.session.add(urun)
+                db.session.commit()
+            _oturumu_birak()
+        oda["acilis_tabani"] = acilis
+        oda["durum"]["pey"] = acilis
+        oda["durum"]["kazanan"] = "Yok"
+        oda["durum"]["kazanan_id"] = None
+        oda["son_teklif_veren_id"] = None
+        oda["karar_pey_geldi"] = False
+        oda["mevat_asama"] = "karar"
+        oda["gizli_pazarlik_aktif"] = False
+        oda["gizli_taban_fiyat"] = None
+        oda["durum"]["durum"] = "Sayim"
+        oda["durum"]["sure_bitis"] = time.time() + int(oda.get("sayac_kalan") or 0)
+        return {"tur": "acilis", "pey": acilis, "kazanan": "Yok", "urun_id": urun_id}
+
+    if kilit_hazir:
+        paket = _uygula()
+    else:
+        with oda_kilitleri[dukkan]:
+            paket = _uygula()
+    if not paket:
+        return None
+    duyuru = "Pazarlık bitti, son karar süresi başladı"
     _pey_duyur(
         dukkan,
         {
-            "urun_id": urun_id,
-            "pey": acilis,
-            "kazanan": "Yok",
+            "urun_id": paket["urun_id"],
+            "pey": paket["pey"],
+            "kazanan": paket["kazanan"] or "Yok",
             "kazanan_id": None,
         },
     )
-    duyuru = "Pazarlık bitti, son karar süresi başladı"
     _iki_odayi(
         "pazarlik_kapandi",
-        {"dukkan": dukkan, "mesaj": duyuru, "pey": acilis, "kazanan": "Yok"},
+        {
+            "dukkan": dukkan,
+            "mesaj": duyuru,
+            "pey": paket["pey"],
+            "kazanan": paket["kazanan"] or "Yok",
+        },
         dukkan,
     )
     ahmet_usta_anons_yap(dukkan, duyuru, tur="sayac")
-    return acilis
+    if paket["tur"] == "korundu":
+        return "pey_korundu"
+    return paket["pey"]
 
 
 def _gizli_pazarligi_kapat(oda):
@@ -2951,6 +3023,44 @@ def _sayac_uzatma_nesli_artir(oda):
     oda["sayac_uzatma_nesli"] = int(oda.get("sayac_uzatma_nesli") or 0) + 1
 
 
+_SON_ONBES_MESAJ = "Son 15 saniye yenilendi"
+
+
+def _son_onbes_saniyeyi_yenile(dukkan, oda):
+    """Karar turunda kalan 15 ve altıysa süreyi 15'e sabitler. Kilidi çağıran tutar."""
+    if not (
+        oda.get("sayac_aktif")
+        and not oda.get("gizli_pazarlik_aktif")
+        and oda.get("mevat_asama") == "karar"
+        and 0 < int(oda.get("sayac_kalan") or 0) <= 15
+    ):
+        return False
+    oda["sayac_kalan"] = 15
+    oda["durum"]["sure_bitis"] = time.time() + 15
+    _sayac_uzatma_nesli_artir(oda)
+    paket = {
+        "dukkan": dukkan,
+        "kalan": 15,
+        "kalan_sure": 15,
+        "asama": "karar",
+        "sayac_gorunsun": True,
+        "mesaj": _SON_ONBES_MESAJ,
+    }
+    _iki_odayi("sayac_uzatildi", paket, dukkan)
+    _iki_odayi(
+        "sayac_guncelle",
+        {
+            "dukkan": dukkan,
+            "kalan": 15,
+            "kalan_sure": 15,
+            "sayac_gorunsun": True,
+            "asama": "karar",
+        },
+        dukkan,
+    )
+    return True
+
+
 def _uc_dakikalik_pazarlik(dukkan, gorev_id):
     """180 sn: ilk 120 pazarlık, son 60 normal karar. Erken satış sayacı ayrıca durdurur."""
     oda = odalar[dukkan]
@@ -2969,20 +3079,19 @@ def _uc_dakikalik_pazarlik(dukkan, gorev_id):
     while oda["sayac_aktif"] and oda["sayac_gorev_id"] == gorev_id and oda["sayac_kalan"] > 0:
         kalan = int(oda["sayac_kalan"])
         if kalan <= 60 and oda.get("mevat_asama") == "pazarlik":
-            with oda_kilitleri[dukkan]:
-                if oda["sayac_gorev_id"] != gorev_id or not oda["sayac_aktif"]:
-                    return False
-                if oda["durum"].get("durum") == "Satıldı":
-                    return False
-            _fiyati_acilisa_cek(dukkan, oda)
-            with oda_kilitleri[dukkan]:
-                if oda["sayac_gorev_id"] != gorev_id or not oda["sayac_aktif"]:
-                    return False
-                if oda["durum"].get("durum") == "Satıldı":
-                    return False
-                oda["sayac_aktif"] = True
-                oda["durum"]["durum"] = "Sayim"
-                oda["durum"]["sure_bitis"] = time.time() + kalan
+            try:
+                pey_beklenti = float(oda["durum"].get("pey") or 0)
+            except (TypeError, ValueError):
+                pey_beklenti = 0.0
+            sonuc = _fiyati_acilisa_cek(
+                dukkan,
+                oda,
+                gorev_id=gorev_id,
+                pey_beklenti=pey_beklenti,
+                kazanan_beklenti=oda["durum"].get("kazanan"),
+            )
+            if sonuc is None:
+                return False
         asama = "karar" if oda.get("mevat_asama") == "karar" else "pazarlik"
         if asama == "karar" and kalan == 15 and not son_uyari_yapildi:
             son_uyari_yapildi = True
@@ -5721,11 +5830,6 @@ def chat_mesaj_gonder():
         uygun, uyari, ek = pey_yetkisi(k_obj)
         if not uygun:
             return jsonify({"success": False, "mesaj": uyari, **ek})
-        mevcut_fiyat = float(oda["durum"].get("pey", 0) or 0)
-        urun_kontrol = db.session.get(Urun, aktif_urun_id)
-        olur, uyari = _pey_kabul_mu(oda, urun_kontrol, teklif_tutari, mevcut_fiyat)
-        if not olur:
-            return jsonify({"success": False, "mesaj": uyari})
 
     yorum_verisi = {
         "platform": platform,
@@ -5739,103 +5843,102 @@ def chat_mesaj_gonder():
 
     if teklif_tutari and teklif_tutari > 0 and aktif_urun_id:
         try:
-            mevcut_fiyat = float(oda["durum"].get("pey", 0) or 0)
+            with oda_kilitleri[dukkan]:
+                guncel_id = oda.get("aktif_urun_id")
+                if not guncel_id or guncel_id != aktif_urun_id:
+                    return jsonify({
+                        "success": False,
+                        "mesaj": "Sahne değişti. Pey uygulanmadı.",
+                    })
+                if oda["durum"].get("durum") == "Satıldı":
+                    return jsonify({
+                        "success": False,
+                        "mesaj": "Bu ürün satılmıştır.",
+                    })
+                urun = db.session.get(Urun, guncel_id)
+                if (
+                    urun is None
+                    or urun.silindi_mi
+                    or (urun.durum or "") == "Satıldı"
+                ):
+                    return jsonify({
+                        "success": False,
+                        "mesaj": "Bu ürün satılmıştır veya sahnede değildir.",
+                    })
+                mevcut_fiyat = float(oda["durum"].get("pey") or 0)
+                if teklif_tutari <= mevcut_fiyat:
+                    return jsonify({
+                        "success": False,
+                        "mesaj": f"Teklif mevcut fiyattan ({int(mevcut_fiyat)} TL) yüksek olmalıdır!",
+                    })
+                olur, uyari = _pey_kabul_mu(oda, urun, teklif_tutari, mevcut_fiyat)
+                if not olur:
+                    return jsonify({"success": False, "mesaj": uyari})
 
-            if teklif_tutari > mevcut_fiyat:
-                with oda_kilitleri[dukkan]:
-                    etiket_ad = f"[{platform}] {kullanici}"
-                    oda["durum"]["pey"] = teklif_tutari
-                    oda["durum"]["kazanan"] = etiket_ad
-                    oda["durum"]["kazanan_id"] = kullanici_id
+                etiket_ad = f"[{platform}] {kullanici}"
+                oda["durum"]["pey"] = teklif_tutari
+                oda["durum"]["kazanan"] = etiket_ad
+                oda["durum"]["kazanan_id"] = kullanici_id
+                urun_adi = urun.urun_adi or ""
+                urun.guncel_fiyat = teklif_tutari
+                urun.kazanan_adi = etiket_ad
+                urun.kazanan_id = kullanici_id
+                db.session.add(urun)
+                db.session.add(
+                    Teklif(
+                        dukkan_kodu=dukkan,
+                        urun_id=urun.id,
+                        musteri_id=kullanici_id,
+                        musteri_adi=etiket_ad,
+                        tutar=teklif_tutari,
+                    )
+                )
+                db.session.commit()
 
-                    urun = db.session.get(Urun, aktif_urun_id)
-                    urun_adi = urun.urun_adi if urun else ""
-                    if urun:
-                        urun.guncel_fiyat = teklif_tutari
-                        urun.kazanan_adi = etiket_ad
-                        urun.kazanan_id = kullanici_id
-                        db.session.add(urun)
+                if oda.get("mevat_asama") == "karar":
+                    oda["karar_pey_geldi"] = True
+                elif _gizli_esige_vardi(oda, teklif_tutari):
+                    _pazarlik_erken_sat(
+                        dukkan,
+                        oda,
+                        urun,
+                        etiket_ad,
+                        kullanici_id,
+                        teklif_tutari,
+                        kullanici,
+                    )
+                    return jsonify({"success": True, "tip": "pey"})
 
-                        yeni_teklif = Teklif(
-                            dukkan_kodu=dukkan,
-                            urun_id=urun.id,
-                            musteri_id=kullanici_id,
-                            musteri_adi=etiket_ad,
-                            tutar=teklif_tutari,
-                        )
-                        db.session.add(yeni_teklif)
-                        db.session.commit()
-
-                    if oda.get("mevat_asama") == "karar":
-                        oda["karar_pey_geldi"] = True
-                    elif _gizli_esige_vardi(oda, teklif_tutari):
-                        _pazarlik_erken_sat(
-                            dukkan,
-                            oda,
-                            urun,
-                            etiket_ad,
-                            kullanici_id,
-                            teklif_tutari,
-                            kullanici,
-                        )
-                        return jsonify({"success": True, "tip": "pey"})
-
-                    guncelleme = {
+                _pey_duyur(
+                    dukkan,
+                    {
                         "dukkan": dukkan,
-                        "urun_id": aktif_urun_id,
+                        "urun_id": guncel_id,
                         "pey": teklif_tutari,
                         "kazanan": etiket_ad,
                         "kazanan_id": kullanici_id,
-                    }
-                    _pey_duyur(dukkan, guncelleme)
-                    if (
-                        oda.get("mevat_asama") == "karar"
-                        and oda["sayac_aktif"]
-                        and 0 < int(oda.get("sayac_kalan") or 0) <= 15
-                    ):
-                        oda["sayac_kalan"] = 15
-                        oda["durum"]["sure_bitis"] = time.time() + 15
-                        _sayac_uzatma_nesli_artir(oda)
-                        asama = oda.get("asama") or oda.get("mevat_asama") or "karar"
-                        _iki_odayi(
-                            "sayac_uzatildi",
-                            {
-                                "dukkan": dukkan,
-                                "kalan": 15,
-                                "kalan_sure": 15,
-                                "asama": asama,
-                                "mesaj": "Son saniye teklifi nedeniyle süre 15 sn uzatıldı!",
-                            },
-                            dukkan,
-                        )
-                        _iki_odayi(
-                            "sayac_guncelle",
-                            {
-                                "dukkan": dukkan,
-                                "kalan": 15,
-                                "kalan_sure": 15,
-                                "sayac_gorunsun": True,
-                                "asama": asama,
-                            },
-                            dukkan,
-                        )
-
+                    },
+                )
+                _son_onbes_saniyeyi_yenile(dukkan, oda)
                 anons_acilis = _acilis_tabani(oda, urun)
-                anons_hemen = float(getattr(urun, "hemen_al_fiyati", 0) or 0) if urun is not None else 0
-                if not ahmet_sicak_soguk_seslendir(dukkan, oda, kullanici, teklif_tutari):
-                    ahmet_pey_reaksiyonunu_seslendir(
-                        dukkan,
-                        kullanici,
-                        teklif_tutari,
-                        urun_adi,
-                        anons_acilis,
-                        anons_hemen,
-                        getattr(urun, "tanitim_yazisi", "") if urun is not None else "",
-                    )
-                return jsonify({"success": True, "tip": "pey"})
+                anons_hemen = float(getattr(urun, "hemen_al_fiyati", 0) or 0)
+                anons_aciklama = getattr(urun, "tanitim_yazisi", "") or ""
         except Exception as e:
             db.session.rollback()
-            print(f"Pey işleme hatası: {e}")
+            print(f"Pey işleme hatası: {e}", flush=True)
+            return jsonify({"success": False, "mesaj": "Pey işlenemedi."})
+
+        if not ahmet_sicak_soguk_seslendir(dukkan, oda, kullanici, teklif_tutari):
+            ahmet_pey_reaksiyonunu_seslendir(
+                dukkan,
+                kullanici,
+                teklif_tutari,
+                urun_adi,
+                anons_acilis,
+                anons_hemen,
+                anons_aciklama,
+            )
+        return jsonify({"success": True, "tip": "pey"})
 
     ahmet_usta_yoruma_cevap_ver(dukkan, kullanici, mesaj)
     return jsonify({"success": True, "tip": "mesaj"})
@@ -5926,6 +6029,7 @@ def api_hemen_al_tetikle():
         oda["sayac_kalan"] = 0
         _gizli_pazarligi_kapat(oda)
         oda["durum"]["durum"] = "Satıldı"
+        _satis_kapanisini_isaretle(dukkan, oda)
         oda["durum"]["sure_bitis"] = 0
         oda["durum"]["kazanan"] = etiket_ad
         oda["durum"]["kazanan_id"] = None
@@ -5962,7 +6066,17 @@ def api_hemen_al_tetikle():
         },
         room=dukkan,
     )
-    _sahneyi_bosa_al(dukkan, "satildi")
+    ahmet_usta_anons_yap(
+        dukkan,
+        ahmet_satis_cumlesi(
+            getattr(urun, "lot_no", ""),
+            getattr(urun, "urun_adi", "") or "Eser",
+            kullanici,
+        ),
+        tur="satis",
+    )
+    if not oda.get("otonom_aktif"):
+        _sahneyi_bosa_al(dukkan, "satildi", sesi_kes=False)
     return jsonify({"success": True, "dukkan": dukkan, "fiyat": fiyat, "kazanan": etiket_ad})
 
 
@@ -6719,6 +6833,8 @@ def pey_ver():
                     hemen_al_fiyat = round(mevcut_pey + artis)
 
                 oda["sayac_aktif"] = False
+                oda["sayac_gorev_id"] += 1
+                oda["sayac_kalan"] = 0
                 _gizli_pazarligi_kapat(oda)
                 urun.durum = "Satıldı"
                 urun.guncel_fiyat = hemen_al_fiyat
@@ -6898,37 +7014,7 @@ def pey_ver():
                         urun.tanitim_yazisi or "",
                     )
 
-                if (
-                    oda["sayac_aktif"]
-                    and not oda.get("gizli_pazarlik_aktif")
-                    and 0 < int(oda.get("sayac_kalan") or 0) <= 15
-                ):
-                    oda["sayac_kalan"] = 15
-                    oda["durum"]["sure_bitis"] = time.time() + 15
-                    _sayac_uzatma_nesli_artir(oda)
-                    asama = oda.get("asama") or oda.get("mevat_asama") or "karar"
-                    _iki_odayi(
-                        "sayac_uzatildi",
-                        {
-                            "dukkan": dukkan,
-                            "kalan": 15,
-                            "kalan_sure": 15,
-                            "asama": asama,
-                            "mesaj": "Son saniye teklifi nedeniyle süre 15 sn uzatıldı!",
-                        },
-                        dukkan,
-                    )
-                    _iki_odayi(
-                        "sayac_guncelle",
-                        {
-                            "dukkan": dukkan,
-                            "kalan": 15,
-                            "kalan_sure": 15,
-                            "sayac_gorunsun": True,
-                            "asama": asama,
-                        },
-                        dukkan,
-                    )
+                _son_onbes_saniyeyi_yenile(dukkan, oda)
 
                 platform = (veri.get("platform") or "Web").strip()
                 if platform not in ("Web", "TikTok", "Instagram"):
@@ -8090,7 +8176,7 @@ def mezat_baslat():
             gorev = _pazarligi_hazirla(oda, urun)
             akis = "pazarlik"
         else:
-            _fiyati_acilisa_cek(dukkan, oda)
+            _fiyati_acilisa_cek(dukkan, oda, kilit_hazir=True)
             oda["sayac_aktif"] = True
             oda["sayac_kalan"] = 60
             akis = "karar"
