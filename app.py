@@ -11134,241 +11134,61 @@ def _xml_govde_urun_icerir(ham):
     return any(parca in kucuk for parca in ("<urun", "<product", "<item", "<offer", "<entry"))
 
 
-def _xml_orijinal(modul, ad):
-    """gevent yamasının sakladığı standart kütüphane çağrısı. Süreç açmaz."""
-    try:
-        from gevent import monkey
-
-        if monkey.is_module_patched(modul):
-            aday = monkey.get_original(modul, ad)
-            return aday if callable(aday) else None
-    except Exception:
-        pass
-    try:
-        modul_nesne = __import__(modul, fromlist=[ad])
-        aday = getattr(modul_nesne, ad, None)
-        return aday if callable(aday) else None
-    except Exception:
-        return None
-
-
-def _xml_ssl_sinifi():
-    """Standart ssl.SSLContext. truststore sarmalı doğrulamasız yedeği bozar."""
-    import ssl
-
-    adaylar = []
-    orijinal = _xml_orijinal("ssl", "SSLContext")
-    if orijinal is not None:
-        adaylar.append(orijinal)
-    adaylar.append(getattr(ssl, "SSLContext", None))
-    try:
-        from pip._vendor.truststore._ssl_constants import _original_SSLContext
-
-        adaylar.append(_original_SSLContext)
-    except Exception:
-        pass
-    for aday in adaylar:
-        if aday is not None and getattr(aday, "__module__", "") == "ssl":
-            return aday
-    for aday in adaylar:
-        if aday is not None:
-            return aday
-    return ssl.SSLContext
-
-
-def _xml_ssl_baglam(dogrula):
-    import _ssl
-    import ssl
-
-    SSLContext = _xml_ssl_sinifi()
-    protokol = getattr(ssl, "PROTOCOL_TLS_CLIENT", ssl.PROTOCOL_TLS)
-    ctx = SSLContext(protokol)
-    if dogrula:
-        try:
-            ctx.load_default_certs()
-        except Exception:
-            pass
-        _ssl._SSLContext.check_hostname.__set__(ctx, True)
-        _ssl._SSLContext.verify_mode.__set__(ctx, ssl.CERT_REQUIRED)
-        return ctx
-    _ssl._SSLContext.check_hostname.__set__(ctx, False)
-    _ssl._SSLContext.verify_mode.__set__(ctx, ssl.CERT_NONE)
-    return ctx
-
-
-def _xml_baglanti_siniflari():
-    """urllib bu sınıfları kullanır. connect, gevent soketi yerine standart soketi açar."""
-    import http.client
-
-    class _XmlHttpBaglanti(http.client.HTTPConnection):
-        def connect(self):
-            bagla = _xml_orijinal("socket", "create_connection")
-            if not callable(bagla):
-                raise OSError("XML indirme soketi açılamadı.")
-            self.sock = bagla((self.host, self.port), self.timeout, self.source_address)
-
-    class _XmlHttpsBaglanti(_XmlHttpBaglanti):
-        def __init__(self, host, port=None, timeout=180, context=None, **_fazla):
-            super().__init__(host, port=port, timeout=timeout)
-            self._xml_baglam = context
-
-        def connect(self):
-            super().connect()
-            sar = getattr(self._xml_baglam, "wrap_socket", None)
-            if not callable(sar):
-                self._soketi_kapat()
-                raise OSError("XML SSL bağlamı kurulamadı.")
-            try:
-                self.sock = sar(self.sock, server_hostname=self.host)
-            except Exception:
-                self._soketi_kapat()
-                raise
-
-        def _soketi_kapat(self):
-            sock = self.sock
-            self.sock = None
-            if sock is not None:
-                try:
-                    sock.close()
-                except Exception:
-                    pass
-
-    return _XmlHttpBaglanti, _XmlHttpsBaglanti
-
-
-def _xml_akisi_oku(cevap, sinir):
-    boyut = 0
-    parcalar = []
-    while True:
-        parca = cevap.read(65536)
-        if not parca:
-            break
-        boyut += len(parca)
-        if boyut > sinir:
-            raise ValueError("XML yanıtı 40 MB sınırını aşıyor.")
-        parcalar.append(parca)
-    ham = b"".join(parcalar)
-    basliklar = getattr(cevap, "headers", None)
-    kodlama = str(basliklar.get("Content-Encoding") or "").lower() if basliklar is not None else ""
-    if "gzip" in kodlama:
-        import gzip
-
-        ham = gzip.decompress(ham)
-    elif "deflate" in kodlama:
-        import zlib
-
-        try:
-            ham = zlib.decompress(ham)
-        except zlib.error:
-            ham = zlib.decompress(ham, -zlib.MAX_WBITS)
-    if len(ham) > sinir:
-        raise ValueError("XML yanıtı 40 MB sınırını aşıyor.")
-    if len(ham) < 32:
-        raise ValueError("XML gövdesi boş.")
-    return ham
-
-
-def _xml_ssl_hatasi_mi(hata):
-    import ssl
-
-    if isinstance(hata, ssl.SSLError):
-        return True
-    neden = getattr(hata, "reason", None)
-    return isinstance(neden, ssl.SSLError)
-
-
-def _xml_urllib_indir(url, sinir, dogrula):
-    import urllib.request
-
-    http_sinifi, https_sinifi = _xml_baglanti_siniflari()
-
-    class _HttpIsleyici(urllib.request.HTTPHandler):
-        def http_open(self, req):
-            return self.do_open(http_sinifi, req)
-
-    class _HttpsIsleyici(urllib.request.HTTPSHandler):
-        def https_open(self, req):
-            return self.do_open(https_sinifi, req, context=self._context)
-
-    acici = urllib.request.build_opener(
-        _HttpIsleyici(),
-        _HttpsIsleyici(context=_xml_ssl_baglam(dogrula)),
-    )
-    istek = urllib.request.Request(
-        url,
-        headers={
-            "User-Agent": (
-                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
-                "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
-            ),
-            "Accept": "application/xml,text/xml,application/octet-stream,*/*;q=0.8",
-            "Accept-Language": "tr-TR,tr;q=0.9,en;q=0.8",
-            "Cache-Control": "no-cache",
-        },
-    )
-    try:
-        with acici.open(istek, timeout=180) as cevap:
-            kod = int(getattr(cevap, "status", 200) or 200)
-            if kod >= 400:
-                raise ValueError("HTTP %s" % kod)
-            return _xml_akisi_oku(cevap, sinir)
-    except ValueError:
-        raise
-    except Exception as hata:
-        from urllib.error import HTTPError
-
-        if isinstance(hata, HTTPError):
-            ozet = ""
-            try:
-                ozet = (hata.read(240) or b"").decode("utf-8", "replace").replace("\n", " ")
-            except Exception:
-                ozet = ""
-            raise ValueError(("HTTP %s %s" % (hata.code, ozet)).strip()) from hata
-        raise
-
-
 def _xml_kaynagi_indir(url):
-    """XML gövdesini aynı süreçte urllib.request ile indirir."""
+    """XML gövdesini requests ile indirir."""
     if not str(url or "").lower().startswith(("http://", "https://")):
         raise ValueError("XML linki http veya https olmalı.")
+    import urllib3
+
+    urllib3.disable_warnings()
 
     def _bir_kez():
+        yanit = requests.get(
+            str(url),
+            verify=False,
+            timeout=60,
+            allow_redirects=True,
+            headers={
+                "User-Agent": (
+                    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+                    "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+                ),
+                "Accept": "application/xml,text/xml,application/octet-stream,*/*;q=0.8",
+            },
+        )
+        if yanit.status_code >= 400:
+            ozet = (yanit.text or "").replace("\n", " ")[:180]
+            raise ValueError(("HTTP %s %s" % (yanit.status_code, ozet)).strip())
+        ham = yanit.content or b""
+        if len(ham) > _XML_LAB_BAYT:
+            raise ValueError("XML yanıtı 40 MB sınırını aşıyor.")
+        if len(ham) < 32:
+            raise ValueError("XML gövdesi boş.")
+        return ham
+
+    son_hata = None
+    for deneme in range(3):
         try:
-            return _xml_urllib_indir(str(url), _XML_LAB_BAYT, True)
-        except Exception as hata:
-            if not _xml_ssl_hatasi_mi(hata):
+            ham = _bir_kez()
+            if _xml_govde_urun_icerir(ham):
+                return ham
+            son_hata = ValueError("Kaynak ürün XML'i yerine başka bir sayfa döndürdü.")
+        except ValueError as hata:
+            if "40 MB" in str(hata):
                 raise
+            son_hata = hata
+        except Exception as hata:
+            son_hata = hata
+        if deneme < 2:
             try:
-                return _xml_urllib_indir(str(url), _XML_LAB_BAYT, False)
-            except Exception as yedek:
-                raise ValueError("SSL: %s | %s" % (hata, yedek)) from yedek
+                import gevent
 
-    import gevent
-
-    def _denemeler():
-        son_hata = None
-        for deneme in range(3):
-            try:
-                ham = _bir_kez()
-                if _xml_govde_urun_icerir(ham):
-                    return ham
-                son_hata = ValueError("Kaynak ürün XML'i yerine başka bir sayfa döndürdü.")
-            except ValueError as hata:
-                if "40 MB" in str(hata):
-                    raise
-                son_hata = hata
-            except Exception as hata:
-                son_hata = hata
-            if deneme < 2:
+                gevent.sleep(2)
+            except Exception:
                 _xml_kisa_bekle(2)
-        if son_hata is None:
-            son_hata = ValueError("XML indirilemedi.")
-        raise son_hata
-
-    try:
-        return gevent.get_hub().threadpool.spawn(_denemeler).get(timeout=220)
-    except gevent.Timeout as hata:
-        raise TimeoutError("XML indirme zaman aşımı") from hata
+    if son_hata is None:
+        son_hata = ValueError("XML indirilemedi.")
+    raise son_hata
 
 
 def _xml_ayri_is(islem, zaman_asimi):
