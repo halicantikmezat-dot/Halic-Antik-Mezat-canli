@@ -1993,25 +1993,6 @@ def dukkan_dogrula(kod):
     return k if k in DUKKANLAR else "diger"
 
 
-def _canli_yayin_dukkan_esle(ham):
-    """Canlı yayın kapısı. dukkan-diger ve Diğer - Her Şey adını diger koduna bağlar."""
-    metin = str(ham or "").strip().lower()
-    if metin in DUKKANLAR:
-        return metin
-    kat = (
-        metin.replace("ı", "i")
-        .replace("ş", "s")
-        .replace("ğ", "g")
-        .replace("ü", "u")
-        .replace("ö", "o")
-        .replace("ç", "c")
-    )
-    kat = re.sub(r"[^a-z0-9]+", "-", kat).strip("-")
-    if kat in {"diger", "dukkan-diger", "diger-her-sey", "her-sey"}:
-        return "diger"
-    return ""
-
-
 # ==========================================
 # VERİTABANI MODELLERİ
 # ==========================================
@@ -14708,25 +14689,7 @@ try:
     @app.route("/api/canli-yayin/kontrol", methods=["POST"])
     @admin_required
     def api_canli_yayin_kontrol():
-        try:
-            gelen_istek = request.get_json(silent=True)
-            if isinstance(gelen_istek, dict):
-                kod = _canli_yayin_dukkan_esle(gelen_istek.get("dukkan"))
-                islem_adi = str(gelen_istek.get("islem") or "").strip().lower()
-                if kod:
-                    gelen_istek["dukkan"] = kod
-                elif islem_adi in ("baslat", "ac", "start", "durdur", "kapat", "stop"):
-                    gelen_istek["dukkan"] = "diger"
-            yanit = _canli_yayin_havuzu.kontrol_yaniti()
-        except Exception as hata:
-            print(f"[CANLI YAYIN] kontrol: {hata}", flush=True)
-            return (
-                jsonify({
-                    "success": False,
-                    "mesaj": "Canlı yayın işlemi tamamlanamadı. Diğer - Her Şey eşleşmesi yanıt vermedi.",
-                }),
-                500,
-            )
+        yanit = _canli_yayin_havuzu.kontrol_yaniti()
         try:
             gelen = request.get_json(silent=True) or {}
             islem = str(gelen.get("islem") or "").strip().lower()
