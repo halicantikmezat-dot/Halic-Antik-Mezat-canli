@@ -147,6 +147,31 @@ def static_py_indirilmesin():
         return Response("Not Found", status=404, mimetype="text/plain")
 
 
+_KANONIK_HOSTLAR = frozenset({"hamidocanli.com", "www.hamidocanli.com"})
+
+
+def _istek_hostu():
+    """Porttan arındırılmış host. IPv6 köşeli parantezi düşer."""
+    ham = (request.host or "").strip().lower()
+    if ham.startswith("["):
+        return ham.split("]", 1)[0].lstrip("[")
+    return ham.split(":", 1)[0]
+
+
+@app.before_request
+def kanonik_alan_yonlendir():
+    """hamidocanli.com ve www dışındaki hostu, yol ve sorgu ile kalıcı yönlendir."""
+    host = _istek_hostu()
+    if host in _KANONIK_HOSTLAR:
+        return None
+    if host in ("localhost", "127.0.0.1", "::1") or host.endswith(".onrender.com"):
+        return None
+    yol = request.full_path or "/"
+    if yol.endswith("?") and not request.query_string:
+        yol = yol[:-1]
+    return redirect("https://hamidocanli.com" + yol, code=301)
+
+
 # ==========================================
 # NGROK / CLOUDFLARE VE WOOCOMMERCE CORS BAŞLIKLARI
 # ==========================================
