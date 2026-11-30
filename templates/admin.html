@@ -1562,6 +1562,29 @@
 </div>
 
 <script>
+    document.addEventListener("click", async function (olay) {
+        var hedef = olay.target && olay.target.closest
+            ? olay.target.closest("button, a.btn, .shop-tab, label.btn")
+            : null;
+        if (!hedef || hedef.disabled) return;
+        try {
+            var Ses = window.AudioContext || window.webkitAudioContext;
+            if (!Ses) return;
+            if (!window._adminAudioCtx) window._adminAudioCtx = new Ses();
+            var ctx = window._adminAudioCtx;
+            if (ctx.state === "suspended") await ctx.resume();
+            var osc = ctx.createOscillator();
+            var kazanc = ctx.createGain();
+            osc.type = "sine";
+            osc.frequency.value = 880;
+            kazanc.gain.setValueAtTime(0.07, ctx.currentTime);
+            osc.connect(kazanc);
+            kazanc.connect(ctx.destination);
+            osc.start();
+            osc.stop(ctx.currentTime + 0.1);
+        } catch (err) {}
+    });
+
     const KURUMSAL_BILGILER = {
         sirketUnvani: "HAMİDOCANLI MEZAT (Şirket Resmi Ünvanı Girilecek)",
         vergiDairesi: "Vergi Dairesi ve VKN Girilecek",
@@ -2071,7 +2094,7 @@
         const ayar = kayit.ayarlar || {};
         const kanallar = ayar.kanallar || kayit.platformlar || {};
         const taslak = (ayar.taslaklar && ayar.taslaklar[CANLI_YAYIN_DUKKANI]) || {};
-        const burada = !!(kayit.aktif && kayit.aktif_dukkan === CANLI_YAYIN_DUKKANI);
+        const burada = !!(kayit.aktif && canliDigerDukkaniMi(kayit.aktif_dukkan));
         const baslik = document.getElementById('cyBaslik');
         const url = document.getElementById('cyUrl');
         if (baslik && document.activeElement !== baslik) {
@@ -2371,19 +2394,42 @@
             .catch(function () {});
     }
 
+    function canliDigerDukkaniMi(ham) {
+        const kat = String(ham || '').trim().toLowerCase()
+            .replace(/ı/g, 'i').replace(/ş/g, 's').replace(/ğ/g, 'g')
+            .replace(/ü/g, 'u').replace(/ö/g, 'o').replace(/ç/g, 'c')
+            .replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
+        return kat === 'diger' || kat === 'dukkan-diger' || kat === 'diger-her-sey' || kat === 'her-sey';
+    }
+
+    function rejiBaglantisiniYenile() {
+        if (!socket) {
+            canliYayinNotu('Reji soketi yok. Sayfayı yenileyin.');
+            return;
+        }
+        if (socket.connected) return;
+        canliYayinNotu('Reji bağlantısı koptu. Yeniden bağlanılıyor...');
+        try { socket.connect(); } catch (err) {}
+    }
+
     function canliYayinGonder(islem) {
         const ayarKaydi = islem === 'ayar_kaydet';
-        fetch('/api/canli-yayin/kontrol', {
+        const denetleyici = typeof AbortController === 'function' ? new AbortController() : null;
+        const zamanAsimi = denetleyici ? setTimeout(function () { denetleyici.abort(); }, 25000) : null;
+        const istek = {
             method: 'POST',
             credentials: 'same-origin',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify(canliYayinFormu(islem))
-        })
+        };
+        if (denetleyici) istek.signal = denetleyici.signal;
+        return fetch('/api/canli-yayin/kontrol', istek)
             .then(function (yanit) { return yanit.json().then(function (veri) { return { kod: yanit.status, veri: veri }; }); })
             .then(function (paket) {
                 if (!paket.veri || paket.veri.success === false) {
-                    canliYayinNotu((paket.veri && paket.veri.mesaj) || 'İşlem tamamlanamadı.');
-                    return;
+                    const mesaj = (paket.veri && paket.veri.mesaj) || 'İşlem tamamlanamadı.';
+                    canliYayinNotu(mesaj);
+                    throw new Error(mesaj);
                 }
                 canliYayinKaydi = paket.veri;
                 if (ayarKaydi) window.__restreamUrlZorla = true;
@@ -2391,20 +2437,41 @@
                 canliYayinNotu(paket.veri.mesaj || 'Kaydedildi.');
                 if (ayarKaydi && window.kampanyaOnay) window.kampanyaOnay('Ayarlar kaydedildi');
             })
-            .catch(function () { canliYayinNotu('Bağlantı kurulamadı.'); });
+            .catch(function (err) {
+                if (err && err.name === 'AbortError') {
+                    canliYayinNotu('Sunucu yanıtı gecikti. Buton yeniden kullanılabilir.');
+                } else if (!err || err.name !== 'Error') {
+                    canliYayinNotu('Bağlantı kurulamadı.');
+                }
+                throw err;
+            })
+            .finally(function () { if (zamanAsimi) clearTimeout(zamanAsimi); });
     }
 
-    function canliYayinAnahtar() {
-        const burada = canliYayinKaydi && canliYayinKaydi.aktif && canliYayinKaydi.aktif_dukkan === CANLI_YAYIN_DUKKANI;
-        canliYayinGonder(burada ? 'durdur' : 'baslat');
+    async function canliYayinAnahtar() {
+        const anahtar = document.getElementById('cyAnahtar');
+        try {
+            if (anahtar) anahtar.disabled = true;
+            rejiBaglantisiniYenile();
+            const burada = canliYayinKaydi && canliYayinKaydi.aktif && canliDigerDukkaniMi(canliYayinKaydi.aktif_dukkan);
+            canliYayinNotu(burada ? 'Canlı yayın durduruluyor...' : 'Diğer - Her Şey canlı yayını başlatılıyor...');
+            await canliYayinGonder(burada ? 'durdur' : 'baslat');
+        } catch (err) {
+            const mesaj = err && err.name === 'AbortError'
+                ? 'Sunucu yanıtı gecikti. Buton yeniden kullanılabilir.'
+                : ((err && err.message) || 'Canlı yayın işlemi tamamlanamadı.');
+            canliYayinNotu(mesaj);
+        } finally {
+            if (anahtar) anahtar.disabled = false;
+        }
     }
 
     function canliYayinAyarKaydet() {
-        canliYayinGonder('ayar_kaydet');
+        canliYayinGonder('ayar_kaydet').catch(function () {});
     }
 
     function canliWebhookTest() {
-        canliYayinGonder('webhook_test');
+        canliYayinGonder('webhook_test').catch(function () {});
     }
 
     function panoyaYaz(metin) {
@@ -3390,7 +3457,7 @@
 
     function iriunCanliMi() {
         const kayit = canliYayinKaydi || {};
-        return !!(kayit.aktif && kayit.aktif_dukkan === CANLI_YAYIN_DUKKANI);
+        return !!(kayit.aktif && canliDigerDukkaniMi(kayit.aktif_dukkan));
     }
 
     function iriunVideoCanli(akis) {
