@@ -10,6 +10,11 @@
     {% set _seo_aciklama = ((_canli_urun.tanitim_yazisi or ('HAMİDOCANLI canlı mezat. ' ~ _dukkan_ad ~ ' dükkanında eseri izleyin, pey verin veya hemen alın.'))[:180]) if _canli_urun else 'HAMİDOCANLI Mezat - Antika, koleksiyon, gümüş, halı, resim ve sanat eserleri canlı online mezat ve açık artırma platformu.' %}
     {% set _seo_gorsel_ham = (_canli_urun.fotograflar[0] if (_canli_urun and _canli_urun.fotograflar) else '/static/img/varsayilan_urun.png') %}
     {% set _seo_gorsel = _seo_gorsel_ham if (_seo_gorsel_ham.startswith('http://') or _seo_gorsel_ham.startswith('https://')) else ('https://hamidocanli.com' ~ (_seo_gorsel_ham if _seo_gorsel_ham.startswith('/') else '/' ~ _seo_gorsel_ham)) %}
+    {% set _kampanya = aktif_kampanya if (aktif_kampanya is defined and aktif_kampanya) else {} %}
+    {% set _kampanya_yayin = _kampanya.yayinda|default(false) %}
+    {% set _seo_baslik = _kampanya.baslik if (_kampanya_yayin and _kampanya.baslik) else _seo_baslik %}
+    {% set _seo_aciklama = _kampanya.aciklama if (_kampanya_yayin and _kampanya.aciklama) else _seo_aciklama %}
+    {% set _seo_gorsel = _kampanya.gorsel if (_kampanya_yayin and _kampanya.gorsel) else _seo_gorsel %}
     {% set _seo_url = 'https://hamidocanli.com/?dukkan=' ~ (secili_dukkan if secili_dukkan is defined else 'diger') %}
     {% set _ilk_cy = ilk_canli_yayin if (ilk_canli_yayin is defined and ilk_canli_yayin) else {} %}
     {% set _cy_aktif = _ilk_cy.aktif and ((_ilk_cy.aktif_dukkan or '') == 'diger') %}
@@ -2829,6 +2834,7 @@
             <button type="button" class="live-badge" onclick="izleyiciListesiniAc()" aria-label="Canlı izleyici listesi">🟢 <span id="onlineCount">0</span> Canlı</button>
         </div>
     </div>
+    {% include 'kampanya_vitrin.html' ignore missing %}
     <div class="dukkan-serit-kutu" id="dukkanMenu">
         <nav class="shop-nav-bar" id="shopNavBar" aria-label="Dükkanlar"></nav>
     </div>

@@ -14749,6 +14749,15 @@ app.register_blueprint(tedarikci_bp)
 app.register_blueprint(__import__("sosyal_kopru_havuzu").bp)
 app.register_blueprint(__import__("sosyal_orkestrator").bp)
 
+print("[BOOT] kampanya duyuru", flush=True)
+try:
+    from kampanya_duyuru import bagla as _kampanya_duyuru_bagla
+
+    _kampanya_duyuru_bagla(app)
+    print("[BOOT] kampanya duyuru hazir", flush=True)
+except Exception as hata:
+    print(f"[BOOT] kampanya duyuru atlandi: {hata}", flush=True)
+
 print("[BOOT] fanus yarisi", flush=True)
 try:
     from fanus_yarisi import bagla as _fanus_yarisi_bagla

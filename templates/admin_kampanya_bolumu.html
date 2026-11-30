@@ -1,0 +1,231 @@
+<div id="kampanyaPanel" class="kampanya-panel" hidden>
+    <div class="kampanya-baslik">📢 Kampanya &amp; Duyuru</div>
+    <form id="kampanyaForm" onsubmit="return false;">
+        <div class="kampanya-izgara">
+            <label>Mezat başlığı
+                <input type="text" id="kampanyaBaslik" name="baslik" maxlength="140" placeholder="Örn. Pazar akşamı gümüş mezatı">
+            </label>
+            <label>Alt başlık
+                <input type="text" id="kampanyaAlt" name="alt_baslik" maxlength="300" placeholder="Kısa duyuru cümlesi">
+            </label>
+            <label>Tarih ve saat
+                <input type="datetime-local" id="kampanyaTarih" name="auction_datetime">
+            </label>
+            <label>Durum
+                <select id="kampanyaDurum" name="durum">
+                    <option value="draft">Taslak</option>
+                    <option value="published">Yayında</option>
+                    <option value="archived">Arşiv</option>
+                </select>
+            </label>
+        </div>
+        <div class="kampanya-eserler" id="kampanyaEserler"></div>
+        <div class="kampanya-alt">
+            <div>
+                <div class="kampanya-etiket">WhatsApp / Instagram metni</div>
+                <textarea id="kampanyaMetin" readonly rows="8"></textarea>
+                <button type="button" class="btn btn-sm btn-yellow" onclick="kampanyaMetniKopyala()">Metni kopyala</button>
+                <span id="kampanyaKopyaDurum" class="kampanya-not"></span>
+            </div>
+            <div>
+                <div class="kampanya-etiket">Canlı önizleme</div>
+                <div id="kampanyaOnizleme" class="kampanya-onizleme"></div>
+            </div>
+        </div>
+        <div class="kampanya-eylem">
+            <button type="button" class="btn btn-sm" style="background:#334155;color:#fff;" onclick="kampanyaKaydet()">Taslak / seçili durumu kaydet</button>
+            <button type="button" class="btn btn-yellow" id="kampanyaYayinlaBtn" onclick="kampanyaYayinla()">YAYINLA STARTI VER</button>
+            <span id="kampanyaDurumYazi" class="kampanya-not"></span>
+        </div>
+    </form>
+</div>
+<style>
+    .kampanya-panel {
+        background: #0B192C;
+        border: 1px solid #D4AF37;
+        border-radius: 10px;
+        padding: 14px;
+        color: #f8fafc;
+    }
+    .kampanya-baslik { color: #D4AF37; font-weight: 800; margin-bottom: 12px; }
+    .kampanya-izgara, .kampanya-eserler { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 10px; }
+    .kampanya-panel label { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: #e2e8f0; }
+    .kampanya-panel input, .kampanya-panel select, .kampanya-panel textarea {
+        background: #10243c; color: #fff; border: 1px solid #345074; border-radius: 8px; padding: 8px;
+    }
+    .kampanya-eser {
+        border: 1px solid #345074; border-radius: 8px; padding: 8px; display: flex; flex-direction: column; gap: 6px;
+    }
+    .kampanya-eser img { width: 100%; height: 92px; object-fit: cover; border-radius: 6px; background: #10243c; }
+    .kampanya-alt { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-top: 12px; }
+    .kampanya-etiket { color: #D4AF37; font-size: 12px; font-weight: 700; margin-bottom: 6px; }
+    .kampanya-onizleme { border: 1px solid #D4AF37; border-radius: 8px; padding: 10px; min-height: 140px; background: #10243c; }
+    .kampanya-onizleme b { color: #D4AF37; display: block; }
+    .kampanya-eylem { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-top: 12px; }
+    .kampanya-not { font-size: 12px; color: #fde68a; }
+    @media (max-width: 800px) { .kampanya-alt { grid-template-columns: 1fr; } }
+</style>
+<script>
+(function () {
+    var eserKutulari = "";
+    for (var i = 0; i < 5; i++) {
+        eserKutulari += '<div class="kampanya-eser">' +
+            '<b style="color:#D4AF37;">Eser ' + (i + 1) + '</b>' +
+            '<input type="hidden" name="eser_gorsel_yol_' + i + '" id="kampanyaGorselYol' + i + '">' +
+            '<img id="kampanyaOnizlemeGorsel' + i + '" alt="" hidden>' +
+            '<input name="eser_lot_' + i + '" id="kampanyaLot' + i + '" placeholder="Lot no" maxlength="32">' +
+            '<input name="eser_ad_' + i + '" id="kampanyaAd' + i + '" placeholder="Eser adı" maxlength="120">' +
+            '<textarea name="eser_hikaye_' + i + '" id="kampanyaHikaye' + i + '" rows="3" maxlength="500" placeholder="Kısa hikâye"></textarea>' +
+            '<input type="file" name="eser_gorsel_' + i + '" accept=".jpg,.jpeg,.png,.webp,image/jpeg,image/png,image/webp" onchange="kampanyaGorselSec(this,' + i + ')">' +
+            '</div>';
+    }
+    document.getElementById("kampanyaEserler").innerHTML = eserKutulari;
+
+    window.kampanyaPanelAc = function () {
+        var p = document.getElementById("kampanyaPanel");
+        p.hidden = !p.hidden;
+        if (!p.hidden) kampanyaYukle();
+    };
+
+    function deger(id) {
+        var el = document.getElementById(id);
+        return el ? el.value.trim() : "";
+    }
+
+    function metinUret() {
+        var satir = ["HAMİDOCANLI Mezat"];
+        if (deger("kampanyaBaslik")) satir.push(deger("kampanyaBaslik"));
+        if (deger("kampanyaAlt")) satir.push(deger("kampanyaAlt"));
+        if (deger("kampanyaTarih")) satir.push("Mezat: " + deger("kampanyaTarih").replace("T", " "));
+        var eserVar = false;
+        for (var i = 0; i < 5; i++) {
+            var ad = deger("kampanyaAd" + i);
+            var lot = deger("kampanyaLot" + i);
+            var hikaye = deger("kampanyaHikaye" + i);
+            if (!ad && !lot && !hikaye) continue;
+            if (!eserVar) { satir.push(""); satir.push("Öne çıkan eserler:"); eserVar = true; }
+            satir.push("LOT " + (lot || "-") + " — " + (ad || "Eser"));
+            if (hikaye) satir.push(hikaye);
+        }
+        satir.push("");
+        satir.push("https://hamidocanli.com");
+        return satir.join("\n");
+    }
+
+    function onizlemeCiz() {
+        var kutu = document.getElementById("kampanyaOnizleme");
+        var html = "<b>" + (deger("kampanyaBaslik") || "Başlık") + "</b>";
+        html += "<div>" + (deger("kampanyaAlt") || "Alt başlık") + "</div>";
+        html += "<div id=\"kampanyaAdminSayac\" style=\"margin:8px 0;font-weight:800;color:#D4AF37;\"></div>";
+        for (var i = 0; i < 5; i++) {
+            if (!deger("kampanyaAd" + i) && !deger("kampanyaLot" + i)) continue;
+            html += "<div style=\"margin-top:6px;\">LOT " + (deger("kampanyaLot" + i) || "-") + " — " + (deger("kampanyaAd" + i) || "Eser") + "</div>";
+        }
+        kutu.innerHTML = html;
+        document.getElementById("kampanyaMetin").value = metinUret();
+        kampanyaSayacBaslat("kampanyaAdminSayac", deger("kampanyaTarih"));
+    }
+
+    window.kampanyaGorselSec = function (input, i) {
+        var img = document.getElementById("kampanyaOnizlemeGorsel" + i);
+        if (!input.files || !input.files[0]) { img.hidden = true; return; }
+        img.src = URL.createObjectURL(input.files[0]);
+        img.hidden = false;
+    };
+
+    window.kampanyaMetniKopyala = function () {
+        var metin = document.getElementById("kampanyaMetin").value;
+        var durum = document.getElementById("kampanyaKopyaDurum");
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+            navigator.clipboard.writeText(metin).then(function () {
+                durum.textContent = "Kopyalandı.";
+            }).catch(function () { durum.textContent = "Kopyalanamadı."; });
+            return;
+        }
+        document.getElementById("kampanyaMetin").select();
+        document.execCommand("copy");
+        durum.textContent = "Kopyalandı.";
+    };
+
+    function formuDoldur(veri) {
+        document.getElementById("kampanyaBaslik").value = veri.baslik || "";
+        document.getElementById("kampanyaAlt").value = veri.alt_baslik || "";
+        document.getElementById("kampanyaTarih").value = veri.auction_datetime || "";
+        document.getElementById("kampanyaDurum").value = veri.durum || "draft";
+        var eserler = veri.eserler || [];
+        for (var i = 0; i < 5; i++) {
+            var eser = eserler[i] || {};
+            document.getElementById("kampanyaLot" + i).value = eser.lot_no || "";
+            document.getElementById("kampanyaAd" + i).value = eser.eser_adi || "";
+            document.getElementById("kampanyaHikaye" + i).value = eser.hikaye || "";
+            document.getElementById("kampanyaGorselYol" + i).value = eser.gorsel || "";
+            var img = document.getElementById("kampanyaOnizlemeGorsel" + i);
+            if (eser.gorsel) { img.src = eser.gorsel; img.hidden = false; }
+            else img.hidden = true;
+        }
+        onizlemeCiz();
+    }
+
+    window.kampanyaYukle = function () {
+        fetch("/api/campaign/active").then(function (r) { return r.json(); }).then(function (veri) {
+            if (veri && veri.success !== false) formuDoldur(veri);
+        }).catch(function () {
+            document.getElementById("kampanyaDurumYazi").textContent = "Kayıt okunamadı. Panel boş taslakla duruyor.";
+        });
+    };
+
+    function kaydet(durum) {
+        if (durum) document.getElementById("kampanyaDurum").value = durum;
+        var yazi = document.getElementById("kampanyaDurumYazi");
+        yazi.textContent = "Kaydediliyor...";
+        var veri = new FormData(document.getElementById("kampanyaForm"));
+        fetch("/admin/campaign/save", { method: "POST", body: veri }).then(function (r) {
+            return r.json().then(function (govde) { return { ok: r.ok, govde: govde }; });
+        }).then(function (sonuc) {
+            if (!sonuc.ok || sonuc.govde.success === false) {
+                yazi.textContent = (sonuc.govde && sonuc.govde.mesaj) || "Kayıt başarısız.";
+                return;
+            }
+            formuDoldur(sonuc.govde);
+            yazi.textContent = sonuc.govde.durum === "published" ? "Yayında." : "Kaydedildi.";
+        }).catch(function () {
+            yazi.textContent = "Bağlantı hatası. Mevcut kayıt duruyor.";
+        });
+    }
+
+    window.kampanyaKaydet = function () { kaydet(""); };
+    window.kampanyaYayinla = function () { kaydet("published"); };
+
+    ["kampanyaBaslik", "kampanyaAlt", "kampanyaTarih", "kampanyaDurum"].forEach(function (id) {
+        document.getElementById(id).addEventListener("input", onizlemeCiz);
+        document.getElementById(id).addEventListener("change", onizlemeCiz);
+    });
+    for (var n = 0; n < 5; n++) {
+        ["kampanyaLot", "kampanyaAd", "kampanyaHikaye"].forEach(function (ad) {
+            document.getElementById(ad + n).addEventListener("input", onizlemeCiz);
+        });
+    }
+    onizlemeCiz();
+})();
+
+function kampanyaSayacBaslat(id, iso) {
+    var el = document.getElementById(id);
+    if (!el) return;
+    if (el._zamanlayici) clearInterval(el._zamanlayici);
+    function ciz() {
+        if (!iso) { el.textContent = "Tarih seçilmedi"; return; }
+        var hedef = new Date(iso);
+        if (isNaN(hedef.getTime())) { el.textContent = "Tarih okunamadı"; return; }
+        var fark = hedef.getTime() - Date.now();
+        if (fark <= 0) { el.textContent = "Mezat zamanı geldi"; return; }
+        var sn = Math.floor(fark / 1000);
+        var gun = Math.floor(sn / 86400);
+        var sa = Math.floor((sn % 86400) / 3600);
+        var dk = Math.floor((sn % 3600) / 60);
+        var saniye = sn % 60;
+        el.textContent = gun + " gün " + sa + " sa " + dk + " dk " + saniye + " sn";
+    }
+    ciz();
+    el._zamanlayici = setInterval(ciz, 1000);
+}
+</script>
