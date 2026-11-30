@@ -1,4 +1,4 @@
-var CACHE_NAME = "halic-antik-pwa-v5";
+var CACHE_NAME = "halic-antik-pwa-v6";
 var PWA_ONBELLEK = CACHE_NAME;
 var PWA_DOSYALAR = [
     "/static/img/icon-192.png",
@@ -20,6 +20,15 @@ function pwaDogrudanAg(request) {
     if (yol === "/api" || yol.indexOf("/api/") === 0) return true;
     if (/\.m3u8($|\?)/i.test(adres) || /\.ts($|\?)/i.test(adres)) return true;
     return false;
+}
+
+function pwaAdminApi(request) {
+    try {
+        var yol = new URL(request.url).pathname || "";
+        return yol.indexOf("/admin/") === 0;
+    } catch (e) {
+        return false;
+    }
 }
 
 function pwaBelgeIstegi(request) {
@@ -67,6 +76,10 @@ self.addEventListener("activate", function (event) {
 
 self.addEventListener("fetch", function (event) {
     var request = event.request;
+    if (pwaAdminApi(request)) {
+        event.respondWith(fetch(request, { cache: "no-store" }));
+        return;
+    }
     if (pwaDogrudanAg(request)) return;
     if (pwaBelgeIstegi(request)) {
         event.respondWith(

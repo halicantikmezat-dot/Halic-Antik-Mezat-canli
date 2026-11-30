@@ -14654,20 +14654,26 @@ try:
 except Exception as hata:
     print(f"[BOOT] katalog havuzu atlandi: {hata}", flush=True)
 
-def _boot_kalan_modul_baglantilari():
-    """Import greenlet'i beklemez. Ağ, Redis, veritabanı ve orkestratör bu yeşil işte kalır."""
-    print("[BOOT] canli yayin havuzu", flush=True)
+_canli_yayin_modulu = None
+
+
+def _canli_yayin_rotalarini_kaydet():
+    """Durum ve kontrol uçları import anında kaydolur. bagla() bu çağrıda çalışmaz."""
+    global _canli_yayin_modulu
+    print("[BOOT] canli yayin rotalari", flush=True)
     try:
-        import canli_yayin_havuzu as _canli_yayin_havuzu
+        import canli_yayin_havuzu as modul
+
+        _canli_yayin_modulu = modul
 
         @app.route("/api/canli-yayin/durum", methods=["GET"])
         def api_canli_yayin_durum():
-            return _canli_yayin_havuzu.durum_yaniti()
+            return _canli_yayin_modulu.durum_yaniti()
 
         @app.route("/api/canli-yayin/kontrol", methods=["POST"])
         @admin_required
         def api_canli_yayin_kontrol():
-            yanit = _canli_yayin_havuzu.kontrol_yaniti()
+            yanit = _canli_yayin_modulu.kontrol_yaniti()
             try:
                 gelen = request.get_json(silent=True) or {}
                 islem = str(gelen.get("islem") or "").strip().lower()
@@ -14694,50 +14700,62 @@ def _boot_kalan_modul_baglantilari():
 
         @app.route("/api/canli-yayin/webhook-yorum", methods=["POST"])
         def api_canli_yayin_webhook_yorum():
-            return _canli_yayin_havuzu.webhook_yorum_yaniti()
+            return _canli_yayin_modulu.webhook_yorum_yaniti()
 
         @app.route("/api/canli-havuz/meta-webhook", methods=["GET", "POST"])
         def api_canli_havuz_meta_webhook():
-            return _canli_yayin_havuzu.meta_webhook_yaniti()
+            return _canli_yayin_modulu.meta_webhook_yaniti()
 
         @app.route("/api/canli-yayin/push-abone", methods=["POST"])
         def api_canli_yayin_push_abone():
-            return _canli_yayin_havuzu.push_abone_yaniti()
+            return _canli_yayin_modulu.push_abone_yaniti()
 
         @app.route("/api/canli-yayin/reji-platform", methods=["POST"])
         @admin_required
         def api_canli_yayin_reji_platform():
-            return _canli_yayin_havuzu.reji_platform_yaniti()
+            return _canli_yayin_modulu.reji_platform_yaniti()
 
-        import gevent as _gevent_canli
-
-        _gevent_canli.spawn(
-            _canli_yayin_havuzu.bagla,
-            app=app,
-            db=db,
-            socketio=socketio,
-            dukkanlar=DUKKANLAR,
-            dukkan_dogrula=dukkan_dogrula,
-            tutar_coz=turkce_tutar_coz,
-            odalar=odalar,
-            oda_kilitleri=oda_kilitleri,
-            urun_model=Urun,
-            teklif_model=Teklif,
-            pey_kabul=_pey_kabul_mu,
-            pey_duyur=_pey_duyur,
-            gizli_esik=_gizli_esige_vardi,
-            erken_sat=_pazarlik_erken_sat,
-            nabiz=_nabiz_dokun,
-            iki_oda=_iki_odayi,
-            sicak_soguk=ahmet_sicak_soguk_seslendir,
-            pey_ses=ahmet_pey_reaksiyonunu_seslendir,
-            acilis_tabani=_acilis_tabani,
-            kopru_kabul=_kopru_kabul,
-            otonom_pas=diger_otonom_pas_gec,
-        )
-        print("[BOOT] canli yayin havuzu hazir", flush=True)
+        print("[BOOT] canli yayin rotalari hazir", flush=True)
     except Exception as hata:
-        print(f"[BOOT] canli yayin havuzu atlandi: {hata}", flush=True)
+        print(f"[BOOT] canli yayin rotalari atlandi: {hata}", flush=True)
+
+
+_canli_yayin_rotalarini_kaydet()
+
+
+def _boot_kalan_modul_baglantilari():
+    """Import greenlet'i beklemez. Ağ, Redis, veritabanı ve orkestratör bu yeşil işte kalır."""
+    if _canli_yayin_modulu is not None:
+        try:
+            import gevent as _gevent_canli
+
+            _gevent_canli.spawn(
+                _canli_yayin_modulu.bagla,
+                app=app,
+                db=db,
+                socketio=socketio,
+                dukkanlar=DUKKANLAR,
+                dukkan_dogrula=dukkan_dogrula,
+                tutar_coz=turkce_tutar_coz,
+                odalar=odalar,
+                oda_kilitleri=oda_kilitleri,
+                urun_model=Urun,
+                teklif_model=Teklif,
+                pey_kabul=_pey_kabul_mu,
+                pey_duyur=_pey_duyur,
+                gizli_esik=_gizli_esige_vardi,
+                erken_sat=_pazarlik_erken_sat,
+                nabiz=_nabiz_dokun,
+                iki_oda=_iki_odayi,
+                sicak_soguk=ahmet_sicak_soguk_seslendir,
+                pey_ses=ahmet_pey_reaksiyonunu_seslendir,
+                acilis_tabani=_acilis_tabani,
+                kopru_kabul=_kopru_kabul,
+                otonom_pas=diger_otonom_pas_gec,
+            )
+            print("[BOOT] canli yayin baglantisi arka planda", flush=True)
+        except Exception as hata:
+            print(f"[BOOT] canli yayin baglantisi atlandi: {hata}", flush=True)
 
     print("[BOOT] kamera sinyal", flush=True)
     try:
