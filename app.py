@@ -14654,120 +14654,130 @@ try:
 except Exception as hata:
     print(f"[BOOT] katalog havuzu atlandi: {hata}", flush=True)
 
-print("[BOOT] canli yayin havuzu", flush=True)
-try:
-    import canli_yayin_havuzu as _canli_yayin_havuzu
+def _boot_kalan_modul_baglantilari():
+    """Import greenlet'i beklemez. Ağ, Redis, veritabanı ve orkestratör bu yeşil işte kalır."""
+    print("[BOOT] canli yayin havuzu", flush=True)
+    try:
+        import canli_yayin_havuzu as _canli_yayin_havuzu
 
-    _canli_yayin_havuzu.bagla(
-        app=app,
-        db=db,
-        socketio=socketio,
-        dukkanlar=DUKKANLAR,
-        dukkan_dogrula=dukkan_dogrula,
-        tutar_coz=turkce_tutar_coz,
-        odalar=odalar,
-        oda_kilitleri=oda_kilitleri,
-        urun_model=Urun,
-        teklif_model=Teklif,
-        pey_kabul=_pey_kabul_mu,
-        pey_duyur=_pey_duyur,
-        gizli_esik=_gizli_esige_vardi,
-        erken_sat=_pazarlik_erken_sat,
-        nabiz=_nabiz_dokun,
-        iki_oda=_iki_odayi,
-        sicak_soguk=ahmet_sicak_soguk_seslendir,
-        pey_ses=ahmet_pey_reaksiyonunu_seslendir,
-        acilis_tabani=_acilis_tabani,
-        kopru_kabul=_kopru_kabul,
-        otonom_pas=diger_otonom_pas_gec,
-    )
+        @app.route("/api/canli-yayin/durum", methods=["GET"])
+        def api_canli_yayin_durum():
+            return _canli_yayin_havuzu.durum_yaniti()
 
-    @app.route("/api/canli-yayin/durum", methods=["GET"])
-    def api_canli_yayin_durum():
-        return _canli_yayin_havuzu.durum_yaniti()
+        @app.route("/api/canli-yayin/kontrol", methods=["POST"])
+        @admin_required
+        def api_canli_yayin_kontrol():
+            yanit = _canli_yayin_havuzu.kontrol_yaniti()
+            try:
+                gelen = request.get_json(silent=True) or {}
+                islem = str(gelen.get("islem") or "").strip().lower()
+                if islem in ("baslat", "ac", "start", "durdur", "kapat", "stop"):
+                    govde = yanit.get_json(silent=True) if hasattr(yanit, "get_json") else None
+                    if isinstance(govde, dict) and govde.get("success"):
+                        durum_payload = {
+                            "aktif": bool(govde.get("aktif")),
+                            "aktif_dukkan": govde.get("aktif_dukkan") or "",
+                            "dukkan_adi": govde.get("dukkan_adi") or "",
+                            "yayin_basligi": govde.get("yayin_basligi") or "",
+                            "yayin_url": govde.get("yayin_url") or "",
+                            "platformlar": govde.get("platformlar") or {},
+                            "baslangic_zamani": govde.get("baslangic_zamani") or "",
+                            "dinleyiciler": govde.get("dinleyiciler") or {},
+                            "push_public_key": govde.get("push_public_key") or "",
+                        }
+                        socketio.emit("aktif_canli_yayin", durum_payload, namespace="/")
+                        if islem in ("durdur", "kapat", "stop"):
+                            _diger_canli_sahneyi_birak()
+            except Exception as hata:
+                print(f"[CANLI YAYIN] global soket yayini: {hata}", flush=True)
+            return yanit
 
-    @app.route("/api/canli-yayin/kontrol", methods=["POST"])
-    @admin_required
-    def api_canli_yayin_kontrol():
-        yanit = _canli_yayin_havuzu.kontrol_yaniti()
-        try:
-            gelen = request.get_json(silent=True) or {}
-            islem = str(gelen.get("islem") or "").strip().lower()
-            if islem in ("baslat", "ac", "start", "durdur", "kapat", "stop"):
-                govde = yanit.get_json(silent=True) if hasattr(yanit, "get_json") else None
-                if isinstance(govde, dict) and govde.get("success"):
-                    durum_payload = {
-                        "aktif": bool(govde.get("aktif")),
-                        "aktif_dukkan": govde.get("aktif_dukkan") or "",
-                        "dukkan_adi": govde.get("dukkan_adi") or "",
-                        "yayin_basligi": govde.get("yayin_basligi") or "",
-                        "yayin_url": govde.get("yayin_url") or "",
-                        "platformlar": govde.get("platformlar") or {},
-                        "baslangic_zamani": govde.get("baslangic_zamani") or "",
-                        "dinleyiciler": govde.get("dinleyiciler") or {},
-                        "push_public_key": govde.get("push_public_key") or "",
-                    }
-                    socketio.emit("aktif_canli_yayin", durum_payload, namespace="/")
-                    if islem in ("durdur", "kapat", "stop"):
-                        _diger_canli_sahneyi_birak()
-        except Exception as hata:
-            print(f"[CANLI YAYIN] global soket yayini: {hata}", flush=True)
-        return yanit
+        @app.route("/api/canli-yayin/webhook-yorum", methods=["POST"])
+        def api_canli_yayin_webhook_yorum():
+            return _canli_yayin_havuzu.webhook_yorum_yaniti()
 
-    @app.route("/api/canli-yayin/webhook-yorum", methods=["POST"])
-    def api_canli_yayin_webhook_yorum():
-        return _canli_yayin_havuzu.webhook_yorum_yaniti()
+        @app.route("/api/canli-havuz/meta-webhook", methods=["GET", "POST"])
+        def api_canli_havuz_meta_webhook():
+            return _canli_yayin_havuzu.meta_webhook_yaniti()
 
-    @app.route("/api/canli-havuz/meta-webhook", methods=["GET", "POST"])
-    def api_canli_havuz_meta_webhook():
-        return _canli_yayin_havuzu.meta_webhook_yaniti()
+        @app.route("/api/canli-yayin/push-abone", methods=["POST"])
+        def api_canli_yayin_push_abone():
+            return _canli_yayin_havuzu.push_abone_yaniti()
 
-    @app.route("/api/canli-yayin/push-abone", methods=["POST"])
-    def api_canli_yayin_push_abone():
-        return _canli_yayin_havuzu.push_abone_yaniti()
+        @app.route("/api/canli-yayin/reji-platform", methods=["POST"])
+        @admin_required
+        def api_canli_yayin_reji_platform():
+            return _canli_yayin_havuzu.reji_platform_yaniti()
 
-    @app.route("/api/canli-yayin/reji-platform", methods=["POST"])
-    @admin_required
-    def api_canli_yayin_reji_platform():
-        return _canli_yayin_havuzu.reji_platform_yaniti()
+        import gevent as _gevent_canli
 
-    print("[BOOT] canli yayin havuzu hazir", flush=True)
-except Exception as hata:
-    print(f"[BOOT] canli yayin havuzu atlandi: {hata}", flush=True)
+        _gevent_canli.spawn(
+            _canli_yayin_havuzu.bagla,
+            app=app,
+            db=db,
+            socketio=socketio,
+            dukkanlar=DUKKANLAR,
+            dukkan_dogrula=dukkan_dogrula,
+            tutar_coz=turkce_tutar_coz,
+            odalar=odalar,
+            oda_kilitleri=oda_kilitleri,
+            urun_model=Urun,
+            teklif_model=Teklif,
+            pey_kabul=_pey_kabul_mu,
+            pey_duyur=_pey_duyur,
+            gizli_esik=_gizli_esige_vardi,
+            erken_sat=_pazarlik_erken_sat,
+            nabiz=_nabiz_dokun,
+            iki_oda=_iki_odayi,
+            sicak_soguk=ahmet_sicak_soguk_seslendir,
+            pey_ses=ahmet_pey_reaksiyonunu_seslendir,
+            acilis_tabani=_acilis_tabani,
+            kopru_kabul=_kopru_kabul,
+            otonom_pas=diger_otonom_pas_gec,
+        )
+        print("[BOOT] canli yayin havuzu hazir", flush=True)
+    except Exception as hata:
+        print(f"[BOOT] canli yayin havuzu atlandi: {hata}", flush=True)
 
-print("[BOOT] kamera sinyal", flush=True)
-try:
-    from kamera_sinyal import bagla as _kamera_sinyal_bagla
+    print("[BOOT] kamera sinyal", flush=True)
+    try:
+        from kamera_sinyal import bagla as _kamera_sinyal_bagla
 
-    _kamera_sinyal_bagla(socketio, lambda: bool(session.get("is_admin")))
-    print("[BOOT] kamera sinyal hazir", flush=True)
-except Exception as hata:
-    print(f"[BOOT] kamera sinyal atlandi: {hata}", flush=True)
+        _kamera_sinyal_bagla(socketio, lambda: bool(session.get("is_admin")))
+        print("[BOOT] kamera sinyal hazir", flush=True)
+    except Exception as hata:
+        print(f"[BOOT] kamera sinyal atlandi: {hata}", flush=True)
 
-from tedarikci_havuzu import tedarikci_bp
-app.register_blueprint(tedarikci_bp)
-app.register_blueprint(__import__("sosyal_kopru_havuzu").bp)
-app.register_blueprint(__import__("sosyal_orkestrator").bp)
+    from tedarikci_havuzu import tedarikci_bp
+    app.register_blueprint(tedarikci_bp)
+    app.register_blueprint(__import__("sosyal_kopru_havuzu").bp)
+    app.register_blueprint(__import__("sosyal_orkestrator").bp)
 
-print("[BOOT] kampanya duyuru", flush=True)
-try:
-    from kampanya_duyuru import bagla as _kampanya_duyuru_bagla
+    print("[BOOT] kampanya duyuru", flush=True)
+    try:
+        from kampanya_duyuru import bagla as _kampanya_duyuru_bagla
 
-    _kampanya_duyuru_bagla(app)
-    print("[BOOT] kampanya duyuru hazir", flush=True)
-except Exception as hata:
-    print(f"[BOOT] kampanya duyuru atlandi: {hata}", flush=True)
+        _kampanya_duyuru_bagla(app)
+        print("[BOOT] kampanya duyuru hazir", flush=True)
+    except Exception as hata:
+        print(f"[BOOT] kampanya duyuru atlandi: {hata}", flush=True)
 
-print("[BOOT] fanus yarisi", flush=True)
-try:
-    from fanus_yarisi import bagla as _fanus_yarisi_bagla
+    print("[BOOT] fanus yarisi", flush=True)
+    try:
+        from fanus_yarisi import bagla as _fanus_yarisi_bagla
 
-    _fanus_yarisi_bagla(app, db, socketio, dukkan_dogrula)
-    print("[BOOT] fanus yarisi hazir", flush=True)
-except Exception as hata:
-    print(f"[BOOT] fanus yarisi atlandi: {hata}", flush=True)
+        _fanus_yarisi_bagla(app, db, socketio, dukkan_dogrula)
+        print("[BOOT] fanus yarisi hazir", flush=True)
+    except Exception as hata:
+        print(f"[BOOT] fanus yarisi atlandi: {hata}", flush=True)
 
-_gecikmeli_baslangici_kur()
+    _gecikmeli_baslangici_kur()
+
+
+if __name__ == "__main__" or "gunicorn" in sys.modules:
+    import gevent as _gevent_boot
+
+    _gevent_boot.spawn(_boot_kalan_modul_baglantilari)
 print("[BOOT] import bitti, gunicorn portu acabilir", flush=True)
 
 # ==========================================
