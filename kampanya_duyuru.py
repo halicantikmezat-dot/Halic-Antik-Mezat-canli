@@ -27,6 +27,7 @@ def bos_kayit():
         "auction_datetime": "",
         "durum": "draft",
         "eserler": [],
+        "updated_at": "",
     }
 
 
@@ -49,6 +50,21 @@ def _tarih(ham):
 def _durum(ham):
     s = _metin(ham, 20).lower()
     return s if s in _DURUMLAR else "draft"
+
+
+def _simdi():
+    return datetime.now().replace(microsecond=0).isoformat()
+
+
+def _damga(ham):
+    s = _metin(ham, 40)
+    if not s:
+        return ""
+    try:
+        datetime.fromisoformat(s)
+    except ValueError:
+        return ""
+    return s
 
 
 def _gorsel_klasoru():
@@ -151,6 +167,7 @@ def _normalize(ham):
         "auction_datetime": _tarih(ham.get("auction_datetime")),
         "durum": _durum(ham.get("durum")),
         "eserler": eserler,
+        "updated_at": _damga(ham.get("updated_at")),
     }
 
 
@@ -240,6 +257,7 @@ def gorunum(kayit=None, yayinda_zorunlu=False):
         "eserler": kayit.get("eserler") or [],
         "gorsel": gorsel if (yayinda or not yayinda_zorunlu) else "",
         "duyuru_metni": _duyuru_metni(kayit),
+        "updated_at": kayit.get("updated_at") or "",
     }
 
 
@@ -293,6 +311,7 @@ def kaydet():
     def _ic():
         try:
             kayit = _formdan()
+            kayit["updated_at"] = _simdi()
             _yaz(kayit)
             return jsonify(gorunum(kayit))
         except ValueError as hata:

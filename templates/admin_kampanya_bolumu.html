@@ -24,7 +24,13 @@
             <div>
                 <div class="kampanya-etiket">WhatsApp / Instagram metni</div>
                 <textarea id="kampanyaMetin" readonly rows="8"></textarea>
-                <button type="button" class="btn btn-sm btn-yellow" onclick="kampanyaMetniKopyala()">Metni kopyala</button>
+                <div class="kampanya-paylas">
+                    <button type="button" class="btn btn-sm btn-yellow" onclick="kampanyaMetniKopyala()">Metni kopyala</button>
+                    <button type="button" class="btn btn-sm" style="background:#128C7E;color:#fff;" onclick="kampanyaWhatsappPaylas()">📲 WhatsApp'ta Paylaş</button>
+                    <button type="button" class="btn btn-sm" style="background:#1d4ed8;color:#fff;" onclick="kampanyaTumPaylas()">📤 Tüm Platformlarda Paylaş (Instagram / Facebook / Durum)</button>
+                    <button type="button" class="btn btn-sm" style="background:#1877F2;color:#fff;" onclick="kampanyaFacebookPaylas()">📘 Facebook'ta Paylaş</button>
+                    <button type="button" class="btn btn-sm" style="background:#229ED9;color:#fff;" onclick="kampanyaTelegramPaylas()">✈️ Telegram'da Paylaş</button>
+                </div>
                 <span id="kampanyaKopyaDurum" class="kampanya-not"></span>
             </div>
             <div>
@@ -35,10 +41,12 @@
         <div class="kampanya-eylem">
             <button type="button" class="btn btn-sm" style="background:#334155;color:#fff;" onclick="kampanyaKaydet()">Taslak / seçili durumu kaydet</button>
             <button type="button" class="btn btn-yellow" id="kampanyaYayinlaBtn" onclick="kampanyaYayinla()">YAYINLA STARTI VER</button>
+            <button type="button" class="btn btn-sm" id="kampanyaDurdurBtn" style="background:#991b1b;color:#fff;" onclick="kampanyaDurdur()">⏹ DUYURUYU DURDUR</button>
             <span id="kampanyaDurumYazi" class="kampanya-not"></span>
         </div>
     </form>
 </div>
+<div id="kampanyaToast" class="kampanya-toast" hidden></div>
 <style>
     .kampanya-panel {
         background: #0B192C;
@@ -61,8 +69,14 @@
     .kampanya-etiket { color: #D4AF37; font-size: 12px; font-weight: 700; margin-bottom: 6px; }
     .kampanya-onizleme { border: 1px solid #D4AF37; border-radius: 8px; padding: 10px; min-height: 140px; background: #10243c; }
     .kampanya-onizleme b { color: #D4AF37; display: block; }
-    .kampanya-eylem { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-top: 12px; }
+    .kampanya-eylem, .kampanya-paylas { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-top: 12px; }
     .kampanya-not { font-size: 12px; color: #fde68a; }
+    .kampanya-toast {
+        position: fixed; right: 16px; bottom: 16px; z-index: 13000;
+        background: #0B192C; color: #D4AF37; border: 1px solid #D4AF37;
+        border-radius: 10px; padding: 10px 14px; font-weight: 700;
+        box-shadow: 0 10px 30px rgba(0,0,0,.35);
+    }
     @media (max-width: 800px) { .kampanya-alt { grid-template-columns: 1fr; } }
 </style>
 <script>
@@ -133,18 +147,109 @@
         img.hidden = false;
     };
 
-    window.kampanyaMetniKopyala = function () {
-        var metin = document.getElementById("kampanyaMetin").value;
-        var durum = document.getElementById("kampanyaKopyaDurum");
+    var KAMPANYA_SITE = "https://hamidocanli.com";
+
+    function kampanyaBip() {
+        try {
+            var Ses = window.AudioContext || window.webkitAudioContext;
+            if (!Ses) return;
+            if (!window._kampanyaSes) window._kampanyaSes = new Ses();
+            var ctx = window._kampanyaSes;
+            if (ctx.state === "suspended") ctx.resume();
+            var osc = ctx.createOscillator();
+            var kazanc = ctx.createGain();
+            osc.type = "sine";
+            osc.frequency.value = 880;
+            kazanc.gain.setValueAtTime(0.0001, ctx.currentTime);
+            kazanc.gain.exponentialRampToValueAtTime(0.08, ctx.currentTime + 0.02);
+            kazanc.gain.exponentialRampToValueAtTime(0.0001, ctx.currentTime + 0.16);
+            osc.connect(kazanc);
+            kazanc.connect(ctx.destination);
+            osc.start();
+            osc.stop(ctx.currentTime + 0.18);
+        } catch (e) {}
+    }
+
+    window.kampanyaOnay = function (metin) {
+        kampanyaBip();
+        var toast = document.getElementById("kampanyaToast");
+        if (!toast) return;
+        toast.textContent = metin;
+        toast.hidden = false;
+        clearTimeout(toast._zaman);
+        toast._zaman = setTimeout(function () { toast.hidden = true; }, 2400);
+    };
+
+    function guncelMetin() {
+        var alan = document.getElementById("kampanyaMetin");
+        return alan ? alan.value : "";
+    }
+
+    function metniPanoya(metin) {
         if (navigator.clipboard && navigator.clipboard.writeText) {
-            navigator.clipboard.writeText(metin).then(function () {
-                durum.textContent = "Kopyalandı.";
-            }).catch(function () { durum.textContent = "Kopyalanamadı."; });
+            return navigator.clipboard.writeText(metin);
+        }
+        var alan = document.getElementById("kampanyaMetin");
+        alan.focus();
+        alan.select();
+        var oldu = document.execCommand("copy");
+        return oldu ? Promise.resolve() : Promise.reject();
+    }
+
+    function pencereAc(adres) {
+        window.open(adres, "_blank", "noopener,noreferrer,width=720,height=640");
+    }
+
+    window.kampanyaMetniKopyala = function () {
+        var metin = guncelMetin();
+        var durum = document.getElementById("kampanyaKopyaDurum");
+        metniPanoya(metin).then(function () {
+            durum.textContent = "Kopyalandı.";
+            kampanyaOnay("Metin kopyalandı");
+        }).catch(function () {
+            durum.textContent = "Kopyalanamadı.";
+        });
+    };
+
+    window.kampanyaWhatsappPaylas = function () {
+        pencereAc("https://api.whatsapp.com/send?text=" + encodeURIComponent(guncelMetin()));
+        kampanyaOnay("WhatsApp paylaşımı açıldı");
+    };
+
+    window.kampanyaFacebookPaylas = function () {
+        var adres = "https://www.facebook.com/sharer/sharer.php?u=" + encodeURIComponent(KAMPANYA_SITE) + "&quote=" + encodeURIComponent(guncelMetin());
+        pencereAc(adres);
+        kampanyaOnay("Facebook paylaşımı açıldı");
+    };
+
+    window.kampanyaTelegramPaylas = function () {
+        var adres = "https://t.me/share/url?url=" + encodeURIComponent(KAMPANYA_SITE) + "&text=" + encodeURIComponent(guncelMetin());
+        pencereAc(adres);
+        kampanyaOnay("Telegram paylaşımı açıldı");
+    };
+
+    function masaustuPaylas(metin) {
+        pencereAc("https://www.facebook.com/sharer/sharer.php?u=" + encodeURIComponent(KAMPANYA_SITE) + "&quote=" + encodeURIComponent(metin));
+        metniPanoya(metin).then(function () {
+            kampanyaOnay("Metin kopyalandı. Facebook açıldı. Instagram için yapıştırın.");
+        }).catch(function () {
+            kampanyaOnay("Paylaşım menüsü yok. Facebook penceresi açıldı.");
+        });
+    }
+
+    window.kampanyaTumPaylas = function () {
+        var metin = guncelMetin();
+        var baslik = deger("kampanyaBaslik") || "HAMİDOCANLI Mezat";
+        if (navigator.share) {
+            navigator.share({ title: baslik, text: metin, url: KAMPANYA_SITE }).then(function () {
+                kampanyaOnay("Paylaşım menüsü açıldı");
+            }).catch(function (hata) {
+                if (hata && hata.name === "AbortError") return;
+                masaustuPaylas(metin);
+            });
             return;
         }
-        document.getElementById("kampanyaMetin").select();
-        document.execCommand("copy");
-        durum.textContent = "Kopyalandı.";
+        masaustuPaylas(metin);
     };
 
     function formuDoldur(veri) {
@@ -187,7 +292,11 @@
                 return;
             }
             formuDoldur(sonuc.govde);
-            yazi.textContent = sonuc.govde.durum === "published" ? "Yayında." : "Kaydedildi.";
+            var mesaj = "Ayarlar kaydedildi";
+            if (sonuc.govde.durum === "published") mesaj = "Duyuru yayına alındı";
+            if (sonuc.govde.durum === "archived") mesaj = "Duyuru yayından kaldırıldı";
+            yazi.textContent = mesaj;
+            kampanyaOnay(mesaj);
         }).catch(function () {
             yazi.textContent = "Bağlantı hatası. Mevcut kayıt duruyor.";
         });
@@ -195,6 +304,7 @@
 
     window.kampanyaKaydet = function () { kaydet(""); };
     window.kampanyaYayinla = function () { kaydet("published"); };
+    window.kampanyaDurdur = function () { kaydet("archived"); };
 
     ["kampanyaBaslik", "kampanyaAlt", "kampanyaTarih", "kampanyaDurum"].forEach(function (id) {
         document.getElementById(id).addEventListener("input", onizlemeCiz);

@@ -2389,6 +2389,7 @@
                 if (ayarKaydi) window.__restreamUrlZorla = true;
                 canliYayinPaneliCiz();
                 canliYayinNotu(paket.veri.mesaj || 'Kaydedildi.');
+                if (ayarKaydi && window.kampanyaOnay) window.kampanyaOnay('Ayarlar kaydedildi');
             })
             .catch(function () { canliYayinNotu('Bağlantı kurulamadı.'); });
     }

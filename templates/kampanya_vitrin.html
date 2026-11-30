@@ -1,5 +1,32 @@
 {% if aktif_kampanya is defined and aktif_kampanya and aktif_kampanya.yayinda %}
-<section id="kampanyaVitrin" aria-label="Mezat duyurusu">
+{% set _kampanya_kimlik = aktif_kampanya.updated_at or ((aktif_kampanya.baslik or '') ~ '|' ~ (aktif_kampanya.auction_datetime or '')) %}
+<script>
+(function () {
+    try {
+        var kimlik = {{ _kampanya_kimlik|tojson }};
+        if (kimlik && sessionStorage.getItem("kampanyaKapali") === kimlik) {
+            document.documentElement.setAttribute("data-kampanya-kapali", kimlik);
+        }
+    } catch (e) {}
+})();
+</script>
+<style>
+    html[data-kampanya-kapali] #kampanyaVitrin { display: none; }
+    #kampanyaVitrin { position: relative; margin: 8px 10px 0; background: #0B192C; color: #f8fafc; border: 1px solid #D4AF37; border-radius: 12px; padding: 12px 36px 12px 12px; transition: opacity .35s ease, transform .35s ease; }
+    #kampanyaVitrin.kv-kapanis { opacity: 0; transform: translateY(-8px); }
+    #kampanyaVitrinKapat { position: absolute; top: 8px; right: 8px; width: 28px; height: 28px; border: 1px solid #D4AF37; border-radius: 8px; background: #10243c; color: #D4AF37; font-weight: 800; cursor: pointer; }
+    #kampanyaVitrin h2 { margin: 0; font-size: 18px; color: #D4AF37; }
+    #kampanyaVitrin .kv-ust { display: flex; justify-content: space-between; gap: 12px; align-items: center; flex-wrap: wrap; }
+    #kampanyaVitrin .kv-rozet { font-size: 11px; letter-spacing: .08em; color: #D4AF37; }
+    #kampanyaVitrin .kv-sayac-kutu { text-align: right; }
+    #kampanyaVitrin .kv-sayac-kutu b { display: block; color: #D4AF37; font-size: 18px; }
+    #kampanyaVitrin .kv-eserler { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 8px; margin-top: 10px; }
+    #kampanyaVitrin .kv-kart { background: #10243c; border-radius: 8px; padding: 8px; }
+    #kampanyaVitrin .kv-kart img { width: 100%; height: 110px; object-fit: cover; border-radius: 6px; }
+    #kampanyaVitrin .kv-kart b, #kampanyaVitrin .kv-kart p { display: block; margin: 6px 0 0; font-size: 13px; }
+</style>
+<section id="kampanyaVitrin" data-kimlik="{{ _kampanya_kimlik }}" aria-label="Mezat duyurusu">
+    <button type="button" id="kampanyaVitrinKapat" aria-label="Duyuruyu kapat">✕</button>
     <div class="kv-ust">
         <div>
             <div class="kv-rozet">DUYURU</div>
@@ -24,24 +51,14 @@
     </div>
     {% endif %}
 </section>
-<style>
-    #kampanyaVitrin { margin: 8px 10px 0; background: #0B192C; color: #f8fafc; border: 1px solid #D4AF37; border-radius: 12px; padding: 12px; }
-    #kampanyaVitrin h2 { margin: 0; font-size: 18px; color: #D4AF37; }
-    #kampanyaVitrin .kv-ust { display: flex; justify-content: space-between; gap: 12px; align-items: center; flex-wrap: wrap; }
-    #kampanyaVitrin .kv-rozet { font-size: 11px; letter-spacing: .08em; color: #D4AF37; }
-    #kampanyaVitrin .kv-sayac-kutu { text-align: right; }
-    #kampanyaVitrin .kv-sayac-kutu b { display: block; color: #D4AF37; font-size: 18px; }
-    #kampanyaVitrin .kv-eserler { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 8px; margin-top: 10px; }
-    #kampanyaVitrin .kv-kart { background: #10243c; border-radius: 8px; padding: 8px; }
-    #kampanyaVitrin .kv-kart img { width: 100%; height: 110px; object-fit: cover; border-radius: 6px; }
-    #kampanyaVitrin .kv-kart b, #kampanyaVitrin .kv-kart p { display: block; margin: 6px 0 0; font-size: 13px; }
-</style>
 <script>
 (function () {
+    var kutu = document.getElementById("kampanyaVitrin");
+    var kimlik = kutu ? (kutu.getAttribute("data-kimlik") || "") : "";
     var el = document.getElementById("kampanyaVitrinSayac");
     var iso = {{ (aktif_kampanya.auction_datetime or "")|tojson }};
     function ciz() {
-        if (!el) return;
+        if (!el || !kutu || kutu.hidden) return;
         if (!iso) { el.textContent = "Tarih yakında"; return; }
         var hedef = new Date(iso);
         if (isNaN(hedef.getTime())) { el.textContent = "—"; return; }
@@ -49,6 +66,14 @@
         if (fark <= 0) { el.textContent = "Mezat zamanı geldi"; return; }
         var sn = Math.floor(fark / 1000);
         el.textContent = Math.floor(sn / 86400) + "g " + Math.floor((sn % 86400) / 3600) + "s " + Math.floor((sn % 3600) / 60) + "d " + (sn % 60) + "sn";
+    }
+    var kapat = document.getElementById("kampanyaVitrinKapat");
+    if (kapat && kutu) {
+        kapat.addEventListener("click", function () {
+            try { if (kimlik) sessionStorage.setItem("kampanyaKapali", kimlik); } catch (e) {}
+            kutu.classList.add("kv-kapanis");
+            setTimeout(function () { kutu.hidden = true; }, 360);
+        });
     }
     ciz();
     setInterval(ciz, 1000);
