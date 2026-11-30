@@ -200,29 +200,40 @@ def bagla(
     _acilis_tabani = acilis_tabani
     _kopru_kabul = kopru_kabul
     _otonom_pas = otonom_pas
+    import gevent
+
     _redis_bagla()
+    gevent.sleep(0.05)
     try:
         with app.app_context():
             _semayi_hazirla()
+            gevent.sleep(0.05)
             _bellege_yukle()
+            gevent.sleep(0.05)
             _olcum_yukle()
+            gevent.sleep(0.05)
             _vapid_hazirla()
+            gevent.sleep(0.05)
             _push_yukle()
     except Exception as hata:
         print(f"[CANLI YAYIN] kalici yukleme atlandi: {hata}", flush=True)
         if _VAPID is None:
             _vapid_hazirla()
     _HAZIR = True
+    gevent.sleep(0.05)
     try:
         if str(_kopya().get("aktif_dukkan") or ""):
             platform_dinleyici_baslat()
+            gevent.sleep(0.05)
             _otonom_pas_uygula(True)
     except Exception as hata:
         print(f"[CANLI YAYIN] dinleyici acilisi atlandi: {hata}", flush=True)
+    gevent.sleep(0.05)
     try:
         _restream_istek_guncelle()
     except Exception as hata:
         print(f"[RESTREAM] acilis atlandi: {hata}", flush=True)
+    gevent.sleep(0.05)
     try:
         import sosyal_yayin_havuzu as _sosyal_kalici
 
@@ -1745,7 +1756,10 @@ def _orkestratore_devret(kayit):
         eski = dict(_ORK_DEVIR)
     yeni = {}
     birak = {}
+    import gevent
+
     for ad, hedef, ham, hata_metin in _orkestrator_adaylari(kayit):
+        gevent.sleep(0.05)
         _dinleyici_yenile(ad, "", "", None)
         onceki = eski.get(ad) or ""
         if not hedef:
@@ -3273,19 +3287,25 @@ def _push_yukle():
     if _REDIS is not None:
         try:
             ham = _REDIS.hgetall(_PUSH_ANAHTAR) or {}
+            import gevent
+
             for deger in ham.values():
                 kayit = json.loads(deger)
                 if isinstance(kayit, dict) and kayit.get("endpoint"):
                     yuklenen[kayit["endpoint"]] = kayit
+                gevent.sleep(0.05)
         except Exception as hata:
             print(f"[CANLI YAYIN] push redis okuma: {hata}", flush=True)
     if not yuklenen and _db is not None:
         try:
             satirlar = _db.session.execute(text(f"SELECT icerik FROM {_PUSH_TABLO}")).fetchall()
+            import gevent
+
             for satir in satirlar:
                 kayit = json.loads(satir[0] or "{}")
                 if isinstance(kayit, dict) and kayit.get("endpoint"):
                     yuklenen[kayit["endpoint"]] = kayit
+                gevent.sleep(0.05)
         except Exception as hata:
             print(f"[CANLI YAYIN] push veritabani okuma: {hata}", flush=True)
             try:

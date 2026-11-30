@@ -14725,11 +14725,12 @@ _canli_yayin_rotalarini_kaydet()
 
 def _boot_kalan_modul_baglantilari():
     """Import greenlet'i beklemez. Ağ, Redis, veritabanı ve orkestratör bu yeşil işte kalır."""
+    import gevent as _gevent_canli
+
     if _canli_yayin_modulu is not None:
         try:
-            import gevent as _gevent_canli
-
-            _gevent_canli.spawn(
+            _gevent_canli.spawn_later(
+                5,
                 _canli_yayin_modulu.bagla,
                 app=app,
                 db=db,
@@ -14753,10 +14754,11 @@ def _boot_kalan_modul_baglantilari():
                 kopru_kabul=_kopru_kabul,
                 otonom_pas=diger_otonom_pas_gec,
             )
-            print("[BOOT] canli yayin baglantisi arka planda", flush=True)
+            print("[BOOT] canli yayin baglantisi 5sn sonraya birakildi", flush=True)
         except Exception as hata:
             print(f"[BOOT] canli yayin baglantisi atlandi: {hata}", flush=True)
 
+    _gevent_canli.sleep(0.05)
     print("[BOOT] kamera sinyal", flush=True)
     try:
         from kamera_sinyal import bagla as _kamera_sinyal_bagla
@@ -14766,11 +14768,13 @@ def _boot_kalan_modul_baglantilari():
     except Exception as hata:
         print(f"[BOOT] kamera sinyal atlandi: {hata}", flush=True)
 
+    _gevent_canli.sleep(0.05)
     from tedarikci_havuzu import tedarikci_bp
     app.register_blueprint(tedarikci_bp)
     app.register_blueprint(__import__("sosyal_kopru_havuzu").bp)
     app.register_blueprint(__import__("sosyal_orkestrator").bp)
 
+    _gevent_canli.sleep(0.05)
     print("[BOOT] kampanya duyuru", flush=True)
     try:
         from kampanya_duyuru import bagla as _kampanya_duyuru_bagla
@@ -14780,6 +14784,7 @@ def _boot_kalan_modul_baglantilari():
     except Exception as hata:
         print(f"[BOOT] kampanya duyuru atlandi: {hata}", flush=True)
 
+    _gevent_canli.sleep(0.05)
     print("[BOOT] fanus yarisi", flush=True)
     try:
         from fanus_yarisi import bagla as _fanus_yarisi_bagla
@@ -14789,13 +14794,14 @@ def _boot_kalan_modul_baglantilari():
     except Exception as hata:
         print(f"[BOOT] fanus yarisi atlandi: {hata}", flush=True)
 
+    _gevent_canli.sleep(0.05)
     _gecikmeli_baslangici_kur()
 
 
 if __name__ == "__main__" or "gunicorn" in sys.modules:
     import gevent as _gevent_boot
 
-    _gevent_boot.spawn(_boot_kalan_modul_baglantilari)
+    _gevent_boot.spawn_later(5, _boot_kalan_modul_baglantilari)
 print("[BOOT] import bitti, gunicorn portu acabilir", flush=True)
 
 # ==========================================

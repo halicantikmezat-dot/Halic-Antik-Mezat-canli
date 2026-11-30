@@ -17,7 +17,7 @@ def _tam_sayi(ad, varsayilan):
 # WEB_CONCURRENCY sureci cogaltip yonetici ile izleyiciyi ayri belleklere dusurmesin.
 workers = 1
 worker_class = "geventwebsocket.gunicorn.workers.GeventWebSocketWorker"
-worker_connections = _tam_sayi("GUNICORN_WORKER_CONNECTIONS", 2000)
+worker_connections = _tam_sayi("GUNICORN_WORKER_CONNECTIONS", 1000)
 # 0: canlı sayaç sırasında işçi kendini yeniden başlatmaz.
 max_requests = 0
 max_requests_jitter = 250
