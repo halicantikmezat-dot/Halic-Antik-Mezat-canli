@@ -7,7 +7,7 @@
     {% set _canli_urun = ilk_sahne.aktif_urun if (ilk_sahne is defined and ilk_sahne and ilk_sahne.aktif_urun) else none %}
     {% set _dukkan_ad = dukkanlar[secili_dukkan].ad if (secili_dukkan is defined and dukkanlar is defined and secili_dukkan in dukkanlar) else 'Diğer - Her Şey' %}
     {% set _seo_baslik = ('Canlı Mezat: ' ~ _canli_urun.ad ~ ' | ' ~ _dukkan_ad) if _canli_urun else ('HAMİDOCANLI - ' ~ _dukkan_ad ~ ' Canlı Mezat') %}
-    {% set _seo_aciklama = ((_canli_urun.tanitim_yazisi or ('Haliç Antik canlı mezat. ' ~ _dukkan_ad ~ ' dükkanında eseri izleyin, pey verin veya hemen alın.'))[:180]) if _canli_urun else 'HAMİDOCANLI Mezat - Antika, koleksiyon, gümüş, halı, resim ve sanat eserleri canlı online mezat ve açık artırma platformu.' %}
+    {% set _seo_aciklama = ((_canli_urun.tanitim_yazisi or ('HAMİDOCANLI canlı mezat. ' ~ _dukkan_ad ~ ' dükkanında eseri izleyin, pey verin veya hemen alın.'))[:180]) if _canli_urun else 'HAMİDOCANLI Mezat - Antika, koleksiyon, gümüş, halı, resim ve sanat eserleri canlı online mezat ve açık artırma platformu.' %}
     {% set _seo_gorsel_ham = (_canli_urun.fotograflar[0] if (_canli_urun and _canli_urun.fotograflar) else '/static/img/varsayilan_urun.png') %}
     {% set _seo_gorsel = _seo_gorsel_ham if (_seo_gorsel_ham.startswith('http://') or _seo_gorsel_ham.startswith('https://')) else ('https://hamidocanli.com' ~ (_seo_gorsel_ham if _seo_gorsel_ham.startswith('/') else '/' ~ _seo_gorsel_ham)) %}
     {% set _seo_url = 'https://hamidocanli.com/?dukkan=' ~ (secili_dukkan if secili_dukkan is defined else 'diger') %}
@@ -2806,7 +2806,7 @@
     <div class="header sade-header">
         <button type="button" id="btnGenelMenu" class="btn-menu" onclick="genelMenuAcKapa()" aria-label="Menüyü aç">☰</button>
         <div class="logo-box">
-            <h2>HALİÇ ANTİK CANLI</h2>
+            <h2>HAMİDOCANLI CANLI</h2>
             <div class="header-lokasyon-rozet">
                 <span class="header-rozet-pulse"></span>
                 <span id="aktifDukkanRozet" data-dukkan="{{ secili_dukkan if secili_dukkan is defined else 'diger' }}">{% if secili_dukkan is defined and dukkanlar is defined and secili_dukkan in dukkanlar %}{{ dukkanlar[secili_dukkan].ad }}{% else %}DİĞER - HER ŞEY{% endif %}</span>
@@ -3215,7 +3215,7 @@
 <div id="modalKurallar" class="modal">
     <div class="modal-content" style="text-align: left;">
         <div style="display:flex; justify-content:space-between; align-items:center; border-bottom:1px solid var(--card-border); padding-bottom:8px; margin-bottom:8px;">
-            <h2 style="color:#fef08a; margin:0; font-size:18px; font-weight:800;">Haliç Antik — Kurallar ve Sözleşme</h2>
+            <h2 style="color:#fef08a; margin:0; font-size:18px; font-weight:800;">HAMİDOCANLI — Kurallar ve Sözleşme</h2>
             <button type="button" onclick="kurallariKapat()" aria-label="Kurallar penceresini kapat" style="background:#881337; color:#fff; border:none; padding:6px 10px; border-radius:6px; cursor:pointer; font-weight:bold; font-size:16px;">✕</button>
         </div>
         <div id="kuralMaddeleri" style="max-height:62vh; overflow-y:auto; padding-right:6px;">
@@ -3399,7 +3399,7 @@
         <button type="button" class="btn-bid" style="width:100%; background:#128C7E; color:#fff;" onclick="davetKartiWhatsapp()">📲 WhatsApp'ta Paylaş</button>
         <p id="davetKartiDurum" style="font-size:15.5px; color:#ffffff; margin:6px 0 0;"></p>
         <div id="davetKarti" class="davet-kart">
-            <p>🏛️ HALİÇ ANTİK CANLI — KAPALIÇARŞI'NIN 17 MEZAT SALONU CEBİNİZDE! ✨</p>
+            <p>🏛️ HAMİDOCANLI CANLI — KAPALIÇARŞI'NIN 17 MEZAT SALONU CEBİNİZDE! ✨</p>
             <p>Kıymetli Koleksiyonerlerimiz ve Değerli Dostlarımız; Türkiye'nin ilk 17 Salonlu, 7/24 Yapay Zeka &amp; Canlı Reji Destekli Yeni Nesil Mezat Platformunda bizimle olduğunuz için gönülden teşekkür ederiz.</p>
             <p>🌐 Ana Giriş: <a href="https://hamidocanli.com/" target="_blank" rel="noopener noreferrer">https://hamidocanli.com/</a></p>
             <ul class="davet-liste">
@@ -3439,7 +3439,7 @@
 <script>
     // === ŞİRKET VE BANKA BİLGİLERİ ŞABLONU (BURADAN DÜZENLEYİN) ===
     const KURUMSAL_BILGILER = {
-        sirketUnvani: "HALİÇ ANTİK MEZAT (Şirket Resmi Ünvanı Girilecek)",
+        sirketUnvani: "HAMİDOCANLI MEZAT (Şirket Resmi Ünvanı Girilecek)",
         vergiDairesi: "Vergi Dairesi ve VKN Girilecek",
         mersisNo: "MERSİS No Girilecek",
         bankaAdi: "Banka Adı Girilecek",
@@ -8417,7 +8417,7 @@
                 etiket.textContent = JSON.stringify({
                     '@context': 'https://schema.org',
                     '@type': 'BroadcastEvent',
-                    name: ((dukkanlar[aktifDukkan] && dukkanlar[aktifDukkan].ad) || 'Haliç Antik') + ' Canlı Mezat',
+                    name: ((dukkanlar[aktifDukkan] && dukkanlar[aktifDukkan].ad) || 'HAMİDOCANLI') + ' Canlı Mezat',
                     isLiveBroadcast: true,
                     url: kanonik
                 });
@@ -8428,7 +8428,7 @@
         const fiyat = Number(urun.guncel_fiyat || urun.fiyat || 0);
         const gorselHam = (urun.fotograflar && urun.fotograflar[0]) || '/static/img/varsayilan_urun.png';
         const gorsel = /^https?:\/\//i.test(gorselHam) ? gorselHam : ('https://hamidocanli.com' + (gorselHam.charAt(0) === '/' ? gorselHam : '/' + gorselHam));
-        const aciklamaHam = (urun.tanitim_yazisi || 'Haliç Antik canlı mezat eseri').slice(0, 180);
+        const aciklamaHam = (urun.tanitim_yazisi || 'HAMİDOCANLI canlı mezat eseri').slice(0, 180);
         const aciklama = window.canliYayinBuDukkan ? (aciklamaHam + ' Şu an canlı mezattayız.').slice(0, 200) : aciklamaHam;
         const baslik = window.canliYayinBuDukkan ? ('🔴 CANLI | ' + ad) : ad;
         const yayinAdi = (sonCanliYayin && sonCanliYayin.yayin_basligi) || baslik;
@@ -8490,7 +8490,7 @@
     }
 
     var DAVET_KARTI_METNI = [
-        "🏛️ HALİÇ ANTİK CANLI — KAPALIÇARŞI'NIN 17 MEZAT SALONU CEBİNİZDE! ✨",
+        "🏛️ HAMİDOCANLI CANLI — KAPALIÇARŞI'NIN 17 MEZAT SALONU CEBİNİZDE! ✨",
         "Kıymetli Koleksiyonerlerimiz ve Değerli Dostlarımız; Türkiye'nin ilk 17 Salonlu, 7/24 Yapay Zeka & Canlı Reji Destekli Yeni Nesil Mezat Platformunda bizimle olduğunuz için gönülden teşekkür ederiz.",
         "🌐 Ana Giriş: https://hamidocanli.com/",
         "• Antika: https://hamidocanli.com/?dukkan=antika",

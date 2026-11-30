@@ -4847,7 +4847,7 @@ _KURUMSAL_ALANLAR = (
     "eposta",
 )
 _KURUMSAL_VARSAYILAN = {
-    "sirketUnvani": "HALİÇ ANTİK MEZAT (Şirket Resmi Ünvanı Girilecek)",
+    "sirketUnvani": "HAMİDOCANLI MEZAT (Şirket Resmi Ünvanı Girilecek)",
     "vergiDairesi": "Vergi Dairesi ve VKN Girilecek",
     "mersisNo": "MERSİS No Girilecek",
     "bankaAdi": "Banka Adı Girilecek",
@@ -5724,7 +5724,7 @@ def otp_eposta_gonder(alici, kod):
         import smtplib
         from email.message import EmailMessage
         ileti = EmailMessage()
-        ileti["Subject"] = "Haliç Antik doğrulama kodu"
+        ileti["Subject"] = "HAMİDOCANLI doğrulama kodu"
         ileti["From"] = os.environ.get("SMTP_FROM", "").strip() or os.environ.get("SMTP_USER", "")
         ileti["To"] = alici
         ileti.set_content(
@@ -7683,7 +7683,7 @@ LOGIN_PAGE_HTML = """
 <!DOCTYPE html>
 <html lang="tr">
 <head>
-    <meta charset="UTF-8"><title>Haliç Antik - Yönetici Girişi</title>
+    <meta charset="UTF-8"><title>HAMİDOCANLI - Yönetici Girişi</title>
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <style>
         body { background: #0f172a; color: #f8fafc; font-family: sans-serif; display: flex; justify-content: center; align-items: center; min-height: 100vh; margin: 0; }
@@ -7731,7 +7731,7 @@ TWO_FA_PAGE_HTML = """
 <!DOCTYPE html>
 <html lang="tr">
 <head>
-    <meta charset="UTF-8"><title>Haliç Antik - 2FA Doğrulama</title>
+    <meta charset="UTF-8"><title>HAMİDOCANLI - 2FA Doğrulama</title>
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <style>
         body { background: #0f172a; color: #f8fafc; font-family: sans-serif; display: flex; justify-content: center; align-items: center; min-height: 100vh; margin: 0; }
@@ -14741,5 +14741,5 @@ print("[BOOT] import bitti, gunicorn portu acabilir", flush=True)
 # ==========================================
 if __name__ == "__main__":
     port = int(os.environ.get("PORT", 5000))
-    print(f"🚀 Haliç Antik Çok Dükkanlı Mezat Portalı http://127.0.0.1:{port} adresinde başlatılıyor...")
+    print(f"🚀 HAMİDOCANLI Çok Dükkanlı Mezat Portalı http://127.0.0.1:{port} adresinde başlatılıyor...")
     socketio.run(app, host="0.0.0.0", port=port, debug=True, use_reloader=False)

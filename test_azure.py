@@ -12,7 +12,7 @@ speech_config.speech_synthesis_voice_name = Config.AZURE_SPEECH_VOICE
 
 synthesizer = speechsdk.SpeechSynthesizer(speech_config=speech_config)
 sonuc = synthesizer.speak_text_async(
-    "Haliç Antik mezatına hoş geldiniz! Canlı sunucu yayında."
+    "HAMİDOCANLI mezatına hoş geldiniz! Canlı sunucu yayında."
 ).get()
 
 if sonuc.reason == speechsdk.ResultReason.SynthesizingAudioCompleted:

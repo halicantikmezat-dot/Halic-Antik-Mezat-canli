@@ -88,7 +88,7 @@ Alternatif giriş: https://www.hamidocanli.com/
 ## Topluma yayma ve teşekkür kartı
 
 ```
-🏛️ HALİÇ ANTİK CANLI — KAPALIÇARŞI'NIN 13 MEZAT SALONU CEBİNİZDE! ✨
+🏛️ HAMİDOCANLI CANLI — KAPALIÇARŞI'NIN 13 MEZAT SALONU CEBİNİZDE! ✨
 Kıymetli Koleksiyonerlerimiz ve Değerli Dostlarımız; Türkiye'nin ilk 13 Salonlu, 7/24 Yapay Zeka & Canlı Reji Destekli Yeni Nesil Mezat Platformunda bizimle olduğunuz için gönülden teşekkür ederiz.
 🌐 Ana Giriş (Tüm Tarayıcı & Cihazlar): https://hamidocanli.com/
 🌐 Alternatif Giriş (www): https://www.hamidocanli.com/

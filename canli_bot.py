@@ -824,7 +824,7 @@ if keyboard:
 
 if __name__ == "__main__":
     print("==================================================")
-    print("🚀 HALİÇ ANTİK - CANLI MEZAT SUNUCUSU")
+    print("🚀 HAMİDOCANLI - CANLI MEZAT SUNUCUSU")
     print("==================================================")
     print(f"👉 Model                : {MODEL_ADI}")
     print("👉 Ses Motoru           : Azure In-Memory Stream (tr-TR-AhmetNeural)")

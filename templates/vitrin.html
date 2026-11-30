@@ -5,7 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>HAMİDOCANLI - Ürün Vitrini</title>
     <meta property="og:title" content="HAMİDOCANLI - Ürün Vitrini">
-    <meta property="og:description" content="Haliç Antik vitrin. Lotları inceleyin, ön teklif verin veya hemen alın.">
+    <meta property="og:description" content="HAMİDOCANLI vitrin. Lotları inceleyin, ön teklif verin veya hemen alın.">
     <meta property="og:image" content="/static/img/varsayilan_urun.png">
     <meta property="og:url" content="">
     <meta property="og:type" content="website">
@@ -260,7 +260,7 @@
 <body>
 
 <div class="vitrin-header">
-    <h2>🏛️ HALİÇ ANTİK MEZAT - <span id="vitrinDukkanAd">GÜMÜŞ VİTRİNİ</span></h2>
+    <h2>🏛️ HAMİDOCANLI MEZAT - <span id="vitrinDukkanAd">GÜMÜŞ VİTRİNİ</span></h2>
     <div class="header-actions">
         <button type="button" class="pwa-indir pwa-indir-tetik" id="pwaIndirVitrin" onclick="pwaUygulamayiIndir()">
             <span class="pwa-uzun">📲 Uygulamayı İndir</span>
@@ -401,7 +401,7 @@
 <script>
     // === ŞİRKET VE BANKA BİLGİLERİ ŞABLONU (BURADAN DÜZENLEYİN) ===
     const KURUMSAL_BILGILER = {
-        sirketUnvani: "HALİÇ ANTİK MEZAT (Şirket Resmi Ünvanı Girilecek)",
+        sirketUnvani: "HAMİDOCANLI MEZAT (Şirket Resmi Ünvanı Girilecek)",
         vergiDairesi: "Vergi Dairesi ve VKN Girilecek",
         mersisNo: "MERSİS No Girilecek",
         bankaAdi: "Banka Adı Girilecek",
@@ -620,7 +620,7 @@
     }
 
     function vitrinWhatsappPaylas(adEncoded, lot) {
-        const ad = adEncoded ? decodeURIComponent(adEncoded) : 'Haliç Antik vitrin';
+        const ad = adEncoded ? decodeURIComponent(adEncoded) : 'HAMİDOCANLI vitrin';
         const metin = (lot ? ('LOT #' + lot + ' ') : '') + ad + ' ' + window.location.href;
         window.open('https://wa.me/?text=' + encodeURIComponent(metin), '_blank');
     }

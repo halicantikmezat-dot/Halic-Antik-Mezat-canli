@@ -147,7 +147,7 @@ def register_routes(app, db, admin_required_decorator):
     <html lang="tr">
     <head>
         <meta charset="UTF-8">
-        <title>Haliç Antik - Tedarikçi & Kargo Yönetimi</title>
+        <title>HAMİDOCANLI - Tedarikçi & Kargo Yönetimi</title>
         <meta name="viewport" content="width=device-width, initial-scale=1.0">
         <style>
             body { background: #0f172a; color: #f8fafc; font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; margin: 0; padding: 20px; }
@@ -302,7 +302,7 @@ def register_routes(app, db, admin_required_decorator):
                 }
 
                 tbody.innerHTML = filtrelenmis.map(s => {
-                    let aliciMesaj = encodeURIComponent(`Sayın ${s.alici_adi}, Haliç Antik'ten kazandığınız LOT #${s.lot} (${s.urun_adi}) için ödeme beklenmektedir. Tutar: ${s.fiyat} TL.`);
+                    let aliciMesaj = encodeURIComponent(`Sayın ${s.alici_adi}, HAMİDOCANLI'ten kazandığınız LOT #${s.lot} (${s.urun_adi}) için ödeme beklenmektedir. Tutar: ${s.fiyat} TL.`);
                     let saticiMesaj = encodeURIComponent(`Tebrikler ${s.tedarikci_adi || 'Satıcımız'}, LOT #${s.lot} (${s.urun_adi}) ${s.fiyat} TL'ye satılmıştır. Alıcı ödemesi güvence altındadır. Lütfen paketleme videosunu çekerek kargoya veriniz.`);
                     let saticiTel = formatliTelefon(s.tedarikci_tel);
 
