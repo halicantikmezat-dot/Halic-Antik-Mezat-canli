@@ -10,24 +10,32 @@ from gevent import monkey
 
 
 def _gevent_ssl_kapali():
-    gercek = getattr(monkey.patch_all, "_halic_gercek", monkey.patch_all)
+    """Yamayı en fazla bir kez uygular. Gunicorn işçisi daha önce vurduysa dokunmaz."""
+    if getattr(monkey, "_halic_yama_yapildi", False) or monkey.is_module_patched("socket"):
+        return None
+    if getattr(monkey.patch_all, "_halic_tek", False):
+        return monkey.patch_all
 
-    def _ssl_kapali(*args, **kwargs):
-        if len(args) >= 7:
-            args = list(args)
-            args[6] = False
-            args = tuple(args)
-        else:
-            kwargs["ssl"] = False
-        return gercek(*args, **kwargs)
+    gercek = monkey.patch_all
 
-    _ssl_kapali._halic_gercek = gercek
+    def _ssl_kapali(*_args, **_kwargs):
+        if getattr(monkey, "_halic_yama_yapildi", False):
+            return None
+        sonuc = gercek(thread=True, contextvars=True, ssl=False)
+        monkey._halic_yama_yapildi = True
+        return sonuc
+
+    _ssl_kapali._halic_tek = True
     monkey.patch_all = _ssl_kapali
     return _ssl_kapali
 
 
-_gevent_ssl_kapali()(thread=True, contextvars=True, ssl=False)
-print("[BOOT] gevent yamasi thread=1 contextvars=1 ssl=0", flush=True)
+_gevent_sarmal = _gevent_ssl_kapali()
+if _gevent_sarmal is not None and not getattr(monkey, "_halic_yama_yapildi", False):
+    _gevent_sarmal(thread=True, contextvars=True, ssl=False)
+    print("[BOOT] gevent yamasi thread=1 contextvars=1 ssl=0", flush=True)
+else:
+    print("[BOOT] gevent yamasi zaten tek sefer uygulandi ssl=0", flush=True)
 
 
 def _eventlet_monkey_patch_engelle():
@@ -14723,85 +14731,94 @@ def _canli_yayin_rotalarini_kaydet():
 _canli_yayin_rotalarini_kaydet()
 
 
-def _boot_kalan_modul_baglantilari():
-    """Import greenlet'i beklemez. Ağ, Redis, veritabanı ve orkestratör bu yeşil işte kalır."""
-    import gevent as _gevent_canli
+print("[BOOT] kamera sinyal", flush=True)
+try:
+    from kamera_sinyal import bagla as _kamera_sinyal_bagla
 
-    if _canli_yayin_modulu is not None:
-        try:
-            _gevent_canli.spawn_later(
-                5,
-                _canli_yayin_modulu.bagla,
-                app=app,
-                db=db,
-                socketio=socketio,
-                dukkanlar=DUKKANLAR,
-                dukkan_dogrula=dukkan_dogrula,
-                tutar_coz=turkce_tutar_coz,
-                odalar=odalar,
-                oda_kilitleri=oda_kilitleri,
-                urun_model=Urun,
-                teklif_model=Teklif,
-                pey_kabul=_pey_kabul_mu,
-                pey_duyur=_pey_duyur,
-                gizli_esik=_gizli_esige_vardi,
-                erken_sat=_pazarlik_erken_sat,
-                nabiz=_nabiz_dokun,
-                iki_oda=_iki_odayi,
-                sicak_soguk=ahmet_sicak_soguk_seslendir,
-                pey_ses=ahmet_pey_reaksiyonunu_seslendir,
-                acilis_tabani=_acilis_tabani,
-                kopru_kabul=_kopru_kabul,
-                otonom_pas=diger_otonom_pas_gec,
-            )
-            print("[BOOT] canli yayin baglantisi 5sn sonraya birakildi", flush=True)
-        except Exception as hata:
-            print(f"[BOOT] canli yayin baglantisi atlandi: {hata}", flush=True)
+    _kamera_sinyal_bagla(socketio, lambda: bool(session.get("is_admin")))
+    print("[BOOT] kamera sinyal hazir", flush=True)
+except Exception as hata:
+    print(f"[BOOT] kamera sinyal atlandi: {hata}", flush=True)
 
-    _gevent_canli.sleep(0.05)
-    print("[BOOT] kamera sinyal", flush=True)
-    try:
-        from kamera_sinyal import bagla as _kamera_sinyal_bagla
-
-        _kamera_sinyal_bagla(socketio, lambda: bool(session.get("is_admin")))
-        print("[BOOT] kamera sinyal hazir", flush=True)
-    except Exception as hata:
-        print(f"[BOOT] kamera sinyal atlandi: {hata}", flush=True)
-
-    _gevent_canli.sleep(0.05)
+print("[BOOT] tedarikci ve sosyal rotalar", flush=True)
+try:
     from tedarikci_havuzu import tedarikci_bp
+
     app.register_blueprint(tedarikci_bp)
+    print("[BOOT] tedarikci hazir", flush=True)
+except Exception as hata:
+    print(f"[BOOT] tedarikci atlandi: {hata}", flush=True)
+
+try:
     app.register_blueprint(__import__("sosyal_kopru_havuzu").bp)
+    print("[BOOT] sosyal kopru hazir", flush=True)
+except Exception as hata:
+    print(f"[BOOT] sosyal kopru atlandi: {hata}", flush=True)
+
+try:
     app.register_blueprint(__import__("sosyal_orkestrator").bp)
+    print("[BOOT] sosyal orkestrator hazir", flush=True)
+except Exception as hata:
+    print(f"[BOOT] sosyal orkestrator atlandi: {hata}", flush=True)
 
-    _gevent_canli.sleep(0.05)
-    print("[BOOT] kampanya duyuru", flush=True)
+print("[BOOT] kampanya duyuru", flush=True)
+try:
+    from kampanya_duyuru import bagla as _kampanya_duyuru_bagla
+
+    _kampanya_duyuru_bagla(app)
+    print("[BOOT] kampanya duyuru hazir", flush=True)
+except Exception as hata:
+    print(f"[BOOT] kampanya duyuru atlandi: {hata}", flush=True)
+
+print("[BOOT] fanus yarisi", flush=True)
+try:
+    from fanus_yarisi import bagla as _fanus_yarisi_bagla
+
+    _fanus_yarisi_bagla(app, db, socketio, dukkan_dogrula)
+    print("[BOOT] fanus yarisi hazir", flush=True)
+except Exception as hata:
+    print(f"[BOOT] fanus yarisi atlandi: {hata}", flush=True)
+
+
+def _boot_canli_yayin_bagla():
+    """Ağ, Redis ve veritabanı yükü import'u bekletmez."""
+    if _canli_yayin_modulu is None:
+        return
     try:
-        from kampanya_duyuru import bagla as _kampanya_duyuru_bagla
-
-        _kampanya_duyuru_bagla(app)
-        print("[BOOT] kampanya duyuru hazir", flush=True)
+        _canli_yayin_modulu.bagla(
+            app=app,
+            db=db,
+            socketio=socketio,
+            dukkanlar=DUKKANLAR,
+            dukkan_dogrula=dukkan_dogrula,
+            tutar_coz=turkce_tutar_coz,
+            odalar=odalar,
+            oda_kilitleri=oda_kilitleri,
+            urun_model=Urun,
+            teklif_model=Teklif,
+            pey_kabul=_pey_kabul_mu,
+            pey_duyur=_pey_duyur,
+            gizli_esik=_gizli_esige_vardi,
+            erken_sat=_pazarlik_erken_sat,
+            nabiz=_nabiz_dokun,
+            iki_oda=_iki_odayi,
+            sicak_soguk=ahmet_sicak_soguk_seslendir,
+            pey_ses=ahmet_pey_reaksiyonunu_seslendir,
+            acilis_tabani=_acilis_tabani,
+            kopru_kabul=_kopru_kabul,
+            otonom_pas=diger_otonom_pas_gec,
+        )
+        print("[BOOT] canli yayin baglandi", flush=True)
     except Exception as hata:
-        print(f"[BOOT] kampanya duyuru atlandi: {hata}", flush=True)
-
-    _gevent_canli.sleep(0.05)
-    print("[BOOT] fanus yarisi", flush=True)
-    try:
-        from fanus_yarisi import bagla as _fanus_yarisi_bagla
-
-        _fanus_yarisi_bagla(app, db, socketio, dukkan_dogrula)
-        print("[BOOT] fanus yarisi hazir", flush=True)
-    except Exception as hata:
-        print(f"[BOOT] fanus yarisi atlandi: {hata}", flush=True)
-
-    _gevent_canli.sleep(0.05)
-    _gecikmeli_baslangici_kur()
+        print(f"[BOOT] canli yayin baglantisi atlandi: {hata}", flush=True)
 
 
 if __name__ == "__main__" or "gunicorn" in sys.modules:
+    _gecikmeli_baslangici_kur()
     import gevent as _gevent_boot
 
-    _gevent_boot.spawn_later(5, _boot_kalan_modul_baglantilari)
+    _gevent_boot.spawn_later(3, _boot_canli_yayin_bagla)
+    print("[BOOT] canli yayin baglantisi 3sn sonraya birakildi", flush=True)
 print("[BOOT] import bitti, gunicorn portu acabilir", flush=True)
 
 # ==========================================

@@ -1562,28 +1562,40 @@
 </div>
 
 <script>
-    document.addEventListener("click", async function (olay) {
+    document.addEventListener("click", function (olay) {
         var hedef = olay.target && olay.target.closest
-            ? olay.target.closest("button, a.btn, .shop-tab, label.btn")
+            ? olay.target.closest("button, a, .btn, .shop-tab, label, [role='button'], input[type='button'], input[type='submit'], summary")
             : null;
-        if (!hedef || hedef.disabled) return;
+        if (!hedef) return;
         try {
             var Ses = window.AudioContext || window.webkitAudioContext;
             if (!Ses) return;
-            if (!window._adminAudioCtx) window._adminAudioCtx = new Ses();
+            if (!window._adminAudioCtx || window._adminAudioCtx.state === "closed") {
+                window._adminAudioCtx = new Ses();
+            }
             var ctx = window._adminAudioCtx;
-            if (ctx.state === "suspended") await ctx.resume();
-            var osc = ctx.createOscillator();
-            var kazanc = ctx.createGain();
-            osc.type = "sine";
-            osc.frequency.value = 880;
-            kazanc.gain.setValueAtTime(0.07, ctx.currentTime);
-            osc.connect(kazanc);
-            kazanc.connect(ctx.destination);
-            osc.start();
-            osc.stop(ctx.currentTime + 0.1);
+            var cal = function () {
+                try {
+                    var osc = ctx.createOscillator();
+                    var kazanc = ctx.createGain();
+                    osc.type = "sine";
+                    osc.frequency.value = 880;
+                    kazanc.gain.setValueAtTime(0.07, ctx.currentTime);
+                    osc.connect(kazanc);
+                    kazanc.connect(ctx.destination);
+                    osc.start();
+                    osc.stop(ctx.currentTime + 0.1);
+                } catch (err) {}
+            };
+            if (ctx.state === "suspended") {
+                var acilis = ctx.resume();
+                if (acilis && acilis.then) acilis.then(cal).catch(function () {});
+                else cal();
+            } else {
+                cal();
+            }
         } catch (err) {}
-    });
+    }, true);
 
     const KURUMSAL_BILGILER = {
         sirketUnvani: "HAMİDOCANLI MEZAT (Şirket Resmi Ünvanı Girilecek)",
@@ -2448,7 +2460,11 @@
             .finally(function () { if (zamanAsimi) clearTimeout(zamanAsimi); });
     }
 
+    var canliYayinIslemSuruyor = false;
+
     async function canliYayinAnahtar() {
+        if (canliYayinIslemSuruyor) return;
+        canliYayinIslemSuruyor = true;
         const anahtar = document.getElementById('cyAnahtar');
         try {
             if (anahtar) anahtar.disabled = true;
@@ -2462,6 +2478,7 @@
                 : ((err && err.message) || 'Canlı yayın işlemi tamamlanamadı.');
             canliYayinNotu(mesaj);
         } finally {
+            canliYayinIslemSuruyor = false;
             if (anahtar) anahtar.disabled = false;
         }
     }

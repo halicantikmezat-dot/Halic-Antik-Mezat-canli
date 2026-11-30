@@ -2,7 +2,7 @@ const TikTok = require('tiktok-live-connector');
 const http = require('http');
 
 const tiktokUsername = (process.env.TIKTOK_USERNAME || 'halicantikmezat34').replace(/^@/, '');
-const FLASK_PORT = Number(process.env.FLASK_PORT || 5000);
+const FLASK_PORT = Number(process.env.PORT || process.env.FLASK_PORT || 5000);
 const BOT_PORT = Number(process.env.BOT_PORT || 5005);
 
 const WebcastConnection = TikTok.WebcastPushConnection || TikTok.TikTokLiveConnection || TikTok.default || TikTok;

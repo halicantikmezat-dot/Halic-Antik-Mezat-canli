@@ -13,6 +13,7 @@ import secrets
 import shutil
 import subprocess
 import threading
+import time
 
 _DOSYA = os.path.join(os.path.dirname(os.path.abspath(__file__)), "instance", "sosyal_yayin_havuzu.json")
 _KILIT = threading.RLock()
@@ -227,7 +228,18 @@ def _kopya_cikis_bayraklari(hedef):
     return bayrak
 
 
+def _parca_uyarisi_mi(metin):
+    """MediaRecorder dilimleri ffmpeg'in beklediği tam dosya değildir. Boruyu tıkayan spam sayılmaz."""
+    satir = str(metin or "").lower()
+    return (
+        "invalid data found when processing input" in satir
+        or "error while decoding" in satir
+    )
+
+
 def _onemli_satir(metin):
+    if _parca_uyarisi_mi(metin):
+        return False
     satir = str(metin or "").lower()
     return any(
         iz in satir
@@ -718,9 +730,10 @@ def _slot_yaz(slot, paket, baslik, mime):
     if dustu or stdin is None:
         return
     try:
-        if on_ek:
-            _stdin_yaz(stdin, on_ek)
-        _stdin_yaz(stdin, paket)
+        if on_ek and not _stdin_yaz(stdin, on_ek):
+            return
+        if not _stdin_yaz(stdin, paket):
+            return
     except Exception:
         _hata_isaretle(slot, "Yayın koptu", nesil)
         return
@@ -753,14 +766,115 @@ def _baslik_kopya():
         return _BASLIK, _MIME
 
 
-def _stdin_yaz(stdin, paket):
-    kalan = paket
+_STDIN_YAZILIYOR = {}
+
+
+def _stdin_yaz(stdin, paket, zaman_asimi=0.2):
+    """True: yazıldı. False: boru dolu, süreç yaşar ve parça düşer. OSError: süreç kapalı."""
+    if stdin is None or getattr(stdin, "closed", False):
+        raise OSError("ffmpeg stdin kapandi")
+    veri = bytes(paket or b"")
+    if not veri:
+        return True
+    try:
+        os.set_blocking(stdin.fileno(), False)
+        bloklamaz = True
+    except Exception:
+        bloklamaz = False
+    if not bloklamaz:
+        return _stdin_yaz_havuz(stdin, veri, zaman_asimi)
+    kalan = veri
+    bitis = time.monotonic() + float(zaman_asimi)
     while kalan:
-        yazilan = stdin.write(kalan)
-        if not yazilan:
+        try:
+            yazilan = stdin.write(kalan)
+        except BlockingIOError:
+            yazilan = 0
+        except (BrokenPipeError, OSError, ValueError):
             raise OSError("ffmpeg stdin kapandi")
+        if not yazilan:
+            if time.monotonic() >= bitis:
+                return False
+            try:
+                import gevent
+
+                gevent.sleep(0.01)
+            except Exception:
+                return False
+            continue
         kalan = kalan[yazilan:]
-    stdin.flush()
+    try:
+        stdin.flush()
+    except BlockingIOError:
+        return False
+    except (BrokenPipeError, OSError, ValueError):
+        raise OSError("ffmpeg stdin kapandi")
+    return True
+
+
+def _stdin_yaz_havuz(stdin, veri, zaman_asimi):
+    """Boru non-blocking yapılamazsa yazma gerçek iplikte kalır, hub beklemez."""
+    anahtar = id(stdin)
+    if _STDIN_YAZILIYOR.get(anahtar):
+        return False
+    _STDIN_YAZILIYOR[anahtar] = True
+    try:
+        import gevent
+        from gevent.event import AsyncResult
+    except Exception:
+        _STDIN_YAZILIYOR.pop(anahtar, None)
+        raise OSError("ffmpeg stdin kapandi")
+    kutu = AsyncResult()
+
+    def _is():
+        try:
+            kalan = veri
+            while kalan:
+                yazilan = stdin.write(kalan)
+                if not yazilan:
+                    raise OSError("ffmpeg stdin kapandi")
+                kalan = kalan[yazilan:]
+            stdin.flush()
+            kutu.set(True)
+        except Exception as hata:
+            kutu.set(hata)
+        finally:
+            _STDIN_YAZILIYOR.pop(anahtar, None)
+
+    try:
+        gevent.get_hub().threadpool.spawn(_is)
+        sonuc = kutu.get(timeout=zaman_asimi)
+    except Exception as hata:
+        if type(hata).__name__ == "Timeout":
+            return False
+        raise OSError("ffmpeg stdin kapandi")
+    if isinstance(sonuc, Exception):
+        raise OSError("ffmpeg stdin kapandi")
+    return True
+
+
+def sureci_hemen_kapat(proc):
+    """terminate ardından kill. Uzun wait hub'ı ve RAM'i tutmaz."""
+    if proc is None:
+        return
+    try:
+        if proc.stdin and not proc.stdin.closed:
+            proc.stdin.close()
+    except Exception:
+        pass
+    if proc.poll() is not None:
+        return
+    for adim in ("terminate", "kill"):
+        try:
+            getattr(proc, adim)()
+        except Exception:
+            pass
+        try:
+            proc.wait(timeout=0.05)
+        except Exception:
+            pass
+        if proc.poll() is not None:
+            return
 
 
 def _proc_dustu_mu(slot):
@@ -780,21 +894,7 @@ def _proc_birak(slot):
 
 
 def _proc_kapat(proc):
-    if proc is None:
-        return
-    try:
-        if proc.stdin and not proc.stdin.closed:
-            proc.stdin.close()
-    except Exception:
-        pass
-    try:
-        proc.wait(timeout=3)
-    except Exception:
-        try:
-            proc.kill()
-            proc.wait(timeout=2)
-        except Exception:
-            pass
+    sureci_hemen_kapat(proc)
 
 
 def _surec_ac(hedef, mime, slot):
@@ -831,6 +931,11 @@ def _stderr_oku(slot, proc):
                 break
             metin = _maske(satir.decode("utf-8", "replace")).strip()
             if not metin:
+                continue
+            if _parca_uyarisi_mi(metin):
+                if not slot.get("_parca_uyari"):
+                    slot["_parca_uyari"] = True
+                    print("[SOSYAL HAVUZ] beklenen parca uyarisi yoksayildi", flush=True)
                 continue
             with slot["kilit"]:
                 slot["son_satir"] = metin[:240]
@@ -1019,9 +1124,10 @@ def _encoder_yaz(ortak, paket, baslik, mime):
     if not yeni:
         _kopyalari_ac(ortak, False)
     try:
-        if on_ek:
-            _stdin_yaz(stdin, on_ek)
-        _stdin_yaz(stdin, paket)
+        if on_ek and not _stdin_yaz(stdin, on_ek):
+            return
+        if not _stdin_yaz(stdin, paket):
+            return
     except Exception:
         _encoder_hata(ortak, "Kodlayıcı koptu", nesil)
 
@@ -1154,7 +1260,8 @@ def _kopya_isci(ortak, kopya):
         if proc is None or proc.stdin is None:
             return
         try:
-            _stdin_yaz(proc.stdin, blok)
+            if not _stdin_yaz(proc.stdin, blok):
+                return
         except Exception:
             _kopya_hata(ortak, kopya, kopya.get("son_satir") or "Yayın koptu")
             return
@@ -1350,6 +1457,11 @@ def _stderr_ortak(ortak, proc, bitti=None):
             metin = _maske(satir.decode("utf-8", "replace")).strip()
             if not metin:
                 continue
+            if _parca_uyarisi_mi(metin):
+                if not ortak.get("_parca_uyari"):
+                    ortak["_parca_uyari"] = True
+                    print("[SOSYAL HAVUZ] beklenen parca uyarisi yoksayildi", flush=True)
+                continue
             with ortak["kilit"]:
                 ortak["son_satir"] = metin[:240]
                 if _onemli_satir(metin):
@@ -1372,6 +1484,11 @@ def _stderr_kopya(kopya, proc):
                 break
             metin = _maske(satir.decode("utf-8", "replace")).strip()
             if not metin:
+                continue
+            if _parca_uyarisi_mi(metin):
+                if not kopya.get("_parca_uyari"):
+                    kopya["_parca_uyari"] = True
+                    print("[SOSYAL HAVUZ] beklenen parca uyarisi yoksayildi", flush=True)
                 continue
             kopya["son_satir"] = metin[:240]
             if _onemli_satir(metin):

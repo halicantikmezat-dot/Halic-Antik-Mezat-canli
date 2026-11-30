@@ -524,7 +524,11 @@ def yorumdan_pey_coz(mesaj, tutar_coz=None):
     return _cumle_ici_tutar(metin, tutar_coz)
 
 
+_BASLAT_SURUYOR = False
+
+
 def _baslat(veri):
+    global _BASLAT_SURUYOR
     kod = _dukkan_kodu(veri.get("dukkan"))
     if kod != _SABIT_CANLI_DUKKAN:
         return {
@@ -533,46 +537,77 @@ def _baslat(veri):
         }
     with _KILIT:
         kayit = _kopya()
-        _alanlari_isle(kayit, veri, kod)
-        taslak = dict((kayit.get("taslaklar") or {}).get(kod) or {})
-        kayit["aktif_dukkan"] = kod
-        kayit["yayin_basligi"] = str(
-            veri.get("yayin_basligi") or taslak.get("yayin_basligi") or ""
-        ).strip()[:180]
-        kayit["yayin_url"] = _guvenli_url(
-            veri.get("yayin_url") or taslak.get("yayin_url") or ""
-        )
-        kayit["baslangic_zamani"] = datetime.now(timezone.utc).isoformat(timespec="seconds")
-        taslaklar = dict(kayit.get("taslaklar") or {})
-        taslaklar[kod] = {
-            "yayin_basligi": kayit["yayin_basligi"],
-            "yayin_url": kayit["yayin_url"],
-        }
-        kayit["taslaklar"] = taslaklar
-        _BELLEK.update(kayit)
-        anlik = _kopya()
-    _kalici_yaz(anlik)
-    _olcum_sifirla()
+        if _BASLAT_SURUYOR or str(kayit.get("aktif_dukkan") or "") == _SABIT_CANLI_DUKKAN:
+            zaten = True
+        else:
+            zaten = False
+            _BASLAT_SURUYOR = True
+            _alanlari_isle(kayit, veri, kod)
+            taslak = dict((kayit.get("taslaklar") or {}).get(kod) or {})
+            kayit["aktif_dukkan"] = kod
+            kayit["yayin_basligi"] = str(
+                veri.get("yayin_basligi") or taslak.get("yayin_basligi") or ""
+            ).strip()[:180]
+            kayit["yayin_url"] = _guvenli_url(
+                veri.get("yayin_url") or taslak.get("yayin_url") or ""
+            )
+            kayit["baslangic_zamani"] = datetime.now(timezone.utc).isoformat(timespec="seconds")
+            taslaklar = dict(kayit.get("taslaklar") or {})
+            taslaklar[kod] = {
+                "yayin_basligi": kayit["yayin_basligi"],
+                "yayin_url": kayit["yayin_url"],
+            }
+            kayit["taslaklar"] = taslaklar
+            _BELLEK.update(kayit)
+            anlik = _kopya()
+    if zaten:
+        paket = herkese_acik_durum()
+        paket["success"] = True
+        paket["ayarlar"] = _ayarlar_paketi()
+        paket["mesaj"] = "Diğer - Her Şey canlı yayını zaten açık."
+        return paket
     try:
-        platform_dinleyici_baslat(anlik)
-    except Exception as hata:
-        print(f"[CANLI YAYIN] dinleyici baslatilamadi: {hata}", flush=True)
-    _olay_yayinla(anlik)
-    _otomasyon_sinyali(anlik)
-    try:
-        _push_yayin_basladi(anlik)
-    except Exception as hata:
-        print(f"[CANLI YAYIN] web push atlandi: {hata}", flush=True)
-    _otonom_pas_uygula(True)
-    try:
-        _restream_istek_guncelle()
-    except Exception as hata:
-        print(f"[RESTREAM] baslangic atlandi: {hata}", flush=True)
-    paket = herkese_acik_durum()
-    paket["success"] = True
-    paket["ayarlar"] = _ayarlar_paketi()
-    paket["mesaj"] = _dukkan_adi(kod) + " dükkanında canlı yayın başladı."
-    return paket
+        _kalici_yaz(anlik)
+        _olcum_sifirla()
+        try:
+            platform_dinleyici_baslat(anlik)
+        except Exception as hata:
+            print(f"[CANLI YAYIN] dinleyici baslatilamadi: {hata}", flush=True)
+        _olay_yayinla(anlik)
+        _otomasyon_sinyali(anlik)
+        try:
+            _push_yayin_basladi(anlik)
+        except Exception as hata:
+            print(f"[CANLI YAYIN] web push atlandi: {hata}", flush=True)
+        _otonom_pas_uygula(True)
+        with _KILIT:
+            hala = str(_kopya().get("aktif_dukkan") or "") == _SABIT_CANLI_DUKKAN
+        if not hala:
+            try:
+                platform_dinleyici_durdur()
+            except Exception as hata:
+                print(f"[CANLI YAYIN] dinleyici kapatilamadi: {hata}", flush=True)
+            try:
+                _restream_kopru_durdur()
+            except Exception as hata:
+                print(f"[RESTREAM] kapanis atlandi: {hata}", flush=True)
+            paket = herkese_acik_durum()
+            paket["success"] = True
+            paket["ayarlar"] = _ayarlar_paketi()
+            paket["mesaj"] = "Canlı yayın durduruldu. Diğer - Her Şey normal mezat düzenine döndü."
+            return paket
+        try:
+            _restream_istek_guncelle()
+        except Exception as hata:
+            print(f"[RESTREAM] baslangic atlandi: {hata}", flush=True)
+        paket = herkese_acik_durum()
+        paket["success"] = True
+        paket["ayarlar"] = _ayarlar_paketi()
+        paket["mesaj"] = _dukkan_adi(kod) + " dükkanında canlı yayın başladı."
+        return paket
+    finally:
+        with _KILIT:
+            _BASLAT_SURUYOR = False
 
 
 def _durdur(veri):
@@ -1117,7 +1152,25 @@ def _hedef_dukkan(istenen):
     return str(_kopya().get("aktif_dukkan") or "")
 
 
+def _sade_dukkan_adi(ham):
+    kat = str(ham or "").strip().lower()
+    for eski, yeni in (("ı", "i"), ("ş", "s"), ("ğ", "g"), ("ü", "u"), ("ö", "o"), ("ç", "c")):
+        kat = kat.replace(eski, yeni)
+    temiz = []
+    cizgi = False
+    for harf in kat:
+        if ("a" <= harf <= "z") or ("0" <= harf <= "9"):
+            temiz.append(harf)
+            cizgi = False
+        elif not cizgi:
+            temiz.append("-")
+            cizgi = True
+    return "".join(temiz).strip("-")
+
+
 def _dukkan_kodu(ham):
+    if _sade_dukkan_adi(ham) in ("diger", "dukkan-diger", "diger-her-sey", "her-sey"):
+        return _SABIT_CANLI_DUKKAN
     if _dukkan_dogrula is None:
         return ""
     try:
@@ -1134,7 +1187,12 @@ def _dukkan_kodu(ham):
 
 def _dukkan_adi(kod):
     bilgi = _dukkanlar.get(kod) or {}
-    return str(bilgi.get("ad") or kod or "")
+    ad = str(bilgi.get("ad") or "")
+    if ad:
+        return ad
+    if kod == _SABIT_CANLI_DUKKAN:
+        return "Diğer - Her Şey"
+    return str(kod or "")
 
 
 def _platform_coz(ham):
@@ -3473,18 +3531,29 @@ def _restream_proc_kapat(proc):
     if proc is None:
         return
     try:
+        from sosyal_yayin_havuzu import sureci_hemen_kapat
+
+        sureci_hemen_kapat(proc)
+        return
+    except Exception:
+        pass
+    try:
         if proc.stdin and not proc.stdin.closed:
             proc.stdin.close()
     except Exception:
         pass
     try:
-        proc.wait(timeout=3)
+        proc.terminate()
     except Exception:
-        try:
-            proc.kill()
-            proc.wait(timeout=2)
-        except Exception:
-            pass
+        pass
+    try:
+        proc.kill()
+    except Exception:
+        pass
+    try:
+        proc.wait(timeout=0.05)
+    except Exception:
+        pass
 
 
 def _restream_sureci_kapat():
@@ -3518,6 +3587,7 @@ def _restream_hata_oku():
 
 
 def _restream_stderr_oku(proc):
+    uyari = False
     try:
         akis = proc.stderr
         if akis is None:
@@ -3525,7 +3595,19 @@ def _restream_stderr_oku(proc):
         for satir in iter(akis.readline, b""):
             if not satir:
                 break
-            metin = _restream_hata_yaz(satir.decode("utf-8", "replace"))
+            ham = satir.decode("utf-8", "replace").strip()
+            if not ham:
+                continue
+            kucuk = ham.lower()
+            if (
+                "invalid data found when processing input" in kucuk
+                or "error while decoding" in kucuk
+            ):
+                if not uyari:
+                    uyari = True
+                    print("[RESTREAM] beklenen parca uyarisi yoksayildi", flush=True)
+                continue
+            metin = _restream_hata_yaz(ham)
             if metin:
                 print(f"[RESTREAM] ffmpeg: {metin}", flush=True)
     except Exception:
@@ -3589,13 +3671,9 @@ def _restream_surec_ac(hedef, mime):
 
 
 def _restream_stdin_yaz(stdin, paket):
-    kalan = paket
-    while kalan:
-        yazilan = stdin.write(kalan)
-        if not yazilan:
-            raise OSError("ffmpeg stdin kapandi")
-        kalan = kalan[yazilan:]
-    stdin.flush()
+    from sosyal_yayin_havuzu import _stdin_yaz
+
+    return _stdin_yaz(stdin, paket)
 
 
 def _restream_yaz(hedef, paket, baslik, mime):
@@ -3643,9 +3721,10 @@ def _restream_yaz(hedef, paket, baslik, mime):
     if erken is not None:
         return erken
     try:
-        if on_ek:
-            _restream_stdin_yaz(stdin, on_ek)
-        _restream_stdin_yaz(stdin, paket)
+        if on_ek and not _restream_stdin_yaz(stdin, on_ek):
+            return "bekliyor"
+        if not _restream_stdin_yaz(stdin, paket):
+            return "bekliyor"
     except Exception:
         with _RESTREAM_KILIT:
             if _RESTREAM_PROC is proc:
