@@ -80,6 +80,15 @@ function flaskPeyGonder(user, text) {
 }
 
 function baglan() {
+    try {
+        _baglan();
+    } catch (err) {
+        console.error('TikTok işçi izole:', (err && err.message) || err);
+        yenidenBaglan(5000);
+    }
+}
+
+function _baglan() {
     isReconnecting = false;
     if (reconnectTimer) {
         clearTimeout(reconnectTimer);
@@ -103,7 +112,7 @@ function baglan() {
             app_language: 'tr-TR',
             device_platform: 'web'
         },
-        requestOptions: { timeout: 10000 },
+        requestOptions: { timeout: 5000 },
         websocketOptions: { timeout: 10000 }
     });
 
@@ -138,5 +147,12 @@ function yenidenBaglan(beklemeSuresiMs) {
     isReconnecting = true;
     reconnectTimer = setTimeout(() => { baglan(); }, beklemeSuresiMs);
 }
+
+process.on('uncaughtException', (err) => {
+    console.error('TikTok işçi izole:', (err && err.message) || err);
+});
+process.on('unhandledRejection', (err) => {
+    console.error('TikTok işçi izole:', (err && err.message) || err);
+});
 
 baglan();

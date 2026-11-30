@@ -38,6 +38,7 @@ _KILIT = threading.Lock()
 _IS = {}
 _BEKLEME = {}
 _YENIDEN = {}
+_NESIL = {}
 _LIDER = None
 _GOZETCI = False
 
@@ -264,21 +265,16 @@ def _pid_bitir(pid):
         return
     if os.name == "nt":
         def _kes():
-            subprocess.run(
-                ["taskkill", "/PID", str(int(pid)), "/T", "/F"],
-                capture_output=True,
-                timeout=8,
-            )
-
-        try:
-            import gevent
-
-            gevent.get_hub().threadpool.spawn(_kes).get(timeout=10)
-        except Exception:
             try:
-                _kes()
-            except Exception:
-                pass
+                subprocess.run(
+                    ["taskkill", "/PID", str(int(pid)), "/T", "/F"],
+                    capture_output=True,
+                    timeout=5,
+                )
+            except Exception as hata:
+                print("[SOSYAL ORKESTRATOR] pid kapanmadi: %s" % hata, flush=True)
+
+        threading.Thread(target=_kes, name="sosyal-pid-bitir", daemon=True).start()
         return
     try:
         os.kill(int(pid), 15)
@@ -310,7 +306,18 @@ def _isci_ortami():
     return ortam
 
 
-def _baslat_bir(kod, hedef):
+def _istek_no(kod):
+    with _KILIT:
+        _NESIL[kod] = int(_NESIL.get(kod) or 0) + 1
+        return _NESIL[kod]
+
+
+def _istek_guncel(kod, no):
+    with _KILIT:
+        return _NESIL.get(kod) == no
+
+
+def _baslat_bir(kod, hedef, no=None):
     """Tek platform. İstisna bu fonksiyonun içinde kalır."""
     hedef = str(hedef or "").strip()[:500]
     if kod not in _AD:
@@ -319,6 +326,8 @@ def _baslat_bir(kod, hedef):
         return "bos", "Hedef yok."
     try:
         with _karar():
+            if no is not None and not _istek_guncel(kod, no):
+                return "atlandi", "İstek güncellendi."
             kayit = _hedefleri_oku()
             ayni = (
                 _pid_calisiyor(_isci_pid(kod))
@@ -337,6 +346,11 @@ def _baslat_bir(kod, hedef):
                 except Exception:
                     pass
             _durum_not(kod, "baglaniyor", "Süreç açılıyor")
+            if no is not None and not _istek_guncel(kod, no):
+                kayit = _hedefleri_oku()
+                kayit[kod]["istenen"] = False
+                _hedefleri_yaz(kayit)
+                return "atlandi", "İstek güncellendi."
             gunluk_yol = os.path.join(KLASOR, kod + ".log")
             gunluk = open(gunluk_yol, "a", encoding="utf-8")
             gunluk.write("\n--- %s ---\n" % time.strftime("%Y-%m-%d %H:%M:%S"))
@@ -410,7 +424,16 @@ def bos_slotu_doldur(platform, hedef):
     mevcut = str((kayit.get(kod) or {}).get("hedef") or "").strip()
     if mevcut and mevcut != hedef:
         return "dolu", "Mevcut dinleyici duruyor."
-    return _baslat_bir(kod, hedef)
+    if mevcut == hedef and _pid_calisiyor(_isci_pid(kod)):
+        return "bagli", "Zaten çalışıyor."
+    no = _istek_no(kod)
+    with _KILIT:
+        _YENIDEN[kod] = time.time() + 15
+    _durum_not(kod, "baglaniyor", "Arka planda bağlanıyor")
+    from hata_izolasyonu import arkaplanda
+
+    arkaplanda(kod, lambda: _baslat_bir(kod, hedef, no), lambda metin: _durum_not(kod, "hata", metin))
+    return "baglaniyor", "Arka planda bağlanıyor."
 
 
 def hedefi_birak(platform, hedef):
@@ -419,10 +442,18 @@ def hedefi_birak(platform, hedef):
     hedef = str(hedef or "").strip()
     if kod not in _AD or not hedef:
         return False
-    kayit = _hedefleri_oku()
-    if str((kayit.get(kod) or {}).get("hedef") or "").strip() != hedef:
-        return False
-    return _durdur_bir(kod)
+    with _karar():
+        kayit = _hedefleri_oku()
+        if str((kayit.get(kod) or {}).get("hedef") or "").strip() != hedef:
+            return False
+        kayit[kod]["istenen"] = False
+        _hedefleri_yaz(kayit)
+    _istek_no(kod)
+    _durum_not(kod, "kapali", "Durduruluyor")
+    from hata_izolasyonu import arkaplanda
+
+    arkaplanda(kod + "-birak", lambda: _durdur_bir(kod), lambda metin: _durum_not(kod, "hata", metin))
+    return True
 
 
 def _durdur_bir(kod):
@@ -529,6 +560,7 @@ def _gozetci_turu():
     simdi = time.time()
     kayit = _hedefleri_oku()
     for kod, _ad in PLATFORMLAR:
+      try:
         satir = kayit.get(kod) or {}
         if not satir.get("istenen") or not str(satir.get("hedef") or "").strip():
             continue
@@ -562,6 +594,9 @@ def _gozetci_turu():
                 _YENIDEN[kod] = time.time() + bekleme
             else:
                 _YENIDEN[kod] = time.time() + _BEKLEME.get(kod, ILK_BEKLEME)
+      except Exception as hata:
+        _durum_not(kod, "hata", str(hata)[:180])
+        print("[SOSYAL ORKESTRATOR] %s gozetci: %s" % (kod, hata), flush=True)
 
 
 def _gozetci_baslat():
@@ -626,11 +661,22 @@ def baglan():
         return jsonify({"success": False, "mesaj": "Platform tanınmadı."}), 400
     if not hedef:
         return jsonify({"success": False, "mesaj": _AD[kod] + " için yayın adresi veya kullanıcı adı gerekli.", "platform": kod}), 400
-    sonuc, mesaj = _baslat_bir(kod, hedef)
+    no = _istek_no(kod)
+    with _KILIT:
+        _YENIDEN[kod] = time.time() + 15
+    with _karar():
+        kayit = _hedefleri_oku()
+        kayit[kod]["hedef"] = hedef
+        kayit[kod]["istenen"] = True
+        _hedefleri_yaz(kayit)
+    _durum_not(kod, "baglaniyor", "Arka planda bağlanıyor")
+    from hata_izolasyonu import arkaplanda
+
+    arkaplanda(kod, lambda: _baslat_bir(kod, hedef, no), lambda metin: _durum_not(kod, "hata", metin))
     govde = _govde()
-    govde["mesaj"] = mesaj
-    govde["success"] = sonuc != "hata"
-    return jsonify(govde), (200 if sonuc != "hata" else 500)
+    govde["mesaj"] = _AD[kod] + " bağlantısı arka planda başlatıldı."
+    govde["success"] = True
+    return jsonify(govde)
 
 
 @bp.route("/admin/sosyal-orkestrator/durdur", methods=["POST"])
@@ -640,9 +686,18 @@ def durdur():
     kod = str(veri.get("platform") or "").strip().lower()
     if kod not in _AD:
         return jsonify({"success": False, "mesaj": "Platform tanınmadı."}), 400
-    _durdur_bir(kod)
+    with _karar():
+        kayit = _hedefleri_oku()
+        kayit[kod]["istenen"] = False
+        _hedefleri_yaz(kayit)
+    _istek_no(kod)
+    _durum_not(kod, "kapali", "Durduruluyor")
+    from hata_izolasyonu import arkaplanda
+
+    arkaplanda(kod + "-dur", lambda: _durdur_bir(kod), lambda metin: _durum_not(kod, "hata", metin))
     govde = _govde()
-    govde["mesaj"] = _AD[kod] + " durduruldu."
+    govde["mesaj"] = _AD[kod] + " durduruluyor."
+    govde["success"] = True
     return jsonify(govde)
 
 
@@ -657,45 +712,65 @@ def tumunu_bagla():
         mevcut = _hedefleri_oku()
         for kod, _ad in PLATFORMLAR:
             mevcut[kod]["hedef"] = kayit[kod]["hedef"]
+            mevcut[kod]["istenen"] = bool(kayit[kod]["hedef"])
         _hedefleri_yaz(mevcut)
-    notlar = []
-    for kod, ad in PLATFORMLAR:
-        hedef = kayit[kod]["hedef"]
-        if not hedef:
-            try:
-                _durdur_bir(kod)
-            except Exception as hata:
-                _durum_not(kod, "hata", str(hata)[:180])
-                notlar.append(ad + ": " + str(hata)[:80])
-            continue
-        try:
-            _sonuc, mesaj = _baslat_bir(kod, hedef)
-            if _sonuc == "hata":
-                notlar.append(ad + ": " + mesaj)
-        except Exception as hata:
-            _durum_not(kod, "hata", str(hata)[:180])
-            notlar.append(ad + ": " + str(hata)[:80])
+    nolar = {kod: _istek_no(kod) for kod, _ad in PLATFORMLAR}
+    for kod, _ad in PLATFORMLAR:
+        if kayit[kod]["hedef"]:
+            _durum_not(kod, "baglaniyor", "Arka planda bağlanıyor")
+    from hata_izolasyonu import arkaplanda
+
+    arkaplanda("tumunu-bagla", lambda: _tumunu_bagla_is(kayit, nolar))
     govde = _govde()
     if not any(kayit[kod]["hedef"] for kod, _ad in PLATFORMLAR):
         govde["mesaj"] = "Bağlanacak platform yok. Kartlara yayın adresi veya kullanıcı adı yazın."
-    elif notlar:
-        govde["mesaj"] = " ; ".join(notlar)
     else:
-        govde["mesaj"] = "Bağlantılar başlatıldı."
+        govde["mesaj"] = "Bağlantılar arka planda başlatıldı."
     govde["success"] = True
     return jsonify(govde)
+
+
+def _tumunu_bagla_is(kayit, nolar):
+    for kod, ad in PLATFORMLAR:
+        try:
+            hedef = kayit[kod]["hedef"]
+            if not hedef:
+                _durdur_bir(kod)
+                continue
+            sonuc, mesaj = _baslat_bir(kod, hedef, nolar.get(kod))
+            if sonuc == "hata":
+                _durum_not(kod, "hata", mesaj)
+                print("[SOSYAL ORKESTRATOR] %s: %s" % (ad, mesaj), flush=True)
+        except Exception as hata:
+            _durum_not(kod, "hata", str(hata)[:180])
+            print("[SOSYAL ORKESTRATOR] %s: %s" % (ad, hata), flush=True)
+
+
+def _tumunu_durdur_is():
+    for kod, ad in PLATFORMLAR:
+        try:
+            _durdur_bir(kod)
+        except Exception as hata:
+            _durum_not(kod, "hata", str(hata)[:180])
+            print("[SOSYAL ORKESTRATOR] %s: %s" % (ad, hata), flush=True)
 
 
 @bp.route("/admin/sosyal-orkestrator/tumunu-durdur", methods=["POST"])
 @_yonetici
 def tumunu_durdur():
-    notlar = []
-    for kod, ad in PLATFORMLAR:
-        try:
-            _durdur_bir(kod)
-        except Exception as hata:
-            notlar.append(ad + ": " + str(hata)[:80])
+    with _karar():
+        kayit = _hedefleri_oku()
+        for kod, _ad in PLATFORMLAR:
+            kayit[kod]["istenen"] = False
+        _hedefleri_yaz(kayit)
+    for kod, _ad in PLATFORMLAR:
+        _istek_no(kod)
+    for kod, _ad in PLATFORMLAR:
+        _durum_not(kod, "kapali", "Durduruluyor")
+    from hata_izolasyonu import arkaplanda
+
+    arkaplanda("tumunu-durdur", _tumunu_durdur_is)
     govde = _govde()
-    govde["mesaj"] = "Tüm işçiler durduruldu." if not notlar else " ; ".join(notlar)
+    govde["mesaj"] = "Tüm işçiler arka planda durduruluyor."
     govde["success"] = True
     return jsonify(govde)

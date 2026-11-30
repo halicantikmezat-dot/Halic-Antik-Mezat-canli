@@ -314,7 +314,7 @@ def _hesabi_yayindan_cikar(kayit):
         print(f"[SOSYAL KOPRU] orkestrator kapatma atlandi: {hata}", flush=True)
 
 
-def tum_kanallar(aktif):
+def _tum_kanallari_yaz(aktif):
     db = _db()
     bayrak = 1 if aktif else 0
     durum = "canli" if aktif else "durduruldu"
@@ -323,12 +323,23 @@ def tum_kanallar(aktif):
         {"aktif": bayrak, "durum": durum},
     )
     db.session.commit()
+
+
+def _tum_kanallari_uygula(aktif):
     for satir in _satirlar():
-        kayit = _kayit(satir)
-        if aktif:
-            _hesabi_yayina_al(kayit, "", "")
-        else:
-            _hesabi_yayindan_cikar(kayit)
+        try:
+            kayit = _kayit(satir)
+            if aktif:
+                _hesabi_yayina_al(kayit, "", "")
+            else:
+                _hesabi_yayindan_cikar(kayit)
+        except Exception as hata:
+            print(f"[SOSYAL KOPRU] kanal izole: {hata}", flush=True)
+
+
+def tum_kanallar(aktif):
+    _tum_kanallari_yaz(aktif)
+    _tum_kanallari_uygula(aktif)
 
 
 def kanal_sil(kanal_id):
@@ -606,7 +617,7 @@ def durum_ayarla():
 @_yonetici
 def tumunu_baslat():
     try:
-        tum_kanallar(True)
+        _tum_kanallari_yaz(True)
     except Exception as hata:
         try:
             _db().session.rollback()
@@ -614,14 +625,17 @@ def tumunu_baslat():
             pass
         print(f"[SOSYAL KOPRU] toplu baslatma hatasi: {hata}", flush=True)
         return jsonify({"success": False, "mesaj": "Kanallar başlatılamadı."}), 500
-    return jsonify({"success": True, "mesaj": "Tüm kanallar başlatıldı."})
+    from hata_izolasyonu import arkaplanda
+
+    arkaplanda("kopru-baslat", lambda: _tum_kanallari_uygula(True))
+    return jsonify({"success": True, "mesaj": "Kanallar arka planda başlatılıyor."})
 
 
 @bp.route("/admin/sosyal-kopru/tumunu-durdur", methods=["POST"])
 @_yonetici
 def tumunu_durdur():
     try:
-        tum_kanallar(False)
+        _tum_kanallari_yaz(False)
     except Exception as hata:
         try:
             _db().session.rollback()
@@ -629,7 +643,10 @@ def tumunu_durdur():
             pass
         print(f"[SOSYAL KOPRU] toplu durdurma hatasi: {hata}", flush=True)
         return jsonify({"success": False, "mesaj": "Kanallar durdurulamadı."}), 500
-    return jsonify({"success": True, "mesaj": "Tüm kanallar durduruldu."})
+    from hata_izolasyonu import arkaplanda
+
+    arkaplanda("kopru-durdur", lambda: _tum_kanallari_uygula(False))
+    return jsonify({"success": True, "mesaj": "Kanallar arka planda durduruluyor."})
 
 
 @bp.route("/admin/sosyal-kopru/sil", methods=["POST"])

@@ -1014,7 +1014,7 @@ def _webhook_gonder(adres, paket):
     try:
         import requests
 
-        yanit = requests.post(adres, json=paket, timeout=8)
+        yanit = requests.post(adres, json=paket, timeout=5)
         if 200 <= int(getattr(yanit, "status_code", 0) or 0) < 300:
             _webhook_son_yaz(True)
             return
@@ -2715,7 +2715,7 @@ def _kick_sohbet_id(slug):
         yanit = requests.get(
             "https://kick.com/api/v2/channels/" + str(slug),
             headers={"User-Agent": "Mozilla/5.0", "Accept": "application/json"},
-            timeout=12,
+            timeout=5,
         )
         if int(getattr(yanit, "status_code", 0) or 0) >= 400:
             return ""
@@ -2864,7 +2864,7 @@ class _WsBag:
 
 
 def _ws_baglan(host, port, yol):
-    ham = socket.create_connection((host, int(port)), timeout=12)
+    ham = socket.create_connection((host, int(port)), timeout=5)
     sock = ssl.create_default_context().wrap_socket(ham, server_hostname=host)
     anahtar = base64.b64encode(os.urandom(16)).decode("ascii")
     istek = (

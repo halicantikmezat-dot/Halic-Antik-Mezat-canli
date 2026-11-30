@@ -628,14 +628,31 @@ def _isci(slot):
         try:
             paket = slot["kuyruk"].get(timeout=0.5)
         except queue.Empty:
-            _proc_dustu_mu(slot)
+            try:
+                _proc_dustu_mu(slot)
+            except Exception as hata:
+                print(f"[SOSYAL HAVUZ] ffmpeg isci: {hata}", flush=True)
+                try:
+                    _hata_isaretle(slot, "Yayın koptu")
+                except Exception:
+                    pass
+                slot["dur"].wait(0.5)
+            continue
+        except Exception as hata:
+            print(f"[SOSYAL HAVUZ] ffmpeg isci: {hata}", flush=True)
+            try:
+                _hata_isaretle(slot, "Yayın koptu")
+            except Exception:
+                pass
+            slot["dur"].wait(0.5)
             continue
         if paket is None or slot["dur"].is_set():
             break
         govde, baslik, mime = paket
         try:
             _slot_yaz(slot, govde, baslik, mime)
-        except Exception:
+        except Exception as hata:
+            print(f"[SOSYAL HAVUZ] ffmpeg isci: {hata}", flush=True)
             _hata_isaretle(slot, "Yayın koptu")
 
 
@@ -898,12 +915,21 @@ def _ortak_giris_isci(ortak):
             islem = ortak["giris"].get(timeout=0.5)
         except queue.Empty:
             continue
+        except Exception as hata:
+            print(f"[SOSYAL HAVUZ] kodlayici isci: {hata}", flush=True)
+            try:
+                _encoder_hata(ortak, "Kodlayıcı koptu")
+            except Exception:
+                pass
+            ortak["dur"].wait(0.5)
+            continue
         if islem is None or ortak["dur"].is_set():
             break
-        paket, baslik, mime = islem
         try:
+            paket, baslik, mime = islem
             _encoder_yaz(ortak, paket, baslik, mime)
-        except Exception:
+        except Exception as hata:
+            print(f"[SOSYAL HAVUZ] kodlayici isci: {hata}", flush=True)
             _encoder_hata(ortak, "Kodlayıcı koptu")
 
 
@@ -1103,11 +1129,25 @@ def _kopya_isci(ortak, kopya):
         try:
             blok = kopya["kuyruk"].get(timeout=0.5)
         except queue.Empty:
-            proc = kopya.get("proc")
-            if proc is not None and proc.poll() is not None:
-                _kopya_hata(ortak, kopya, kopya.get("son_satir") or "Yayın koptu")
-                return
+            try:
+                proc = kopya.get("proc")
+                if proc is not None and proc.poll() is not None:
+                    _kopya_hata(ortak, kopya, kopya.get("son_satir") or "Yayın koptu")
+                    return
+            except Exception as hata:
+                print(f"[SOSYAL HAVUZ] kopya isci: {hata}", flush=True)
+                try:
+                    _kopya_hata(ortak, kopya, "Yayın koptu")
+                except Exception:
+                    pass
             continue
+        except Exception as hata:
+            print(f"[SOSYAL HAVUZ] kopya isci: {hata}", flush=True)
+            try:
+                _kopya_hata(ortak, kopya, "Yayın koptu")
+            except Exception:
+                pass
+            return
         if blok is None or kopya["dur"].is_set():
             return
         proc = kopya.get("proc")
@@ -1149,7 +1189,12 @@ def _cikis_isci(ortak, proc, nesil):
                     kopya["kuyruk"].put_nowait(blok)
                 except queue.Full:
                     _kopya_hata(ortak, kopya, "Hedef yanıt vermedi")
-    except Exception:
+    except Exception as hata:
+        print(f"[SOSYAL HAVUZ] cikis isci: {hata}", flush=True)
+        try:
+            _encoder_hata(ortak, "Kodlayıcı koptu", nesil)
+        except Exception:
+            pass
         return
     if ortak["dur"].is_set():
         return

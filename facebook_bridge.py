@@ -37,7 +37,7 @@ def _arka_plan_post(url, payload):
     sir = (os.environ.get("WEBHOOK_SECRET") or "").strip()
     if sir:
         baslik["X-Webhook-Secret"] = sir
-    bekle = 3 if havuz_api_url() else 0.8
+    bekle = min(5, 3 if havuz_api_url() else 0.8)
 
     def _gonder():
         try:

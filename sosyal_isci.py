@@ -116,7 +116,7 @@ def _post(url, payload):
     sir = (os.environ.get("WEBHOOK_SECRET") or "").strip()
     if sir:
         baslik["X-Webhook-Secret"] = sir
-    bekle = 3 if havuz_api_url() else 0.8
+    bekle = min(5, 3 if havuz_api_url() else 0.8)
 
     def _gonder():
         try:
@@ -472,7 +472,7 @@ def _youtube_json(yol, params):
     yanit = requests.get(
         "https://www.googleapis.com/youtube/v3/" + yol,
         params=params,
-        timeout=20,
+        timeout=5,
     )
     try:
         veri = yanit.json()

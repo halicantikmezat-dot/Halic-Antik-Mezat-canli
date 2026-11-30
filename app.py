@@ -7842,21 +7842,26 @@ def tiktok_kopru_baslat():
         return jsonify({"success": False, "mesaj": "TikTok kullanıcı adı gerekli."}), 400
     _tiktok_kopru["aktif"] = True
     _tiktok_kopru["username"] = kullanici
-    oldu, not_ = _tiktok_kopru_tetikle("/start", {"username": kullanici})
-    if oldu:
-        mesaj = "@%s köprüsü tetiklendi." % kullanici
-    else:
-        mesaj = "@%s kayıtlı. %s Köprüyü bu bilgisayarda tiktok_bridge.js ile çalıştırın." % (kullanici, not_)
-    return jsonify({"success": True, "aktif": True, "username": kullanici, "mesaj": mesaj})
+    from hata_izolasyonu import arkaplanda
+
+    arkaplanda("tiktok-start", lambda: _tiktok_kopru_tetikle("/start", {"username": kullanici}))
+    return jsonify({
+        "success": True,
+        "aktif": True,
+        "username": kullanici,
+        "mesaj": "@%s köprüsü arka planda tetiklendi." % kullanici,
+    })
 
 
 @app.route("/api/social/tiktok/stop", methods=["POST"])
 @admin_required
 def tiktok_kopru_durdur():
     _tiktok_kopru["aktif"] = False
-    oldu, not_ = _tiktok_kopru_tetikle("/stop", {"username": _tiktok_kopru.get("username") or ""})
-    mesaj = "TikTok köprüsü durduruldu." if oldu else "Kayıt kapatıldı. " + not_
-    return jsonify({"success": True, "aktif": False, "mesaj": mesaj})
+    kullanici = _tiktok_kopru.get("username") or ""
+    from hata_izolasyonu import arkaplanda
+
+    arkaplanda("tiktok-stop", lambda: _tiktok_kopru_tetikle("/stop", {"username": kullanici}))
+    return jsonify({"success": True, "aktif": False, "mesaj": "TikTok köprüsü arka planda durduruluyor."})
 
 
 @app.route("/admin", methods=["GET"])
@@ -11375,7 +11380,11 @@ def _xml_soketle_indir(url, sinir):
         if parca.query:
             yol = yol + "?" + parca.query
         port = parca.port or (443 if parca.scheme == "https" else 80)
-        sock = bagla((parca.hostname, port), 60)
+        sock = bagla((parca.hostname, port), 5)
+        try:
+            sock.settimeout(5)
+        except Exception:
+            pass
         try:
             if parca.scheme == "https":
                 sock = _xml_tls_sar(sock, parca.hostname)
@@ -11427,7 +11436,7 @@ def _xml_kaynagi_indir(url):
         yanit = requests.get(
             str(url),
             verify=False,
-            timeout=60,
+            timeout=5,
             allow_redirects=True,
             headers={
                 "User-Agent": (
@@ -12516,6 +12525,8 @@ def xml_stok_senkron_calistir(yalniz_id=None):
                 print(f"XML stok senkronu atlandı: {hata}", flush=True)
             finally:
                 db.session.remove()
+    except Exception as hata:
+        print(f"XML stok senkronu izole edildi: {hata}", flush=True)
     finally:
         if nesil == _XML_STOK_NESIL:
             _XML_STOK_CALISIYOR = False
