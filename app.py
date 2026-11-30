@@ -2257,7 +2257,7 @@ _VARSAYILAN_REHBER = (
     ),
     (
         "🛒 SEPET, VİTRİN & ÖN TEKLİF",
-        "Kazandığınız eserler Sepet'inize düşer (%20 KDV + 150 TL sabit kargo; IBAN Kopyala veya 3D Secure POS ile ödeyin). Vitrin ve Katalog'dan ürün kıyaslayabilir, Ön Teklif bırakabilir, Eleştiri Odası'ndan doğrudan yönetime yazabilirsiniz.",
+        "Kazandığınız eserler Sepet'inize düşer (%20 KDV). Paylaşım, beğeni ve etkileşim hak edişi ile kazanılan kargo bedeli desteği (%15 ve %25 komisyonlu ürünlerde, 150 TL kargo bedeli üzerinden %10 / %20) uygulanır; ürün fiyatı üzerinden kargo indirimi yoktur. IBAN Kopyala veya 3D Secure POS ile ödeyin. Vitrin ve Katalog'dan ürün kıyaslayabilir, Ön Teklif bırakabilir, Eleştiri Odası'ndan doğrudan yönetime yazabilirsiniz.",
     ),
 )
 
@@ -6508,19 +6508,36 @@ def sepet_getir(musteri_id):
                     ),
                 })
 
-    from diger_canli_sahne import kumbara_hesapla
+    from diger_canli_sahne import (
+        kargo_hak_edisi_var,
+        komisyon_oranlarini_oku,
+        kumbara_hesapla,
+    )
 
-    ozet = kumbara_hesapla(ara_toplam)
+    oranlar = komisyon_oranlarini_oku(
+        [kalem.get("urun_id") for kalem in sepet_listesi]
+    )
+    ozet = kumbara_hesapla(
+        ara_toplam,
+        komisyon_oranlari=oranlar,
+        hak_edis=kargo_hak_edisi_var(kullanici.id if kullanici else 0),
+    )
     return jsonify({
         "success": True,
         "urunler": sepet_listesi,
         "ara_toplam": ozet["toplam_tutar"],
         "toplam_tutar": ozet["toplam_tutar"],
         "kdv_tutari": 0,
-        "kargo_ucreti": 0,
+        "kargo_ucreti": ozet["kargo_ucreti"],
+        "kargo_net": ozet["kargo_net"],
         "kargo_destegi": ozet["kargo_destegi"],
+        "web_kargo_destegi": ozet["web_kargo_destegi"],
+        "puan_kargo_destegi": ozet["puan_kargo_destegi"],
+        "kargo_destek_yuzde": ozet["kargo_destek_yuzde"],
+        "kargo_destek_etiket": ozet["kargo_destek_etiket"],
+        "kargo_hak_edisi": ozet["kargo_hak_edisi"],
         "net_odenecek": ozet["net_odenecek"],
-        "kargo_bilgi": "Alıcı Ödemeli",
+        "kargo_bilgi": ozet["kargo_destek_etiket"],
         "genel_toplam": ozet["net_odenecek"],
     })
 
@@ -6664,6 +6681,53 @@ def pos_siparis_onayla():
     if not urunler:
         return jsonify({"success": False, "mesaj": "Sepetiniz boş. Sipariş kaydedilemedi."}), 400
 
+    from diger_canli_sahne import (
+        kargo_hak_edisi_var,
+        komisyon_oranlarini_oku,
+        kumbara_hesapla,
+    )
+
+    fiyatlar = []
+    idler = []
+    for kalem in urunler:
+        if not isinstance(kalem, dict):
+            continue
+        try:
+            uid = int(kalem.get("urun_id") or 0)
+        except (TypeError, ValueError):
+            uid = 0
+        if uid > 0:
+            urun_kaydi = db.session.get(Urun, uid)
+            if urun_kaydi is not None and not urun_kaydi.silindi_mi:
+                fiyatlar.append(float(
+                    urun_kaydi.guncel_fiyat
+                    if (urun_kaydi.guncel_fiyat and urun_kaydi.guncel_fiyat > 0)
+                    else (urun_kaydi.acilis_fiyati or 0)
+                ))
+                idler.append(uid)
+                continue
+        try:
+            fiyatlar.append(float(kalem.get("fiyat") or 0))
+        except (TypeError, ValueError):
+            fiyatlar.append(0.0)
+        idler.append(0)
+    try:
+        siparis_musteri = int(veri.get("musteri_id") or 0)
+    except (TypeError, ValueError):
+        siparis_musteri = 0
+    if not isinstance(yazan, str):
+        siparis_musteri = yazan
+    kargo_ozet = kumbara_hesapla(
+        sum(fiyatlar),
+        komisyon_oranlari=komisyon_oranlarini_oku(idler),
+        hak_edis=kargo_hak_edisi_var(siparis_musteri),
+    )
+    ara_toplam = kargo_ozet["toplam_tutar"]
+    kargo_ucreti = kargo_ozet["kargo_ucreti"]
+    if kdv_tutari < 0:
+        kdv_tutari = 0.0
+    genel_toplam = round(kargo_ozet["net_odenecek"] + kdv_tutari, 2)
+
     siparis_no = "SIP-" + datetime.now().strftime("%Y%m%d") + "-" + uuid.uuid4().hex[:6].upper()
     kayit = {
         "siparis_no": siparis_no,
@@ -6676,6 +6740,8 @@ def pos_siparis_onayla():
         "ara_toplam": ara_toplam,
         "kdv_tutari": kdv_tutari,
         "kargo_ucreti": kargo_ucreti,
+        "kargo_destegi": kargo_ozet["kargo_destegi"],
+        "kargo_destek_yuzde": kargo_ozet["kargo_destek_yuzde"],
         "genel_toplam": genel_toplam,
         "odeme": "Havale/EFT",
         "durum": "Havale Bekleniyor",
@@ -8815,9 +8881,13 @@ def _diger_satis_mesaji(kayit, sepet=None, kayitlar=None):
         ))
     satirlar.extend([
         "Toplam Tutar: {0} TL".format(_tl_yazi(sepet.get("toplam_tutar"))),
-        "Kargo Katkı İndirimi (%10): {0} TL".format(_tl_yazi(sepet.get("kargo_destegi"))),
+        "Kargo Ücreti: {0} TL".format(_tl_yazi(sepet.get("kargo_ucreti"))),
+        "{etiket}: {tutar} TL".format(
+            etiket=sepet.get("kargo_destek_etiket") or "Paylaşım ve beğeni kargo desteği (kargo bedeli)",
+            tutar=_tl_yazi(sepet.get("kargo_destegi")),
+        ),
         "Ödenecek Net Tutar: {0} TL".format(_tl_yazi(sepet.get("net_odenecek"))),
-        "Kargo teslimatı tek kolide birleştirilir ve alıcı ödemeli çıkar.",
+        "Otomatik kargo desteği yoktur. Paylaşım, beğeni ve etkileşim hak edişi varsa indirim yalnız kargo ücretinden düşülür: 750 TL altı sepette %10, 750 TL ve üzerinde %20. Komisyon %15 veya %25 değilse hak olsa da destek 0 TL'dir.",
         "7 gün ücretsiz tek koli birleştirme. Kargo çıkışı öncesi adres teyidi WhatsApp ile alınır.",
         "Ödemeniz bekleniyor. Havale/EFT açıklamasına adınızı ve lot numarasını yazınız.",
     ])

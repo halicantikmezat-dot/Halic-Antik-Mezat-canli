@@ -2784,10 +2784,10 @@
     <p class="zafer-fiyat" id="zaferFiyat"></p>
     <div id="zaferSepet" class="zafer-sepet" hidden>
         <p>Birleşik sepet: <b id="zaferSepetToplam">0 TL</b></p>
-        <p>%10 Kargo Katkı İndirimi: <b id="zaferKargoDestek">0 TL</b></p>
+        <p>Paylaşım ve beğeni kargo desteği (kargo bedeli): <b id="zaferKargoDestek">0 TL</b></p>
         <p>Ödenecek Net Tutar: <b id="zaferNet">0 TL</b></p>
     </div>
-    <p id="zaferKargoNot" class="zafer-kargo-not" hidden>Ürünleriniz 7 gün içinde tek kolide birleştirilir, çıkış öncesi WhatsApp teyidiniz alınarak alıcı ödemeli gönderilir.</p>
+    <p id="zaferKargoNot" class="zafer-kargo-not" hidden>Ürünleriniz 7 gün içinde tek kolide birleştirilir, çıkış öncesi adres teyidi WhatsApp ile alınır. Paylaşım, beğeni ve etkileşim hak edişi ile kazanılan kargo bedeli desteği (%15 ve %25 komisyonlu ürünlerde, 150 TL kargo bedeli üzerinden %10 / %20) dışında otomatik kargo indirimi uygulanmaz.</p>
     <div class="zafer-eylem">
         <button type="button" class="zafer-wp" onclick="kazananWhatsappOnayla()">WhatsApp ile Siparişi Onayla</button>
         <button type="button" class="zafer-pos" onclick="kazananOdemeyeGit()">Hemen Ödeme Yap (POS / Sepet)</button>
@@ -2903,11 +2903,11 @@
         {% include 'fanus_yarisi_bolumu.html' %}
         <div id="kargoFanusOzet" style="display:grid; gap:4px; margin-bottom:10px; padding:8px 10px; border-radius:10px; background:#0b1220; border:1px solid rgba(212,175,55,0.45); font-size:13px; line-height:1.35; color:#f8fafc;">
             <div>Sepet tutarı: <b id="kargoOzetSepet" style="color:#fef08a;">0 TL</b></div>
-            <div>%10 kargo desteği: <b id="kargoOzetDestek" style="color:#5eead4;">0 TL</b></div>
-            <div>Sonraki 1.000 TL barajına kalan: <b id="kargoOzetKalan" style="color:#fff;">1.000 TL</b></div>
+            <div>Paylaşım ve beğeni kargo desteği (kargo bedeli): <b id="kargoOzetDestek" style="color:#5eead4;">0 TL</b></div>
+            <div>İkinci %10 için 750 TL barajına kalan: <b id="kargoOzetKalan" style="color:#fff;">750 TL</b></div>
         </div>
         <ol style="margin:0; padding-left:18px; display:flex; flex-direction:column; gap:10px; font-size:13px; line-height:1.45; color:#e2e8f0;">
-            <li><b style="color:#fef08a;">Ciroya Oranlı Kargo Kumbarası.</b> Aynı gece kazandığınız ürünler tek sepette birleşir. Sepet 1.000 TL ve üzerine çıktığında toplamın %10'u Kargo Katkı İndirimi olarak düşer: 1.000 TL sepette 100 TL, 5.000 TL sepette 500 TL. 1.000 TL altındaki sepetlerde indirim 0 TL'dir. Ödenecek net tutar, sepet tutarından bu indirimin düşülmüş halidir. Ürünler tek kolide birleştirilir ve kargo alıcı ödemeli çıkar.</li>
+            <li><b style="color:#fef08a;">Paylaşım ve Beğeni Kargo Desteği.</b> Aynı gece kazandığınız ürünler tek sepette birleşir. Hiçbir siparişe otomatik kargo desteği uygulanmaz. Paylaşım, beğeni ve etkileşim görevleri tamamlanıp hak ediş kazanılırsa indirim yalnız kargo ücretinden düşer: 750 TL altında kargo bedelinin %10'u, 750 TL ve üzerinde %20'si. Destek kargo ücretini aşamaz ve ürün satış fiyatından düşülmez. Tedarikçi komisyonu %15 veya %25 değilse (%5, %10 veya karışık sepet) hak ediş olsa da destek 0 TL kalır.</li>
             <li><b style="color:#fef08a;">7 Günlük Açık Kutu Limiti.</b> Kazandığınız ürünler 7 gün boyunca ücretsiz olarak tek kolide birleştirilmek üzere bekler. Süre dolunca koli otomatik sevkiyata çıkar. Bu süreden sonra depoda kalan parçalar için günlük ardiye kuralı uygulanır.</li>
             <li><b style="color:#fef08a;">Kargo Çıkış Teyidi ve Teslim Alınmayan Kargo Mahsubu.</b> Çıkış öncesi adresiniz WhatsApp ile teyit edilir. Keyfi olarak teslim alınmayan paketlerde gidiş-dönüş kargo bedeli bakiyeden mahsup edilir. 50 kg ve üzeri ağır yüklerde nakliye peşin alınır.</li>
             <li><b style="color:#fef08a;">Kayıp Kargo Güvencesi.</b> Gönderiler faturalı, gizli paketlemeli ve barkodlu çıkar. Taşıyıcı kaynaklı kayıplarda tazmin güvencesi uygulanır.</li>
@@ -3094,7 +3094,7 @@
                         <path d="M15.6 3.7A7.3 7.3 0 1 0 20.4 14.2 5.7 5.7 0 0 1 15.6 3.7z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"></path>
                     </svg>
                 </button>
-                <button type="button" id="kargoFanus" class="kargo-fanus" onclick="kargoKurallarAc()" aria-label="Kargo kumbarası" title="Tek Koli Avantajı: 1.000 TL sepete 100 TL, 5.000 TL sepete 500 TL Kargo Desteği anında düşer!">
+                <button type="button" id="kargoFanus" class="kargo-fanus" onclick="kargoKurallarAc()" aria-label="Kargo kumbarası" title="Paylaşım ve beğeni kargo desteği: hak ediş varsa kargo ücretinin %10'u, sepet 750 TL ve üzerinde %20'si. Otomatik destek yoktur.">
                     <span class="kargo-fanus-sivi" id="kargoFanusSivi" aria-hidden="true"><span class="kargo-fanus-dalga"></span></span>
                     <span class="kargo-fanus-ikon" aria-hidden="true">📦</span>
                     <span class="kargo-fanus-tutar" id="kargoFanusTutar"></span>
@@ -3245,10 +3245,10 @@
                 <span>Ürün Net Tutarı:</span> <b id="sepetAraToplam">0 TL</b>
             </div>
             <div style="display:flex; justify-content:space-between; margin-bottom:2px;">
-                <span>Kargo Katkı İndirimi (%10):</span> <b id="sepetKargoDestek">0 TL</b>
+                <span id="sepetKargoDestekEtiket">Paylaşım ve beğeni kargo desteği (kargo bedeli):</span> <b id="sepetKargoDestek">0 TL</b>
             </div>
             <div style="display:flex; justify-content:space-between; margin-bottom:2px;">
-                <span>Kargo:</span> <b id="sepetKargo">Alıcı Ödemeli</b>
+                <span>Kargo ücreti:</span> <b id="sepetKargo">0 TL</b>
             </div>
             <div style="display:flex; justify-content:space-between; font-size:11px; color:var(--accent-gold); border-top:1px dashed #334; padding-top:3px;">
                 <span>Ödenecek Net Tutar:</span> <b id="sepetGenelToplam">0 TL</b>
@@ -3389,7 +3389,7 @@
             </article>
             <article data-rehber="6" class="fon-perde">
                 <span class="talimat-rozet rozet-turkuaz">🛒 SEPET, VİTRİN &amp; ÖN TEKLİF</span>
-                <p>Kazandığınız eserler Sepet'inize düşer (%20 KDV + 150 TL sabit kargo; IBAN Kopyala veya 3D Secure POS ile ödeyin). Vitrin ve Katalog'dan ürün kıyaslayabilir, Ön Teklif bırakabilir, Eleştiri Odası'ndan doğrudan yönetime yazabilirsiniz.</p>
+                <p>Kazandığınız eserler Sepet'inize düşer (%20 KDV). Paylaşım, beğeni ve etkileşim hak edişi ile kazanılan kargo bedeli desteği (%15 ve %25 komisyonlu ürünlerde, 150 TL kargo bedeli üzerinden %10 / %20) uygulanır; ürün fiyatı üzerinden kargo indirimi yoktur. IBAN Kopyala veya 3D Secure POS ile ödeyin. Vitrin ve Katalog'dan ürün kıyaslayabilir, Ön Teklif bırakabilir, Eleştiri Odası'ndan doğrudan yönetime yazabilirsiniz.</p>
             </article>
         </div>
         <p id="rehberDurum" style="font-size:14px; color:#e2e8f0; margin:8px 0;">Sesli anlatım yalnızca size gelir.</p>
@@ -6844,16 +6844,17 @@
 
     function kumbaraYerel(toplam, adet) {
         const tutar = Math.round(Number(toplam) || 0);
-        const destek = tutar >= 1000 ? Math.round(tutar * 0.1) : 0;
-        const mod = tutar > 0 ? (tutar % 1000) : 0;
-        const kalan = tutar <= 0 ? 1000 : (mod === 0 ? 1000 : 1000 - mod);
-        const sonraki = tutar + kalan;
+        const kargo = tutar > 0 ? 150 : 0;
+        const kalan = tutar >= 750 ? 0 : (750 - Math.max(tutar, 0));
         return {
             toplam_tutar: tutar,
-            kargo_destegi: destek,
-            net_odenecek: tutar - destek,
+            kargo_ucreti: kargo,
+            kargo_destegi: 0,
+            kargo_destek_yuzde: 0,
+            kargo_destek_etiket: "Paylaşım ve beğeni kargo desteği (kargo bedeli)",
+            net_odenecek: tutar + kargo,
             sonraki_baraj_kalan: kalan,
-            sonraki_kargo_destegi: Math.round(sonraki * 0.1),
+            sonraki_kargo_destegi: 0,
             urun_sayisi: adet || 0
         };
     }
@@ -6883,24 +6884,32 @@
         const tutar = document.getElementById("kargoFanusTutar");
         const toplam = Number(ozet.toplam_tutar) || 0;
         const destek = Number(ozet.kargo_destegi) || 0;
-        const kalan = Number(ozet.sonraki_baraj_kalan) || 1000;
-        const yuzde = toplam <= 0 ? 0 : (kalan >= 1000 ? 100 : ((1000 - kalan) / 1000) * 100);
+        const kalan = Number(ozet.sonraki_baraj_kalan);
+        const barajKalan = isFinite(kalan) ? kalan : 750;
+        const yuzde = toplam <= 0 ? 0 : (toplam >= 750 ? 100 : (toplam / 750) * 100);
         const seviye = toplam <= 0 ? 18 : Math.max(18, Math.min(100, yuzde));
         const acik = destek > 0;
+        const etiket = ozet.kargo_destek_etiket || "Paylaşım ve beğeni kargo desteği (kargo bedeli)";
         let yazi;
         if (toplam <= 0) {
-            yazi = "Tek Koli Avantajı: 1.000 TL sepete 100 TL, 5.000 TL sepete 500 TL Kargo Desteği anında düşer!";
+            yazi = "Otomatik kargo desteği yoktur. Paylaşım, beğeni ve etkileşim hak edişi kazanılırsa kargo ücretinin %10'u, sepet 750 TL ve üzerinde %20'si uygulanır. Komisyon %15 veya %25 değilse destek 0 TL kalır.";
+        } else if (destek <= 0) {
+            yazi = "Sepetin: " + kumbaraTl(toplam)
+                + " · Paylaşım ve beğeni kargo desteği 0 TL. Hak ediş yoksa veya komisyon %15/%25 değilse destek kapalıdır.";
+        } else if (barajKalan > 0) {
+            yazi = "Sepetin: " + kumbaraTl(toplam)
+                + " · " + etiket + ": " + kumbaraTl(destek)
+                + " — " + kumbaraTl(barajKalan)
+                + " daha alırsan kargo bedelinin %20'si açılır.";
         } else {
             yazi = "Sepetin: " + kumbaraTl(toplam)
-                + " · Kargo Desteğin: " + kumbaraTl(destek)
-                + " — " + kumbaraTl(kalan)
-                + " daha alırsan " + kumbaraTl(ozet.sonraki_kargo_destegi)
-                + " Kargo Desteğin açılıyor!";
+                + " · " + etiket + ": " + kumbaraTl(destek)
+                + ". İndirim yalnız kargo ücretinden düşülür.";
         }
         if (fanus) {
             fanus.classList.toggle("dolu", acik);
             fanus.title = yazi;
-            fanus.setAttribute("aria-label", acik ? ("Kargo desteği " + kargoFanusEtiket(destek)) : "Kargo kumbarası");
+            fanus.setAttribute("aria-label", acik ? ("Paylaşım ve beğeni kargo desteği " + kargoFanusEtiket(destek)) : "Kargo kumbarası");
         }
         if (sivi) sivi.style.height = seviye + "%";
         if (tutar) tutar.textContent = acik ? kargoFanusEtiket(destek) : "";
@@ -6909,7 +6918,7 @@
         const kalanYazi = document.getElementById("kargoOzetKalan");
         if (sepetYazi) sepetYazi.textContent = kumbaraTl(toplam);
         if (destekYazi) destekYazi.textContent = kumbaraTl(destek);
-        if (kalanYazi) kalanYazi.textContent = kumbaraTl(kalan);
+        if (kalanYazi) kalanYazi.textContent = kumbaraTl(barajKalan);
     }
 
     function kargoSepetiniGetir(isim) {
@@ -8008,7 +8017,8 @@
                 listDiv.innerHTML = '<p style="color:var(--text-muted); font-size:9px; padding:8px 0;">Sepetiniz boş.</p>';
                 document.getElementById('sepetAraToplam').innerText = formatFiyat(0);
                 document.getElementById('sepetKargoDestek').innerText = formatFiyat(0);
-                document.getElementById('sepetKargo').innerText = 'Alıcı Ödemeli';
+                document.getElementById('sepetKargoDestekEtiket').innerText = 'Paylaşım ve beğeni kargo desteği (kargo bedeli):';
+                document.getElementById('sepetKargo').innerText = formatFiyat(0);
                 document.getElementById('sepetGenelToplam').innerText = formatFiyat(0);
                 document.getElementById('sepetAdet').innerText = "0";
                 return;
@@ -8017,8 +8027,9 @@
             const urunNet = res.toplam_tutar != null ? res.toplam_tutar : res.ara_toplam;
             const odenecek = res.net_odenecek != null ? res.net_odenecek : res.genel_toplam;
             document.getElementById('sepetAraToplam').innerText = formatFiyat(urunNet);
+            document.getElementById('sepetKargoDestekEtiket').innerText = (res.kargo_destek_etiket || 'Paylaşım ve beğeni kargo desteği (kargo bedeli)') + ':';
             document.getElementById('sepetKargoDestek').innerText = formatFiyat(res.kargo_destegi || 0);
-            document.getElementById('sepetKargo').innerText = res.kargo_bilgi || 'Alıcı Ödemeli';
+            document.getElementById('sepetKargo').innerText = formatFiyat(res.kargo_ucreti || 0);
             document.getElementById('sepetGenelToplam').innerText = formatFiyat(odenecek);
             let html = '<table class="table-custom"><thead><tr><th>Lot</th><th>Ürün Adı</th><th>Tutar</th></tr></thead><tbody>';
             res.urunler.forEach(item => {

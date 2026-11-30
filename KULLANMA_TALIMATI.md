@@ -28,7 +28,7 @@ Süreyi beklemeden Hemen Al ile eseri kapatın. Son 60 saniye karar turunda fiya
 
 ### Sepet, Vitrin ve Ön Teklif
 
-Kazandığınız eserler Sepet'inize düşer (%20 KDV + 150 TL sabit kargo; IBAN Kopyala veya 3D Secure POS ile ödeyin). Vitrin ve Katalog'dan ürün kıyaslayabilir, Ön Teklif bırakabilir, Eleştiri Odası'ndan doğrudan yönetime yazabilirsiniz.
+Kazandığınız eserler Sepet'inize düşer (%20 KDV). Paylaşım, beğeni ve etkileşim hak edişi ile kazanılan kargo bedeli desteği (%15 ve %25 komisyonlu ürünlerde, 150 TL kargo bedeli üzerinden %10 / %20) uygulanır; ürün fiyatı üzerinden kargo indirimi yoktur. IBAN Kopyala veya 3D Secure POS ile ödeyin. Vitrin ve Katalog'dan ürün kıyaslayabilir, Ön Teklif bırakabilir, Eleştiri Odası'ndan doğrudan yönetime yazabilirsiniz.
 
 ## Yönetici ve tedarikçi rehberi
 

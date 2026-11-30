@@ -1255,7 +1255,8 @@
                 ozet.innerHTML = `
                     <div style="display:flex; justify-content:space-between; margin-bottom:4px;"><span>Ara Toplam:</span> <b>${formatFiyat(res.ara_toplam)}</b></div>
                     <div style="display:flex; justify-content:space-between; margin-bottom:4px;"><span>KDV (%20):</span> <b>${formatFiyat(res.kdv_tutari)}</b></div>
-                    <div style="display:flex; justify-content:space-between; margin-bottom:4px;"><span>Kargo:</span> <b>${formatFiyat(res.kargo_ucreti)}</b></div>
+                    <div style="display:flex; justify-content:space-between; margin-bottom:4px;"><span>Kargo ücreti:</span> <b>${formatFiyat(res.kargo_ucreti)}</b></div>
+                    <div style="display:flex; justify-content:space-between; margin-bottom:4px;"><span>${res.kargo_destek_etiket || "Paylaşım ve beğeni kargo desteği (kargo bedeli)"}:</span> <b>${formatFiyat(res.kargo_destegi || 0)}</b></div>
                     <div style="display:flex; justify-content:space-between; margin-top:6px; font-size:14px; color:var(--accent-gold); font-weight:bold;"><span>GENEL TOPLAM:</span> <span>${formatFiyat(res.genel_toplam)}</span></div>
                 `;
                 sepetSayaciniGuncelle();
@@ -1286,6 +1287,9 @@
                     ara_toplam: res && res.ara_toplam != null ? res.ara_toplam : 0,
                     kdv_tutari: res && res.kdv_tutari != null ? res.kdv_tutari : 0,
                     kargo_ucreti: res && res.kargo_ucreti != null ? res.kargo_ucreti : 0,
+                    kargo_destegi: res && res.kargo_destegi != null ? res.kargo_destegi : 0,
+                    kargo_destek_yuzde: res && res.kargo_destek_yuzde != null ? res.kargo_destek_yuzde : 0,
+                    kargo_destek_etiket: res && res.kargo_destek_etiket ? res.kargo_destek_etiket : "Paylaşım ve beğeni kargo desteği (kargo bedeli)",
                     genel_toplam: res && res.genel_toplam != null ? res.genel_toplam : 0
                 };
                 try { localStorage.setItem('halic_pos_sepet', JSON.stringify(paket)); } catch (e) {}

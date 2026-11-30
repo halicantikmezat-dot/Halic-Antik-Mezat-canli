@@ -4,7 +4,7 @@ import math
 import threading
 import time
 
-from sqlalchemy import text
+from sqlalchemy import bindparam, text
 
 DUKKAN = "diger"
 AD = "Canlı Yayın Ürünü"
@@ -586,9 +586,12 @@ def satis_odendi_isaretle(kayit_id):
     return kopya
 
 
-# Ciroya oranlı kargo kumbarası. Yalnızca Diğer canlı satış listesini okur.
-KARGO_BARAJ = 1000
-KARGO_ORAN = 0.10
+# Kargo desteği yalnız hesaplanan kargo ücretinden iner. Ürün cirosundan düşülmez.
+KARGO_UCRET_SABIT = 150.0
+KARGO_WEB_ORAN = 0.10
+KARGO_PUAN_ORAN = 0.10
+KARGO_PUAN_LIMIT = 750.0
+KARGO_ACIK_BAREMLER = (15.0, 25.0)
 
 
 def _donem_tarihi(an=None):
@@ -806,8 +809,166 @@ def kumbara_gece_birlestir(ram_kayitlari, donem=None):
     return sonuc
 
 
-def kumbara_hesapla(toplam):
-    """1.000 TL ve üzerinde toplamın %10'u. Altında destek 0 TL."""
+def _barem_acik(oran):
+    """Platform kargo desteği yalnız %15 ve %25 komisyonda açıktır."""
+    try:
+        deger = float(oran)
+    except (TypeError, ValueError):
+        return False
+    for hedef in KARGO_ACIK_BAREMLER:
+        if abs(deger - hedef) < 0.05:
+            return True
+    return False
+
+
+def barem_kargo_destegi_acik(komisyon_oranlari):
+    """Listedeki her ürün %15 veya %25 değilse destek kapalıdır. %5 ve %10 altı 0 TL."""
+    if not komisyon_oranlari:
+        return False
+    for oran in komisyon_oranlari:
+        if not _barem_acik(oran):
+            return False
+    return True
+
+
+def komisyon_oranlarini_oku(urun_idler):
+    """Ürün kimliklerinin tedarikçi komisyon oranları. Bilinmeyen satır None döner."""
+    sirali = []
+    for ham in urun_idler or []:
+        try:
+            sayi = int(ham or 0)
+        except (TypeError, ValueError):
+            sayi = 0
+        sirali.append(sayi if sayi > 0 else 0)
+    if not sirali or not any(sirali) or not _depo_hazir():
+        return [None for _ in sirali]
+    aranan = sorted({kimlik for kimlik in sirali if kimlik})
+    try:
+        with _DEPO.engine.connect() as baglanti:
+            urunler = baglanti.execute(
+                text(
+                    "SELECT id, tedarikci_id FROM urun WHERE id IN :idler"
+                ).bindparams(bindparam("idler", expanding=True)),
+                {"idler": aranan},
+            ).fetchall()
+            ted_idler = sorted({
+                int(satir[1]) for satir in urunler if satir[1] not in (None, "")
+            })
+            tedarikciler = {}
+            if ted_idler:
+                ted_satirlar = baglanti.execute(
+                    text(
+                        "SELECT id, komisyon_orani FROM tedarikci WHERE id IN :idler"
+                    ).bindparams(bindparam("idler", expanding=True)),
+                    {"idler": ted_idler},
+                ).fetchall()
+                for satir in ted_satirlar:
+                    tedarikciler[int(satir[0])] = satir[1]
+    except Exception as hata:
+        print(f"[KUMBARA] komisyon okunamadi: {hata}", flush=True)
+        return [None for _ in sirali]
+    urun_ted = {}
+    for satir in urunler:
+        try:
+            urun_ted[int(satir[0])] = int(satir[1] or 0)
+        except (TypeError, ValueError):
+            continue
+    sonuc = []
+    for kimlik in sirali:
+        tid = urun_ted.get(kimlik) or 0
+        if not tid or tid not in tedarikciler:
+            sonuc.append(None)
+            continue
+        sonuc.append(tedarikciler[tid])
+    return sonuc
+
+
+def kargo_destek_etiketi(yuzde):
+    try:
+        oran = int(yuzde or 0)
+    except (TypeError, ValueError):
+        oran = 0
+    if oran >= 20:
+        return "Paylaşım ve beğeni kargo desteği (kargo bedelinin %20)"
+    if oran >= 10:
+        return "Paylaşım ve beğeni kargo desteği (kargo bedelinin %10)"
+    return "Paylaşım ve beğeni kargo desteği (kargo bedeli)"
+
+
+def _kullanici_id_addan(ad):
+    metin = str(ad or "").strip()
+    if not metin or not _depo_hazir():
+        return 0
+    try:
+        with _DEPO.engine.connect() as baglanti:
+            satirlar = baglanti.execute(
+                text("SELECT id FROM kullanici WHERE ad_soyad = :a"),
+                {"a": metin[:120]},
+            ).fetchall()
+    except Exception:
+        return 0
+    if len(satirlar) != 1:
+        return 0
+    try:
+        return int(satirlar[0][0] or 0)
+    except (TypeError, ValueError):
+        return 0
+
+
+def kargo_hak_edisi_var(kullanici_id):
+    """Paylaşım, beğeni ve etkileşim birlikte tamamlandıysa hak vardır. Yoksa destek kapalıdır."""
+    try:
+        kimlik = int(kullanici_id or 0)
+    except (TypeError, ValueError):
+        return False
+    if kimlik <= 0 or not _depo_hazir():
+        return False
+    try:
+        with _DEPO.engine.connect() as baglanti:
+            puan_satir = baglanti.execute(
+                text(
+                    """
+                    SELECT COALESCE(SUM(puan), 0), COALESCE(SUM(kalp), 0),
+                           COALESCE(MAX(raunt), 1)
+                    FROM fanus_raunt WHERE kullanici_id = :i
+                    """
+                ),
+                {"i": kimlik},
+            ).fetchone()
+            paylasim = baglanti.execute(
+                text(
+                    """
+                    SELECT 1
+                    FROM fanus_gelen AS g
+                    INNER JOIN fanus_davet AS d ON d.kod = g.kod
+                    WHERE d.kullanici_id = :i
+                    LIMIT 1
+                    """
+                ),
+                {"i": kimlik},
+            ).fetchone()
+    except Exception as hata:
+        print(f"[KUMBARA] hak edisi okunamadi: {hata}", flush=True)
+        return False
+    if not puan_satir or not paylasim:
+        return False
+    try:
+        puan = float(puan_satir[0] or 0)
+        kalp = float(puan_satir[1] or 0)
+        raunt = float(puan_satir[2] or 1)
+    except (TypeError, ValueError):
+        return False
+    begeni = kalp > 0
+    etkilesim = puan > 0 or raunt > 1
+    return begeni and etkilesim
+
+
+def kumbara_hesapla(toplam, kargo_ucreti=None, komisyon_oranlari=None, hak_edis=False):
+    """Hak ediş varsa kargo ücretinin %10'u, sepet 750 TL ve üzerinde %20'si.
+
+    Otomatik web desteği yoktur. Komisyon %15 veya %25 değilse hak olsa da destek 0 TL'dir.
+    İndirim ürün satış fiyatından düşülmez ve kargo ücretini aşamaz.
+    """
     try:
         tutar = float(toplam or 0)
     except (TypeError, ValueError):
@@ -815,22 +976,65 @@ def kumbara_hesapla(toplam):
     if tutar < 0:
         tutar = 0.0
     tutar = float(_js_yuvarla(tutar))
-    if tutar >= KARGO_BARAJ:
-        destek = float(_js_yuvarla(tutar * KARGO_ORAN))
+    if kargo_ucreti is None:
+        kargo = float(KARGO_UCRET_SABIT) if tutar > 0 else 0.0
     else:
-        destek = 0.0
+        try:
+            kargo = float(kargo_ucreti or 0)
+        except (TypeError, ValueError):
+            kargo = 0.0
+    if kargo < 0:
+        kargo = 0.0
+    kargo = float(_js_yuvarla(kargo))
+    uygun = barem_kargo_destegi_acik(komisyon_oranlari)
+    hak = bool(hak_edis) and uygun
+    web = 0.0
+    if hak and kargo > 0 and tutar >= KARGO_PUAN_LIMIT:
+        oran = KARGO_WEB_ORAN + KARGO_PUAN_ORAN
+    elif hak and kargo > 0:
+        oran = KARGO_WEB_ORAN
+    else:
+        oran = 0.0
+    puan = float(_js_yuvarla(kargo * oran))
+    tavan = float(_js_yuvarla(kargo * (KARGO_WEB_ORAN + KARGO_PUAN_ORAN)))
+    if puan > tavan:
+        puan = tavan
+    if puan > kargo:
+        puan = kargo
+    destek = puan
+    kargo_net = kargo - destek
     if tutar <= 0:
-        kalan = float(KARGO_BARAJ)
+        kalan = float(KARGO_PUAN_LIMIT)
+    elif tutar >= KARGO_PUAN_LIMIT:
+        kalan = 0.0
     else:
-        artik = int(tutar) % KARGO_BARAJ
-        kalan = float(KARGO_BARAJ if artik == 0 else KARGO_BARAJ - artik)
-    sonraki = tutar + kalan
+        kalan = float(KARGO_PUAN_LIMIT - tutar)
+    if hak and kargo > 0:
+        sonraki = float(_js_yuvarla(kargo * (KARGO_WEB_ORAN + KARGO_PUAN_ORAN)))
+        if sonraki > kargo:
+            sonraki = kargo
+    else:
+        sonraki = 0.0
+    if puan > 0 and tutar >= KARGO_PUAN_LIMIT:
+        yuzde = 20
+    elif puan > 0:
+        yuzde = 10
+    else:
+        yuzde = 0
     return {
         "toplam_tutar": tutar,
+        "kargo_ucreti": kargo,
+        "kargo_net": kargo_net,
         "kargo_destegi": destek,
-        "net_odenecek": tutar - destek,
+        "web_kargo_destegi": web,
+        "puan_kargo_destegi": puan,
+        "kargo_destek_yuzde": yuzde,
+        "kargo_destek_etiket": kargo_destek_etiketi(yuzde),
+        "kargo_destek_acik": hak,
+        "kargo_hak_edisi": bool(hak_edis),
+        "net_odenecek": float(_js_yuvarla(tutar + kargo_net)),
         "sonraki_baraj_kalan": kalan,
-        "sonraki_kargo_destegi": float(_js_yuvarla(sonraki * KARGO_ORAN)),
+        "sonraki_kargo_destegi": sonraki,
     }
 
 
@@ -872,7 +1076,11 @@ def sepet_gruplari(kayitlar, donem=None):
                 toplam += float(urun.get("son_fiyat") or 0)
             except (TypeError, ValueError):
                 continue
-        ozet = kumbara_hesapla(toplam)
+        oranlar = komisyon_oranlarini_oku(
+            [urun.get("urun_id") for urun in grup["urunler"]]
+        )
+        hak = kargo_hak_edisi_var(_kullanici_id_addan(grup.get("kazanan_adi")))
+        ozet = kumbara_hesapla(toplam, komisyon_oranlari=oranlar, hak_edis=hak)
         ozet["kazanan_adi"] = grup["kazanan_adi"]
         ozet["kazanan_platform"] = grup["kazanan_platform"]
         ozet["urun_sayisi"] = len(grup["urunler"])

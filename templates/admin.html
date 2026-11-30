@@ -4909,7 +4909,7 @@
                 ozet.style.cssText = "font-size:10px; color:#86efac; line-height:1.35; margin-top:2px;";
                 ozet.textContent = "Birleşik sepet: " + sepet.urun_sayisi
                     + " ürün · Toplam " + adminKumbaraTl(sepet.toplam_tutar)
-                    + " · %10 Kargo Desteği: " + adminKumbaraTl(sepet.kargo_destegi)
+                    + " · " + (sepet.kargo_destek_etiket || "Paylaşım ve beğeni kargo desteği (kargo bedeli)") + ": " + adminKumbaraTl(sepet.kargo_destegi)
                     + " · Ödenecek Net: " + adminKumbaraTl(sepet.net_odenecek);
                 sol.appendChild(ozet);
             }
