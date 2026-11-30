@@ -6,7 +6,7 @@ from config import Config
 
 def _bizimhesap_siparis_aktar_govde(alici_ad, telefon, email, adres, urun_adi, lot_no, satis_fiyati):
     """
-    Haliç Antik Mezat'ta satılan ürünü BizimHesap ön muhasebe sistemine aktarır.
+    HAMİDOCANLI'ta satılan ürünü BizimHesap ön muhasebe sistemine aktarır.
     
     Resmi metod: POST https://bizimhesap.com/api/b2b/addinvoice
     Çağrı başarısız olsa bile satış 'bizimhesap_kuyruk.json' dosyasına yazılır.
@@ -43,7 +43,7 @@ def _bizimhesap_siparis_aktar_govde(alici_ad, telefon, email, adres, urun_adi, l
         "firmId": firm_id,
         "invoiceNo": f"LOT-{lot_no}",
         "invoiceType": 3,
-        "note": f"Haliç Antik Mezat satışı - Lot #{lot_no}",
+        "note": f"HAMİDOCANLI satışı - Lot #{lot_no}",
         "dates": {
             "invoiceDate": simdi_iso,
             "dueDate": simdi_iso,
@@ -53,7 +53,7 @@ def _bizimhesap_siparis_aktar_govde(alici_ad, telefon, email, adres, urun_adi, l
             "customerId": temiz_tel,
             "title": temiz_ad,
             "address": adres or "İstanbul, Türkiye",
-            "email": email or f"alici_{temiz_tel}@halicantik.com",
+            "email": email or f"alici_{temiz_tel}@hamidocanli.com",
             "phone": temiz_tel,
         },
         "amounts": {

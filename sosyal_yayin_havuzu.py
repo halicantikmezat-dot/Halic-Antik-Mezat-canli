@@ -160,7 +160,7 @@ def _video_katmani():
             guvenli = font.replace("\\", "/").replace(":", "\\:")
             vf = (
                 "scale=1280:-2,drawtext="
-                "fontfile='%s':text='halicantikcanli.com':"
+                "fontfile='%s':text='hamidocanli.com':"
                 "x=w-tw-16:y=h-th-16:fontsize=18:"
                 "fontcolor=white@0.85:box=1:boxcolor=black@0.45:boxborderw=6"
             ) % guvenli

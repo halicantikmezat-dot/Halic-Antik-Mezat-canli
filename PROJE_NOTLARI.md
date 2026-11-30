@@ -2,7 +2,7 @@
 
 ## Sunucu
 
-Render ücretli Starter plan (`Halic-Antik-Mezat-canli`, domain: `halicantikcanli.com`). `Halic-Antik-Mezat-canli-1` askıda (Suspended).
+Render ücretli Starter plan (`Halic-Antik-Mezat-canli`, domain: `hamidocanli.com`). `Halic-Antik-Mezat-canli-1` askıda (Suspended).
 
 ## Veritabanı
 

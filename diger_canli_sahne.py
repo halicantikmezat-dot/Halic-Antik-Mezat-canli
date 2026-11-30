@@ -233,7 +233,7 @@ def urunu_analiz_et(ham_kare):
             {
                 "role": "system",
                 "content": (
-                    "Sen Haliç Antik Mezat'ın kıdemli antikacısısın. "
+                    "Sen HAMİDOCANLI'ın kıdemli antikacısısın. "
                     "Canlı kamera karesindeki tek ürünü mezat için tanı. "
                     "Yalnızca JSON döndür. Anahtarlar: urun_adi, secere. "
                     "urun_adi kısa ve çarpıcı bir antikacı/mezat ürün adıdır. "

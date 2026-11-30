@@ -6,18 +6,18 @@
     <meta name="referrer" content="strict-origin-when-cross-origin">
     {% set _canli_urun = ilk_sahne.aktif_urun if (ilk_sahne is defined and ilk_sahne and ilk_sahne.aktif_urun) else none %}
     {% set _dukkan_ad = dukkanlar[secili_dukkan].ad if (secili_dukkan is defined and dukkanlar is defined and secili_dukkan in dukkanlar) else 'Diğer - Her Şey' %}
-    {% set _seo_baslik = ('Canlı Mezat: ' ~ _canli_urun.ad ~ ' | ' ~ _dukkan_ad) if _canli_urun else ('Haliç Antik Mezat - ' ~ _dukkan_ad ~ ' Canlı Mezat') %}
-    {% set _seo_aciklama = ((_canli_urun.tanitim_yazisi or ('Haliç Antik canlı mezat. ' ~ _dukkan_ad ~ ' dükkanında eseri izleyin, pey verin veya hemen alın.'))[:180]) if _canli_urun else 'Haliç Antik Canlı Mezat - Antika, koleksiyon, gümüş, halı, resim ve sanat eserleri canlı online mezat ve açık artırma platformu.' %}
+    {% set _seo_baslik = ('Canlı Mezat: ' ~ _canli_urun.ad ~ ' | ' ~ _dukkan_ad) if _canli_urun else ('HAMİDOCANLI - ' ~ _dukkan_ad ~ ' Canlı Mezat') %}
+    {% set _seo_aciklama = ((_canli_urun.tanitim_yazisi or ('Haliç Antik canlı mezat. ' ~ _dukkan_ad ~ ' dükkanında eseri izleyin, pey verin veya hemen alın.'))[:180]) if _canli_urun else 'HAMİDOCANLI Mezat - Antika, koleksiyon, gümüş, halı, resim ve sanat eserleri canlı online mezat ve açık artırma platformu.' %}
     {% set _seo_gorsel_ham = (_canli_urun.fotograflar[0] if (_canli_urun and _canli_urun.fotograflar) else '/static/img/varsayilan_urun.png') %}
-    {% set _seo_gorsel = _seo_gorsel_ham if (_seo_gorsel_ham.startswith('http://') or _seo_gorsel_ham.startswith('https://')) else ('https://halicantikcanli.com' ~ (_seo_gorsel_ham if _seo_gorsel_ham.startswith('/') else '/' ~ _seo_gorsel_ham)) %}
-    {% set _seo_url = 'https://halicantikcanli.com/?dukkan=' ~ (secili_dukkan if secili_dukkan is defined else 'diger') %}
+    {% set _seo_gorsel = _seo_gorsel_ham if (_seo_gorsel_ham.startswith('http://') or _seo_gorsel_ham.startswith('https://')) else ('https://hamidocanli.com' ~ (_seo_gorsel_ham if _seo_gorsel_ham.startswith('/') else '/' ~ _seo_gorsel_ham)) %}
+    {% set _seo_url = 'https://hamidocanli.com/?dukkan=' ~ (secili_dukkan if secili_dukkan is defined else 'diger') %}
     {% set _ilk_cy = ilk_canli_yayin if (ilk_canli_yayin is defined and ilk_canli_yayin) else {} %}
     {% set _cy_aktif = _ilk_cy.aktif and ((_ilk_cy.aktif_dukkan or '') == 'diger') %}
     {% set _cy_burada = _cy_aktif and (secili_dukkan is defined and secili_dukkan == 'diger') %}
     {% set _cy_kapsul = _cy_aktif and not _cy_burada %}
     <title>{{ _seo_baslik }}</title>
     <meta name="description" content="{{ _seo_aciklama }}">
-    <meta property="og:site_name" content="Haliç Antik Canlı Mezat">
+    <meta property="og:site_name" content="HAMİDOCANLI Mezat">
     <meta property="og:title" content="{{ _seo_baslik }}">
     <meta property="og:description" content="{{ _seo_aciklama }}">
     <meta property="og:image" content="{{ _seo_gorsel }}">
@@ -3168,7 +3168,7 @@
             <button id="btnPosFooter" class="btn-footer" onclick="openPosModalDirect()">💳 POS</button>
             <a href="https://wa.me/905000000000" target="_blank" class="btn-footer" style="color:#34d399;">💬 WhatsApp</a>
         </div>
-        <p>© 2026 🏛️ Haliç Antik Mezat Sistemi - Balat / İstanbul</p>
+        <p>© 2026 🏛️ HAMİDOCANLI Sistemi - Balat / İstanbul</p>
     </div>
 </div>
 
@@ -3220,13 +3220,13 @@
         </div>
         <div id="kuralMaddeleri" style="max-height:62vh; overflow-y:auto; padding-right:6px;">
             <h3>1. İşletmeci Sorumluluğu</h3>
-            <p>Haliç Antik Mezat, 6563 sayılı kanun kapsamında Aracı Hizmet Sağlayıcıdır; ürünlerin mülkiyeti satıcıya/tedarikçiye aittir.</p>
+            <p>HAMİDOCANLI, 6563 sayılı kanun kapsamında Aracı Hizmet Sağlayıcıdır; ürünlerin mülkiyeti satıcıya/tedarikçiye aittir.</p>
             <h3>2. Tedarikçi Taahhüdü ve Cezai Şart</h3>
             <p>Yayına ürün veren tedarikçi, ürünü mezat bitimine kadar rezerve etmekle yükümlüdür. Ürünü haricen satan, teslim etmeyen, kırık veya fotoğraftakinden farklı gönderen tedarikçiye son satış tutarı üzerinden %20 cezai şart fatura edilir ve sistemden süresiz men edilir.</p>
             <h3>3. Kargo ve Hasar Güvencesi</h3>
             <p>Tedarikçi ürünü kargo taşımacılığına uygun darbe emici korumayla paketlemek zorundadır. Alıcı, kargo teslim anında paketi açarken kesintisiz video kaydı almakla yükümlüdür; videosuz hasar bildirimleri işleme alınmaz.</p>
             <h3>4. Güvenli Havuz Sistemi</h3>
-            <p>Alıcının ödediği bedel, ürün teslim edilip alıcı onay verene kadar Haliç Antik Mezat havuz hesabında güvende tutulur.</p>
+            <p>Alıcının ödediği bedel, ürün teslim edilip alıcı onay verene kadar HAMİDOCANLI havuz hesabında güvende tutulur.</p>
         </div>
         <a href="/kurallar" style="display:block; color:#fef08a; font-size:15px; margin:8px 0;">Kuralları tam sayfada aç</a>
         <button onclick="kurallariKapat()" class="btn-bid btn-action-green" style="width:100%; margin-top:8px; font-size:16px;">
@@ -3401,25 +3401,25 @@
         <div id="davetKarti" class="davet-kart">
             <p>🏛️ HALİÇ ANTİK CANLI — KAPALIÇARŞI'NIN 17 MEZAT SALONU CEBİNİZDE! ✨</p>
             <p>Kıymetli Koleksiyonerlerimiz ve Değerli Dostlarımız; Türkiye'nin ilk 17 Salonlu, 7/24 Yapay Zeka &amp; Canlı Reji Destekli Yeni Nesil Mezat Platformunda bizimle olduğunuz için gönülden teşekkür ederiz.</p>
-            <p>🌐 Ana Giriş: <a href="https://halicantikcanli.com/" target="_blank" rel="noopener noreferrer">https://halicantikcanli.com/</a></p>
+            <p>🌐 Ana Giriş: <a href="https://hamidocanli.com/" target="_blank" rel="noopener noreferrer">https://hamidocanli.com/</a></p>
             <ul class="davet-liste">
-                <li>Antika: <a href="https://halicantikcanli.com/?dukkan=antika" target="_blank" rel="noopener noreferrer">https://halicantikcanli.com/?dukkan=antika</a></li>
-                <li>Gümüş: <a href="https://halicantikcanli.com/?dukkan=gumus" target="_blank" rel="noopener noreferrer">https://halicantikcanli.com/?dukkan=gumus</a></li>
-                <li>Bakır / Pirinç: <a href="https://halicantikcanli.com/?dukkan=bakir" target="_blank" rel="noopener noreferrer">https://halicantikcanli.com/?dukkan=bakir</a></li>
-                <li>Porselen / Seramik: <a href="https://halicantikcanli.com/?dukkan=porselen" target="_blank" rel="noopener noreferrer">https://halicantikcanli.com/?dukkan=porselen</a></li>
-                <li>Bijuteri: <a href="https://halicantikcanli.com/?dukkan=bijuteri" target="_blank" rel="noopener noreferrer">https://halicantikcanli.com/?dukkan=bijuteri</a></li>
-                <li>Tasarım: <a href="https://halicantikcanli.com/?dukkan=tasarim" target="_blank" rel="noopener noreferrer">https://halicantikcanli.com/?dukkan=tasarim</a></li>
-                <li>Klasik Arabalar: <a href="https://halicantikcanli.com/?dukkan=modelaraba" target="_blank" rel="noopener noreferrer">https://halicantikcanli.com/?dukkan=modelaraba</a></li>
-                <li>Elektronik: <a href="https://halicantikcanli.com/?dukkan=elektronik" target="_blank" rel="noopener noreferrer">https://halicantikcanli.com/?dukkan=elektronik</a></li>
-                <li>Hırdavat &amp; Yapı: <a href="https://halicantikcanli.com/?dukkan=hirdavat" target="_blank" rel="noopener noreferrer">https://halicantikcanli.com/?dukkan=hirdavat</a></li>
-                <li>Kozmetik: <a href="https://halicantikcanli.com/?dukkan=kozmetik" target="_blank" rel="noopener noreferrer">https://halicantikcanli.com/?dukkan=kozmetik</a></li>
-                <li>Plak / Kaset: <a href="https://halicantikcanli.com/?dukkan=plak" target="_blank" rel="noopener noreferrer">https://halicantikcanli.com/?dukkan=plak</a></li>
-                <li>Hediyelik & Retro: <a href="https://halicantikcanli.com/?dukkan=retro" target="_blank" rel="noopener noreferrer">https://halicantikcanli.com/?dukkan=retro</a></li>
-                <li>Ev & Yaşam: <a href="https://halicantikcanli.com/?dukkan=evyasam" target="_blank" rel="noopener noreferrer">https://halicantikcanli.com/?dukkan=evyasam</a></li>
-                <li>Tekstil: <a href="https://halicantikcanli.com/?dukkan=tekstil" target="_blank" rel="noopener noreferrer">https://halicantikcanli.com/?dukkan=tekstil</a></li>
-                <li>Oyuncaklar: <a href="https://halicantikcanli.com/?dukkan=karma" target="_blank" rel="noopener noreferrer">https://halicantikcanli.com/?dukkan=karma</a></li>
-                <li>Toptan: <a href="https://halicantikcanli.com/?dukkan=toptan" target="_blank" rel="noopener noreferrer">https://halicantikcanli.com/?dukkan=toptan</a></li>
-                <li>Diğer - Her Şey: <a href="https://halicantikcanli.com/?dukkan=diger" target="_blank" rel="noopener noreferrer">https://halicantikcanli.com/?dukkan=diger</a></li>
+                <li>Antika: <a href="https://hamidocanli.com/?dukkan=antika" target="_blank" rel="noopener noreferrer">https://hamidocanli.com/?dukkan=antika</a></li>
+                <li>Gümüş: <a href="https://hamidocanli.com/?dukkan=gumus" target="_blank" rel="noopener noreferrer">https://hamidocanli.com/?dukkan=gumus</a></li>
+                <li>Bakır / Pirinç: <a href="https://hamidocanli.com/?dukkan=bakir" target="_blank" rel="noopener noreferrer">https://hamidocanli.com/?dukkan=bakir</a></li>
+                <li>Porselen / Seramik: <a href="https://hamidocanli.com/?dukkan=porselen" target="_blank" rel="noopener noreferrer">https://hamidocanli.com/?dukkan=porselen</a></li>
+                <li>Bijuteri: <a href="https://hamidocanli.com/?dukkan=bijuteri" target="_blank" rel="noopener noreferrer">https://hamidocanli.com/?dukkan=bijuteri</a></li>
+                <li>Tasarım: <a href="https://hamidocanli.com/?dukkan=tasarim" target="_blank" rel="noopener noreferrer">https://hamidocanli.com/?dukkan=tasarim</a></li>
+                <li>Klasik Arabalar: <a href="https://hamidocanli.com/?dukkan=modelaraba" target="_blank" rel="noopener noreferrer">https://hamidocanli.com/?dukkan=modelaraba</a></li>
+                <li>Elektronik: <a href="https://hamidocanli.com/?dukkan=elektronik" target="_blank" rel="noopener noreferrer">https://hamidocanli.com/?dukkan=elektronik</a></li>
+                <li>Hırdavat &amp; Yapı: <a href="https://hamidocanli.com/?dukkan=hirdavat" target="_blank" rel="noopener noreferrer">https://hamidocanli.com/?dukkan=hirdavat</a></li>
+                <li>Kozmetik: <a href="https://hamidocanli.com/?dukkan=kozmetik" target="_blank" rel="noopener noreferrer">https://hamidocanli.com/?dukkan=kozmetik</a></li>
+                <li>Plak / Kaset: <a href="https://hamidocanli.com/?dukkan=plak" target="_blank" rel="noopener noreferrer">https://hamidocanli.com/?dukkan=plak</a></li>
+                <li>Hediyelik & Retro: <a href="https://hamidocanli.com/?dukkan=retro" target="_blank" rel="noopener noreferrer">https://hamidocanli.com/?dukkan=retro</a></li>
+                <li>Ev & Yaşam: <a href="https://hamidocanli.com/?dukkan=evyasam" target="_blank" rel="noopener noreferrer">https://hamidocanli.com/?dukkan=evyasam</a></li>
+                <li>Tekstil: <a href="https://hamidocanli.com/?dukkan=tekstil" target="_blank" rel="noopener noreferrer">https://hamidocanli.com/?dukkan=tekstil</a></li>
+                <li>Oyuncaklar: <a href="https://hamidocanli.com/?dukkan=karma" target="_blank" rel="noopener noreferrer">https://hamidocanli.com/?dukkan=karma</a></li>
+                <li>Toptan: <a href="https://hamidocanli.com/?dukkan=toptan" target="_blank" rel="noopener noreferrer">https://hamidocanli.com/?dukkan=toptan</a></li>
+                <li>Diğer - Her Şey: <a href="https://hamidocanli.com/?dukkan=diger" target="_blank" rel="noopener noreferrer">https://hamidocanli.com/?dukkan=diger</a></li>
             </ul>
         </div>
         <button type="button" class="btn-bid" style="width:100%; background:#475569; color:#fff;" onclick="rehberKapat()">Kapat</button>
@@ -3448,7 +3448,7 @@
         acikAdres: "Açık Şirket / Galeri Adresi Girilecek, İstanbul",
         haritaUrl: "https://maps.google.com/?q=Istanbul",
         telefon: "+90 (5XX) XXX XX XX",
-        eposta: "info@halicantikcanli.com"
+        eposta: "info@hamidocanli.com"
     };
 
     function kurumsalBilgileriYerlestir() {
@@ -8410,7 +8410,7 @@
         const ogTitle = document.querySelector('meta[property="og:title"]');
         const ogImage = document.querySelector('meta[property="og:image"]');
         const ogDesc = document.querySelector('meta[property="og:description"]');
-        const kanonik = 'https://halicantikcanli.com/?dukkan=' + encodeURIComponent(aktifDukkan || 'diger');
+        const kanonik = 'https://hamidocanli.com/?dukkan=' + encodeURIComponent(aktifDukkan || 'diger');
         if (ogUrl) ogUrl.setAttribute('content', kanonik);
         if (!urun) {
             if (etiket) {
@@ -8427,12 +8427,12 @@
         const ad = 'LOT #' + (urun.lot || '') + ' - ' + (urun.ad || '');
         const fiyat = Number(urun.guncel_fiyat || urun.fiyat || 0);
         const gorselHam = (urun.fotograflar && urun.fotograflar[0]) || '/static/img/varsayilan_urun.png';
-        const gorsel = /^https?:\/\//i.test(gorselHam) ? gorselHam : ('https://halicantikcanli.com' + (gorselHam.charAt(0) === '/' ? gorselHam : '/' + gorselHam));
+        const gorsel = /^https?:\/\//i.test(gorselHam) ? gorselHam : ('https://hamidocanli.com' + (gorselHam.charAt(0) === '/' ? gorselHam : '/' + gorselHam));
         const aciklamaHam = (urun.tanitim_yazisi || 'Haliç Antik canlı mezat eseri').slice(0, 180);
         const aciklama = window.canliYayinBuDukkan ? (aciklamaHam + ' Şu an canlı mezattayız.').slice(0, 200) : aciklamaHam;
         const baslik = window.canliYayinBuDukkan ? ('🔴 CANLI | ' + ad) : ad;
         const yayinAdi = (sonCanliYayin && sonCanliYayin.yayin_basligi) || baslik;
-        document.title = baslik + ' | Haliç Antik Canlı Mezat';
+        document.title = baslik + ' | HAMİDOCANLI Mezat';
         const desc = document.querySelector('meta[name="description"]');
         if (desc) desc.setAttribute('content', aciklama);
         if (ogTitle) ogTitle.setAttribute('content', baslik);
@@ -8484,7 +8484,7 @@
 
     function whatsappPaylas() {
         playUserClickSound();
-        const baslik = (document.getElementById('aktif_baslik') || {}).innerText || 'Haliç Antik Mezat';
+        const baslik = (document.getElementById('aktif_baslik') || {}).innerText || 'HAMİDOCANLI';
         const metin = baslik + ' ' + window.location.href;
         window.open('https://wa.me/?text=' + encodeURIComponent(metin), '_blank');
     }
@@ -8492,24 +8492,24 @@
     var DAVET_KARTI_METNI = [
         "🏛️ HALİÇ ANTİK CANLI — KAPALIÇARŞI'NIN 17 MEZAT SALONU CEBİNİZDE! ✨",
         "Kıymetli Koleksiyonerlerimiz ve Değerli Dostlarımız; Türkiye'nin ilk 17 Salonlu, 7/24 Yapay Zeka & Canlı Reji Destekli Yeni Nesil Mezat Platformunda bizimle olduğunuz için gönülden teşekkür ederiz.",
-        "🌐 Ana Giriş: https://halicantikcanli.com/",
-        "• Antika: https://halicantikcanli.com/?dukkan=antika",
-        "• Gümüş: https://halicantikcanli.com/?dukkan=gumus",
-        "• Bakır / Pirinç: https://halicantikcanli.com/?dukkan=bakir",
-        "• Porselen / Seramik: https://halicantikcanli.com/?dukkan=porselen",
-        "• Bijuteri: https://halicantikcanli.com/?dukkan=bijuteri",
-        "• Tasarım: https://halicantikcanli.com/?dukkan=tasarim",
-        "• Klasik Arabalar: https://halicantikcanli.com/?dukkan=modelaraba",
-        "• Elektronik: https://halicantikcanli.com/?dukkan=elektronik",
-        "• Hırdavat & Yapı: https://halicantikcanli.com/?dukkan=hirdavat",
-        "• Kozmetik: https://halicantikcanli.com/?dukkan=kozmetik",
-        "• Plak / Kaset: https://halicantikcanli.com/?dukkan=plak",
-        "• Hediyelik & Retro: https://halicantikcanli.com/?dukkan=retro",
-        "• Ev & Yaşam: https://halicantikcanli.com/?dukkan=evyasam",
-        "• Tekstil: https://halicantikcanli.com/?dukkan=tekstil",
-        "• Oyuncaklar: https://halicantikcanli.com/?dukkan=karma",
-        "• Toptan: https://halicantikcanli.com/?dukkan=toptan",
-        "• Diğer - Her Şey: https://halicantikcanli.com/?dukkan=diger"
+        "🌐 Ana Giriş: https://hamidocanli.com/",
+        "• Antika: https://hamidocanli.com/?dukkan=antika",
+        "• Gümüş: https://hamidocanli.com/?dukkan=gumus",
+        "• Bakır / Pirinç: https://hamidocanli.com/?dukkan=bakir",
+        "• Porselen / Seramik: https://hamidocanli.com/?dukkan=porselen",
+        "• Bijuteri: https://hamidocanli.com/?dukkan=bijuteri",
+        "• Tasarım: https://hamidocanli.com/?dukkan=tasarim",
+        "• Klasik Arabalar: https://hamidocanli.com/?dukkan=modelaraba",
+        "• Elektronik: https://hamidocanli.com/?dukkan=elektronik",
+        "• Hırdavat & Yapı: https://hamidocanli.com/?dukkan=hirdavat",
+        "• Kozmetik: https://hamidocanli.com/?dukkan=kozmetik",
+        "• Plak / Kaset: https://hamidocanli.com/?dukkan=plak",
+        "• Hediyelik & Retro: https://hamidocanli.com/?dukkan=retro",
+        "• Ev & Yaşam: https://hamidocanli.com/?dukkan=evyasam",
+        "• Tekstil: https://hamidocanli.com/?dukkan=tekstil",
+        "• Oyuncaklar: https://hamidocanli.com/?dukkan=karma",
+        "• Toptan: https://hamidocanli.com/?dukkan=toptan",
+        "• Diğer - Her Şey: https://hamidocanli.com/?dukkan=diger"
     ].join("\n");
 
     function davetKartiDurumYaz(metin) {

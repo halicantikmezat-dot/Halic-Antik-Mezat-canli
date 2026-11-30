@@ -1,4 +1,4 @@
-# Mimari Harita — Haliç Antik Canlı Mezat
+# Mimari Harita — HAMİDOCANLI Mezat
 
 Bu dosya projenin röntgenidir. Arama veya düzenlemeden önce buraya bakın; büyük dosyaları baştan sona taramayın. Satır numaraları okuma anındaki konumdur (Kasım 2026).
 

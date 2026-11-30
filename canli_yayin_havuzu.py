@@ -109,7 +109,7 @@ _PLATFORM_AD = {
     "twitter": "X",
     "telegram": "Telegram",
 }
-_SITE = "https://halicantikcanli.com"
+_SITE = "https://hamidocanli.com"
 _SABIT_CANLI_DUKKAN = "diger"
 _KOPRU_PLATFORMLARI = {"youtube", "tiktok", "twitch", "kick", "facebook", "instagram"}
 _YENIDEN_BAGLAN_SANIYE = 8
@@ -3320,7 +3320,7 @@ def _push_dagit(kayit):
     except ImportError:
         print("[CANLI YAYIN] pywebpush kurulu degil, push gonderilmedi", flush=True)
         return
-    konu = (os.environ.get("VAPID_SUBJECT") or "mailto:destek@halicantikcanli.com").strip()
+    konu = (os.environ.get("VAPID_SUBJECT") or "mailto:destek@hamidocanli.com").strip()
     for abone in _push_liste():
         try:
             webpush(

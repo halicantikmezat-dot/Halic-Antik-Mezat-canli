@@ -348,7 +348,7 @@ def register_routes(app, db, admin_required_decorator):
 
                     let tHtml = '';
                     (data.tedarikciler || []).forEach(t => {
-                        let kuralMesaji = encodeURIComponent(`Sayın ${t.ad_soyad}, Haliç Antik Mezat tedarikçi şartnamesi gereğince sistemimize yüklediğiniz ürünler satış tamamlanana kadar başka yerde satılamaz. Ürün paketleme videosunu arşivlemeniz gerekmektedir.`);
+                        let kuralMesaji = encodeURIComponent(`Sayın ${t.ad_soyad}, HAMİDOCANLI tedarikçi şartnamesi gereğince sistemimize yüklediğiniz ürünler satış tamamlanana kadar başka yerde satılamaz. Ürün paketleme videosunu arşivlemeniz gerekmektedir.`);
                         let tTel = formatliTelefon(t.telefon);
 
                         tHtml += `<tr>

@@ -24,7 +24,7 @@ from sqlalchemy import bindparam, create_engine, text
 from sqlalchemy.exc import SQLAlchemyError
 
 KOK = Path(__file__).resolve().parents[1]
-HEDEF_VARSAYILAN = "https://halicantikcanli.com"
+HEDEF_VARSAYILAN = "https://hamidocanli.com"
 URUN_ADI = "[STRESS-TEST] Otomatik Yuk Testi Urunu"
 EPOSTA_ALANI = "@test.local"
 KULLANICI_SAYISI = 50

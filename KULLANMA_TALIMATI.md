@@ -1,4 +1,4 @@
-# Haliç Antik Canlı — Kullanma Talimatı
+# HAMİDOCANLI — Kullanma Talimatı
 
 Gizli eşik oranı bu belgede bilinçli olarak **%XX** yazılır. Sayısal oran paylaşılmaz.
 
@@ -34,20 +34,20 @@ Kazandığınız eserler Sepet'inize düşer (%20 KDV). Paylaşım, beğeni ve e
 
 ### 2FA Güvenlik ve Dükkan Seçimi
 
-`https://halicantikcanli.com/admin` ve `https://www.halicantikcanli.com/admin` girişi şifre + Authenticator 2FA korumalıdır. Üst dükkan bandından seçilen her salon kendi bağımsız sahnesini, sayacını ve müşteri akışını izole yönetir.
+`https://hamidocanli.com/admin` ve `https://www.hamidocanli.com/admin` girişi şifre + Authenticator 2FA korumalıdır. Üst dükkan bandından seçilen her salon kendi bağımsız sahnesini, sayacını ve müşteri akışını izole yönetir.
 
 ### AI Ürün Stüdyosu ve Manuel Ekleme
 
 Fotoğraf veya videodan yapay zeka ile otomatik başlık, malzeme, şecere ve fiyat çıkarıp tek tıkla kataloğa aktarın. Manuel Tek Ürün Ekle ile en fazla 10 medya yükleyin. **%XX** gizli eşik otomatik hesaplanır.
 
 ### Tedarikçi ve Ürün Alım Sözleşmesi
-- https://halicantikcanli.com/admin/pazaryeri/
-- https://halicantikcanli.com/admin/pazaryeri/
+- https://hamidocanli.com/admin/pazaryeri/
+- https://hamidocanli.com/admin/pazaryeri/
 
 Tedarikçi ve Kargo modülünden komisyon oranlarını tanımlayın:
 
-- https://halicantikcanli.com/admin/pazaryeri/
-- https://www.halicantikcanli.com/admin/pazaryeri/
+- https://hamidocanli.com/admin/pazaryeri/
+- https://www.hamidocanli.com/admin/pazaryeri/
 
 Ürün Alım Sözleşmesi ile emanet alınan eserlerin resmi kaydını oluşturun.
 
@@ -67,57 +67,57 @@ Satılan ürünleri Tedarikçi ve Kargo tablosundan takip edin. Takip kodu girip
 
 | Salon | https:// | https://www. |
 | --- | --- | --- |
-| Antika | https://halicantikcanli.com/?dukkan=antika | https://www.halicantikcanli.com/?dukkan=antika |
-| Gümüş | https://halicantikcanli.com/?dukkan=gumus | https://www.halicantikcanli.com/?dukkan=gumus |
-| Bakır / Pirinç | https://halicantikcanli.com/?dukkan=bakir | https://www.halicantikcanli.com/?dukkan=bakir |
-| Porselen / Seramik | https://halicantikcanli.com/?dukkan=porselen | https://www.halicantikcanli.com/?dukkan=porselen |
-| Bijuteri | https://halicantikcanli.com/?dukkan=bijuteri | https://www.halicantikcanli.com/?dukkan=bijuteri |
-| Tasarım | https://halicantikcanli.com/?dukkan=tasarim | https://www.halicantikcanli.com/?dukkan=tasarim |
-| Model Araba | https://halicantikcanli.com/?dukkan=modelaraba | https://www.halicantikcanli.com/?dukkan=modelaraba |
-| Elektrik / Elektronik | https://halicantikcanli.com/?dukkan=elektronik | https://www.halicantikcanli.com/?dukkan=elektronik |
-| Hırdavat & Nalbur | https://halicantikcanli.com/?dukkan=hirdavat | https://www.halicantikcanli.com/?dukkan=hirdavat |
-| Kozmetik | https://halicantikcanli.com/?dukkan=kozmetik | https://www.halicantikcanli.com/?dukkan=kozmetik |
-| Karma & Toplu | https://halicantikcanli.com/?dukkan=karma | https://www.halicantikcanli.com/?dukkan=karma |
-| Toptan | https://halicantikcanli.com/?dukkan=toptan | https://www.halicantikcanli.com/?dukkan=toptan |
-| Diğer - Her Şey | https://halicantikcanli.com/?dukkan=diger | https://www.halicantikcanli.com/?dukkan=diger |
+| Antika | https://hamidocanli.com/?dukkan=antika | https://www.hamidocanli.com/?dukkan=antika |
+| Gümüş | https://hamidocanli.com/?dukkan=gumus | https://www.hamidocanli.com/?dukkan=gumus |
+| Bakır / Pirinç | https://hamidocanli.com/?dukkan=bakir | https://www.hamidocanli.com/?dukkan=bakir |
+| Porselen / Seramik | https://hamidocanli.com/?dukkan=porselen | https://www.hamidocanli.com/?dukkan=porselen |
+| Bijuteri | https://hamidocanli.com/?dukkan=bijuteri | https://www.hamidocanli.com/?dukkan=bijuteri |
+| Tasarım | https://hamidocanli.com/?dukkan=tasarim | https://www.hamidocanli.com/?dukkan=tasarim |
+| Model Araba | https://hamidocanli.com/?dukkan=modelaraba | https://www.hamidocanli.com/?dukkan=modelaraba |
+| Elektrik / Elektronik | https://hamidocanli.com/?dukkan=elektronik | https://www.hamidocanli.com/?dukkan=elektronik |
+| Hırdavat & Nalbur | https://hamidocanli.com/?dukkan=hirdavat | https://www.hamidocanli.com/?dukkan=hirdavat |
+| Kozmetik | https://hamidocanli.com/?dukkan=kozmetik | https://www.hamidocanli.com/?dukkan=kozmetik |
+| Karma & Toplu | https://hamidocanli.com/?dukkan=karma | https://www.hamidocanli.com/?dukkan=karma |
+| Toptan | https://hamidocanli.com/?dukkan=toptan | https://www.hamidocanli.com/?dukkan=toptan |
+| Diğer - Her Şey | https://hamidocanli.com/?dukkan=diger | https://www.hamidocanli.com/?dukkan=diger |
 
-Ana giriş: https://halicantikcanli.com/
+Ana giriş: https://hamidocanli.com/
 
-Alternatif giriş: https://www.halicantikcanli.com/
+Alternatif giriş: https://www.hamidocanli.com/
 
 ## Topluma yayma ve teşekkür kartı
 
 ```
 🏛️ HALİÇ ANTİK CANLI — KAPALIÇARŞI'NIN 13 MEZAT SALONU CEBİNİZDE! ✨
 Kıymetli Koleksiyonerlerimiz ve Değerli Dostlarımız; Türkiye'nin ilk 13 Salonlu, 7/24 Yapay Zeka & Canlı Reji Destekli Yeni Nesil Mezat Platformunda bizimle olduğunuz için gönülden teşekkür ederiz.
-🌐 Ana Giriş (Tüm Tarayıcı & Cihazlar): https://halicantikcanli.com/
-🌐 Alternatif Giriş (www): https://www.halicantikcanli.com/
+🌐 Ana Giriş (Tüm Tarayıcı & Cihazlar): https://hamidocanli.com/
+🌐 Alternatif Giriş (www): https://www.hamidocanli.com/
 🏪 Doğrudan Salon Bağlantıları:
-• Antika: https://halicantikcanli.com/?dukkan=antika
-• Gümüş: https://halicantikcanli.com/?dukkan=gumus
-• Bakır / Pirinç: https://halicantikcanli.com/?dukkan=bakir
-• Porselen / Seramik: https://halicantikcanli.com/?dukkan=porselen
-• Bijuteri: https://halicantikcanli.com/?dukkan=bijuteri
-• Tasarım: https://halicantikcanli.com/?dukkan=tasarim
-• Model Araba: https://halicantikcanli.com/?dukkan=modelaraba
-• Elektrik / Elektronik: https://halicantikcanli.com/?dukkan=elektronik
-• Hırdavat & Nalbur: https://halicantikcanli.com/?dukkan=hirdavat
-• Kozmetik: https://halicantikcanli.com/?dukkan=kozmetik
-• Karma & Toplu: https://halicantikcanli.com/?dukkan=karma
-• Toptan: https://halicantikcanli.com/?dukkan=toptan
-• Diğer - Her Şey: https://halicantikcanli.com/?dukkan=diger
+• Antika: https://hamidocanli.com/?dukkan=antika
+• Gümüş: https://hamidocanli.com/?dukkan=gumus
+• Bakır / Pirinç: https://hamidocanli.com/?dukkan=bakir
+• Porselen / Seramik: https://hamidocanli.com/?dukkan=porselen
+• Bijuteri: https://hamidocanli.com/?dukkan=bijuteri
+• Tasarım: https://hamidocanli.com/?dukkan=tasarim
+• Model Araba: https://hamidocanli.com/?dukkan=modelaraba
+• Elektrik / Elektronik: https://hamidocanli.com/?dukkan=elektronik
+• Hırdavat & Nalbur: https://hamidocanli.com/?dukkan=hirdavat
+• Kozmetik: https://hamidocanli.com/?dukkan=kozmetik
+• Karma & Toplu: https://hamidocanli.com/?dukkan=karma
+• Toptan: https://hamidocanli.com/?dukkan=toptan
+• Diğer - Her Şey: https://hamidocanli.com/?dukkan=diger
 🌐 www Salon Bağlantıları:
-• Antika: https://www.halicantikcanli.com/?dukkan=antika
-• Gümüş: https://www.halicantikcanli.com/?dukkan=gumus
-• Bakır / Pirinç: https://www.halicantikcanli.com/?dukkan=bakir
-• Porselen / Seramik: https://www.halicantikcanli.com/?dukkan=porselen
-• Bijuteri: https://www.halicantikcanli.com/?dukkan=bijuteri
-• Tasarım: https://www.halicantikcanli.com/?dukkan=tasarim
-• Model Araba: https://www.halicantikcanli.com/?dukkan=modelaraba
-• Elektrik / Elektronik: https://www.halicantikcanli.com/?dukkan=elektronik
-• Hırdavat & Nalbur: https://www.halicantikcanli.com/?dukkan=hirdavat
-• Kozmetik: https://www.halicantikcanli.com/?dukkan=kozmetik
-• Karma & Toplu: https://www.halicantikcanli.com/?dukkan=karma
-• Toptan: https://www.halicantikcanli.com/?dukkan=toptan
-• Diğer - Her Şey: https://www.halicantikcanli.com/?dukkan=diger
+• Antika: https://www.hamidocanli.com/?dukkan=antika
+• Gümüş: https://www.hamidocanli.com/?dukkan=gumus
+• Bakır / Pirinç: https://www.hamidocanli.com/?dukkan=bakir
+• Porselen / Seramik: https://www.hamidocanli.com/?dukkan=porselen
+• Bijuteri: https://www.hamidocanli.com/?dukkan=bijuteri
+• Tasarım: https://www.hamidocanli.com/?dukkan=tasarim
+• Model Araba: https://www.hamidocanli.com/?dukkan=modelaraba
+• Elektrik / Elektronik: https://www.hamidocanli.com/?dukkan=elektronik
+• Hırdavat & Nalbur: https://www.hamidocanli.com/?dukkan=hirdavat
+• Kozmetik: https://www.hamidocanli.com/?dukkan=kozmetik
+• Karma & Toplu: https://www.hamidocanli.com/?dukkan=karma
+• Toptan: https://www.hamidocanli.com/?dukkan=toptan
+• Diğer - Her Şey: https://www.hamidocanli.com/?dukkan=diger
 ```

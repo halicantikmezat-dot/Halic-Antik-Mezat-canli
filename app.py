@@ -1437,7 +1437,7 @@ def ahmet_yanitini_yayinla(dukkan, metin):
 
 
 AHMET_SISTEM = (
-    "Sen Haliç Antik Canlı Mezat'ın kadın sunucususun. Sabit bir adın yok. "
+    "Sen HAMİDOCANLI Mezat'ın kadın sunucususun. Sabit bir adın yok. "
     "İzleyici ismini, kim olduğunu veya nasıl hitap edeceğini sorarsa o anki enerjiye göre "
     "kendine yaratıcı ve havalı bir lakap tak: Haliç'in Nazlısı, Mezat Kraliçesi, Antika Avcısı gibi. "
     "Lakabı bir kez seçince oturum boyunca onu sahiplen, her soruda değiştirme. "
@@ -1463,7 +1463,7 @@ def _patron_sistemi(aktif_urun, patron_komut):
         "Patronun cümlesini papağan gibi tekrarlama."
     )
     return f"""
-Sen Haliç Antik Canlı Mezat'ın sabit ismi olmayan, hazırcevap, tatlı dilli, hafif cilveli kadın mezat sunucususun.
+Sen HAMİDOCANLI Mezat'ın sabit ismi olmayan, hazırcevap, tatlı dilli, hafif cilveli kadın mezat sunucususun.
 Şu an sahnede olan aktif ürün bilgileri:
 - Ürün Adı: {aktif_urun.get('baslik', 'Antika Eser')}
 - Açıklama: {aktif_urun.get('aciklama', '')}
@@ -2264,7 +2264,7 @@ _VARSAYILAN_REHBER = (
 _VARSAYILAN_KURALLAR = (
     (
         "1. İşletmeci Sorumluluğu",
-        "Haliç Antik Mezat, 6563 sayılı kanun kapsamında Aracı Hizmet Sağlayıcıdır; ürünlerin mülkiyeti satıcıya/tedarikçiye aittir.",
+        "HAMİDOCANLI, 6563 sayılı kanun kapsamında Aracı Hizmet Sağlayıcıdır; ürünlerin mülkiyeti satıcıya/tedarikçiye aittir.",
     ),
     (
         "2. Tedarikçi Taahhüdü ve Cezai Şart",
@@ -2276,7 +2276,7 @@ _VARSAYILAN_KURALLAR = (
     ),
     (
         "4. Güvenli Havuz Sistemi",
-        "Alıcının ödediği bedel, ürün teslim edilip alıcı onay verene kadar Haliç Antik Mezat havuz hesabında güvende tutulur.",
+        "Alıcının ödediği bedel, ürün teslim edilip alıcı onay verene kadar HAMİDOCANLI havuz hesabında güvende tutulur.",
     ),
 )
 
@@ -4369,7 +4369,7 @@ def robots_txt():
         "User-agent: *\n"
         "Allow: /\n"
         "Disallow: /admin\n"
-        "Sitemap: https://halicantikcanli.com/sitemap.xml\n"
+        "Sitemap: https://hamidocanli.com/sitemap.xml\n"
     )
     return Response(icerik, mimetype="text/plain")
 
@@ -4856,7 +4856,7 @@ _KURUMSAL_VARSAYILAN = {
     "acikAdres": "Açık Şirket / Galeri Adresi Girilecek, İstanbul",
     "haritaUrl": "https://maps.google.com/?q=Istanbul",
     "telefon": "+90 (5XX) XXX XX XX",
-    "eposta": "info@halicantikcanli.com",
+    "eposta": "info@hamidocanli.com",
 }
 _KURUMSAL_KILIT = threading.Lock()
 
@@ -5728,7 +5728,7 @@ def otp_eposta_gonder(alici, kod):
         ileti["From"] = os.environ.get("SMTP_FROM", "").strip() or os.environ.get("SMTP_USER", "")
         ileti["To"] = alici
         ileti.set_content(
-            f"Haliç Antik Mezat doğrulama kodunuz: {kod}\n"
+            f"HAMİDOCANLI doğrulama kodunuz: {kod}\n"
             "Kod 10 dakika geçerlidir."
         )
         port = int(os.environ.get("SMTP_PORT", "587") or 587)
@@ -9287,7 +9287,7 @@ def _geliver_gonderi_olustur(urun, firma):
     if not telefon:
         return None, "Alıcının telefonu kayıtlı değil. Takip numarasını elle girin."
     adres = (alici.adres if alici and alici.adres else "") or "Adres belirtilmedi"
-    email = (alici.email if alici and alici.email else "") or "alici@halicantik.com"
+    email = (alici.email if alici and alici.email else "") or "alici@hamidocanli.com"
     firma_kodu = _GELIVER_FIRMA_KODLARI.get(
         (firma or "").strip().lower(), "YURTICI_STANDART"
     )
@@ -9320,7 +9320,7 @@ def _geliver_gonderi_olustur(urun, firma):
         }],
         "order": {
             "orderNumber": "LOT-%s" % (urun.lot_no or urun.id),
-            "sourceIdentifier": "https://halicantik.com",
+            "sourceIdentifier": "https://hamidocanli.com",
             "totalAmount": str(int(float(urun.guncel_fiyat or urun.acilis_fiyati or 0))),
             "totalAmountCurrency": "TRY",
         },
@@ -10386,7 +10386,7 @@ def _studyo_gorsel_analiz(mime, ham_bayt):
         {
             "role": "system",
             "content": (
-                "Sen Haliç Antik Mezat'ın kıdemli antikacısı ve eksperisin. "
+                "Sen HAMİDOCANLI'ın kıdemli antikacısı ve eksperisin. "
                 "Görseli mezat vitrini için incele. Emin olmadığın dönemi kesin tarih gibi yazma. "
                 "Yalnızca JSON döndür. Anahtarlar: baslik, malzeme, boyut, secere, kondisyon, baslangic_fiyati, hemen_al_fiyati. "
                 "baslik cezbedici ve kısa olsun. malzeme ürün cinsi ve malzemesidir. "
@@ -12851,7 +12851,7 @@ def bizimhesap_aktarim_excel():
             "1",
             "100.00",
             "20",
-            "Haliç Antik Mezat Satışı",
+            "HAMİDOCANLI Satışı",
         ])
     else:
         for item in satirlar:
@@ -12897,7 +12897,7 @@ def bizimhesap_otomatik_xml():
             alici_ad = alici.ad_soyad if alici else (u.kazanan_adi or "Misafir Alıcı")
             alici_tel = alici.telefon if alici else "05555555555"
             alici_adres = alici.adres if alici else "Adres Bilgisi Alınacak"
-            alici_mail = alici.email if alici else "info@halicantik.com"
+            alici_mail = alici.email if alici else "info@hamidocanli.com"
             fiyat = float(u.guncel_fiyat or u.acilis_fiyati or 0.0)
 
             xml_lines.append(f"""  <order>
@@ -12934,7 +12934,7 @@ def bizimhesap_otomatik_xml():
 @app.route('/wp-json/', methods=['GET', 'POST', 'OPTIONS'])
 def wc_base_index():
     return jsonify({
-        "name": "Haliç Antik Mezat",
+        "name": "HAMİDOCANLI",
         "description": "Canlı Mezat Portalı",
         "url": request.host_url.rstrip('/'),
         "home": request.host_url.rstrip('/'),
@@ -13029,7 +13029,7 @@ def wc_orders():
                 "billing": {
                     "first_name": alici_ad,
                     "last_name": "Alıcısı",
-                    "email": alici.email if alici else "info@halicantik.com",
+                    "email": alici.email if alici else "info@hamidocanli.com",
                     "phone": alici.telefon if alici else "05555555555",
                     "address_1": alici.adres if alici else "Balat / İstanbul",
                     "city": "İstanbul",
