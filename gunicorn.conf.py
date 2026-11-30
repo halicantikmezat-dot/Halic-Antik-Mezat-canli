@@ -3,6 +3,7 @@ import os
 # Dinleme soketi, uygulama modulu yuklenmeden acilir.
 # Render start komutunda --preload verilmemelidir.
 preload_app = False
+bind = "0.0.0.0:" + (os.environ.get("PORT", "10000") or "10000")
 
 
 def _tam_sayi(ad, varsayilan):
