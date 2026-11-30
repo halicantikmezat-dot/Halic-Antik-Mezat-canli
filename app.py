@@ -11329,19 +11329,80 @@ def _xml_govde_urun_icerir(ham):
     return any(parca in kucuk for parca in ("<urun", "<product", "<item", "<offer", "<entry"))
 
 
-def _xml_orijinal_baglan():
+def _xml_ham_soket_sinifi():
+    """Gevent'in sardığı socket değil, stdlib'in _socket.socket alt sınıfı."""
     try:
         from gevent.monkey import get_original, is_module_patched
 
         if is_module_patched("socket"):
-            fn = get_original("socket", "create_connection")
-            if callable(fn):
-                return fn
+            orig_socket = get_original("socket", "socket")
+            orig_coz = get_original("socket", "getaddrinfo")
+            if callable(orig_socket) and callable(orig_coz):
+                return orig_socket, orig_coz
     except Exception:
         pass
     import socket
 
-    return socket.create_connection
+    return socket.socket, socket.getaddrinfo
+
+
+def _xml_ham_baglan(adres, zaman):
+    """create_connection kullanmaz. Yamalı sınıf, _ssl._wrap_socket tarafından reddedilir."""
+    orig_socket, orig_coz = _xml_ham_soket_sinifi()
+    host, port = adres[0], int(adres[1])
+    sure = 5 if not zaman else float(zaman)
+    son = None
+    try:
+        kayitlar = orig_coz(host, port, 0, 1)
+    except Exception as hata:
+        son = hata
+        kayitlar = []
+    for res in kayitlar:
+        af, socktype, proto, _canon, sa = res
+        sock = None
+        try:
+            sock = orig_socket(af, socktype, proto)
+            try:
+                sock.settimeout(sure)
+            except Exception:
+                pass
+            sock.connect(sa)
+            return sock
+        except Exception as hata:
+            son = hata
+            if sock is not None:
+                try:
+                    sock.close()
+                except Exception:
+                    pass
+    if son:
+        raise son
+    raise OSError("XML soketi açılamadı.")
+
+
+def _xml_orijinal_baglan():
+    def _bagla(adres, zaman):
+        def _ac():
+            return _xml_ham_baglan(adres, zaman)
+
+        try:
+            import gevent
+
+            yesil = type(gevent.getcurrent()).__name__ == "Greenlet"
+        except Exception:
+            yesil = False
+        if not yesil:
+            return _ac()
+        try:
+            return gevent.get_hub().threadpool.spawn(_ac).get(
+                timeout=max(1.0, float(zaman or 5) + 1.0)
+            )
+        except BaseException as hata:
+            if type(hata).__name__ == "Timeout":
+                raise TimeoutError("XML soketi zaman aşımı") from hata
+            raise
+
+    return _bagla
 
 
 class _XmlSslSoket:

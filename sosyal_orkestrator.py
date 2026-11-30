@@ -96,6 +96,32 @@ def _karar():
 
 _HEDEF_AYAR = "sosyal_orkestrator_hedefler"
 _DOSYA_AKTARILDI = False
+_HAVUZ_BAYRAGI = threading.local()
+
+
+def _hubu_bekletmeden(islem, zaman):
+    """Sorgu ve alt süreç hub'ı 120 sn kilitlemesin. İç içe çağrı aynı iplikte kalır."""
+    if getattr(_HAVUZ_BAYRAGI, "icinde", False):
+        return islem()
+
+    def _sar():
+        _HAVUZ_BAYRAGI.icinde = True
+        try:
+            return islem()
+        finally:
+            _HAVUZ_BAYRAGI.icinde = False
+
+    try:
+        import gevent
+    except Exception:
+        return _sar()
+    try:
+        return gevent.get_hub().threadpool.spawn(_sar).get(timeout=zaman)
+    except BaseException as hata:
+        if type(hata).__name__ == "Timeout":
+            print("[SOSYAL ORKESTRATOR] zaman asimi", flush=True)
+            return None
+        raise
 
 
 def _hedef_temizle(ham):
@@ -121,27 +147,31 @@ def _dosya_ham_oku():
 
 
 def _db_hedef_oku():
-    """Kalıcı kayıt ayar tablosunda. Dosya yalnızca yedek."""
-    try:
-        from app import app, db, Ayar
-    except Exception:
-        return None
-    try:
-        with app.app_context():
-            satir = Ayar.query.filter_by(anahtar=_HEDEF_AYAR).first()
-            if satir is None or not str(satir.deger or "").strip():
-                return None
-            ham = json.loads(satir.deger)
-            return ham if isinstance(ham, dict) else None
-    except Exception as hata:
-        print("[SOSYAL ORKESTRATOR] hedef okunamadi: %s" % hata, flush=True)
-        try:
-            from app import db
+    """Kalıcı kayıt ayar tablosunda. Dosya yalnızca yedek. Hub'ı bekletmez."""
 
-            db.session.rollback()
+    def _govde():
+        try:
+            from app import app, db, Ayar
         except Exception:
-            pass
-        return None
+            return None
+        try:
+            with app.app_context():
+                satir = Ayar.query.filter_by(anahtar=_HEDEF_AYAR).first()
+                if satir is None or not str(satir.deger or "").strip():
+                    return None
+                ham = json.loads(satir.deger)
+                return ham if isinstance(ham, dict) else None
+        except Exception as hata:
+            print("[SOSYAL ORKESTRATOR] hedef okunamadi: %s" % hata, flush=True)
+            try:
+                from app import db
+
+                db.session.rollback()
+            except Exception:
+                pass
+            return None
+
+    return _hubu_bekletmeden(_govde, 5)
 
 
 def _db_hedef_yaz(kayit):
@@ -551,7 +581,7 @@ def _gozetci_dongu():
     while True:
         time.sleep(3)
         try:
-            _gozetci_turu()
+            _hubu_bekletmeden(_gozetci_turu, 8)
         except Exception as hata:
             print("[SOSYAL ORKESTRATOR] gozetci: %s" % hata, flush=True)
 

@@ -126,6 +126,9 @@ _YAZI_TUTAR_KALIP = re.compile(
     + r")*(?:\s*(?:tl|lira|₺))?)(?![0-9a-zçğıöşü])"
 )
 _REDIS_ANAHTAR = "halic:canli_yayin:durum"
+_DURDUR_PENCERE = 8.0
+_DURDUR_SURUYOR = False
+_DURDUR_AN = 0.0
 _DINLEYICI_ANAHTAR = "halic:canli_yayin:dinleyici"
 _VAPID_ANAHTAR = "halic:canli_yayin:vapid"
 _PUSH_ANAHTAR = "halic:canli_yayin:push"
@@ -355,8 +358,18 @@ def herkese_acik_durum():
     }
 
 
+def _durdur_korumasi_acik():
+    """Durdurma sürerken veya bellek yeni boşalmışken eski Redis kaydı geri yazılmasın."""
+    if _DURDUR_SURUYOR:
+        return True
+    an = float(_DURDUR_AN or 0)
+    return bool(an) and (time.time() - an) < _DURDUR_PENCERE
+
+
 def ozel_yayin_acik_mi():
     """Yönetici özel yayını Diğer dükkanında açık mı. Redis varsa işçiler onu esas alır."""
+    if _durdur_korumasi_acik():
+        return str(_kopya().get("aktif_dukkan") or "") == _SABIT_CANLI_DUKKAN
     if _REDIS is not None:
         uzak = _redis_oku()
         if isinstance(uzak, dict):
@@ -365,6 +378,8 @@ def ozel_yayin_acik_mi():
             yerel = str(_kopya().get("aktif_dukkan") or "")
             if kod != yerel:
                 with _KILIT:
+                    if _durdur_korumasi_acik():
+                        return str(_BELLEK.get("aktif_dukkan") or "") == _SABIT_CANLI_DUKKAN
                     _BELLEK.update(norm)
             return kod == _SABIT_CANLI_DUKKAN
     return str(_kopya().get("aktif_dukkan") or "") == _SABIT_CANLI_DUKKAN
@@ -612,6 +627,7 @@ def _baslat(veri):
 
 def _durdur(veri):
     """Özel yayını kapatır. Mezat sayacı ve kalıcı otonom bayrağı değişmez; dükkan sıraya döner."""
+    global _DURDUR_SURUYOR, _DURDUR_AN
     kod = _dukkan_kodu(veri.get("dukkan")) if veri.get("dukkan") else ""
     with _KILIT:
         kayit = _kopya()
@@ -628,22 +644,37 @@ def _durdur(veri):
                 "yayin_url": kayit.get("yayin_url") or "",
             }
             kayit["taslaklar"] = taslaklar
+        _DURDUR_SURUYOR = True
+        _DURDUR_AN = time.time()
         kayit["aktif_dukkan"] = ""
         kayit["baslangic_zamani"] = ""
         _BELLEK.update(kayit)
         anlik = _kopya()
     try:
-        platform_dinleyici_durdur()
-    except Exception as hata:
-        print(f"[CANLI YAYIN] dinleyici kapatilamadi: {hata}", flush=True)
-    _kalici_yaz(anlik)
-    _olay_yayinla(anlik)
-    _otonom_pas_uygula(False)
-    try:
-        _restream_kopru_durdur()
-    except Exception as hata:
-        print(f"[RESTREAM] kapanis atlandi: {hata}", flush=True)
+        _kalici_yaz(anlik)
+        try:
+            platform_dinleyici_durdur()
+        except Exception as hata:
+            print(f"[CANLI YAYIN] dinleyici kapatilamadi: {hata}", flush=True)
+        try:
+            _olay_yayinla(anlik)
+        except Exception as hata:
+            print(f"[CANLI YAYIN] kapanis duyurusu atlandi: {hata}", flush=True)
+        try:
+            _otonom_pas_uygula(False)
+        except Exception as hata:
+            print(f"[CANLI YAYIN] otonom donusu atlandi: {hata}", flush=True)
+        try:
+            _restream_kopru_durdur()
+        except Exception as hata:
+            print(f"[RESTREAM] kapanis atlandi: {hata}", flush=True)
+    finally:
+        _DURDUR_SURUYOR = False
+        _DURDUR_AN = time.time()
     paket = herkese_acik_durum()
+    paket["aktif"] = False
+    paket["aktif_dukkan"] = ""
+    paket["baslangic_zamani"] = ""
     paket["success"] = True
     paket["ayarlar"] = _ayarlar_paketi()
     paket["mesaj"] = "Canlı yayın durduruldu. Diğer - Her Şey normal mezat düzenine döndü."
@@ -3655,16 +3686,24 @@ def _restream_surec_ac(hedef, mime):
         if bayrak:
             ayar["creationflags"] = bayrak
     try:
-        proc = subprocess.Popen(
+        from sosyal_yayin_havuzu import popen_sureli
+
+        proc = popen_sureli(
             komut,
-            stdin=subprocess.PIPE,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.PIPE,
-            **ayar,
+            {
+                "stdin": subprocess.PIPE,
+                "stdout": subprocess.DEVNULL,
+                "stderr": subprocess.PIPE,
+                **ayar,
+            },
+            3,
         )
     except Exception as hata:
         _restream_hata_yaz("FFmpeg acilamadi. OBS ile gonderin.")
         print(f"[RESTREAM] ffmpeg atlandi: {hata}", flush=True)
+        return None
+    if proc is None:
+        _restream_hata_yaz("FFmpeg acilisi zaman asimina dustu.")
         return None
     threading.Thread(target=_restream_stderr_oku, args=(proc,), daemon=True).start()
     return proc

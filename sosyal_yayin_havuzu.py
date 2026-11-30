@@ -853,28 +853,56 @@ def _stdin_yaz_havuz(stdin, veri, zaman_asimi):
     return True
 
 
+def _yesilde_calistir(islem, zaman, etiket):
+    """Yeşil hat üzerinde hub'ı kilitlemez. Süre dolunca None döner."""
+    try:
+        import gevent
+
+        yesil = type(gevent.getcurrent()).__name__ == "Greenlet"
+    except Exception:
+        yesil = False
+    if not yesil:
+        return islem()
+    try:
+        return gevent.get_hub().threadpool.spawn(islem).get(timeout=zaman)
+    except BaseException as hata:
+        if type(hata).__name__ == "Timeout":
+            print("[SOSYAL HAVUZ] %s zaman asimi" % etiket, flush=True)
+            return None
+        raise
+
+
+def popen_sureli(komut, ayar, zaman=3):
+    """ffmpeg açılışı en fazla birkaç saniye. Hub 120 sn beklemez."""
+    return _yesilde_calistir(lambda: subprocess.Popen(komut, **ayar), zaman, "ffmpeg acilisi")
+
+
 def sureci_hemen_kapat(proc):
     """terminate ardından kill. Uzun wait hub'ı ve RAM'i tutmaz."""
     if proc is None:
         return
-    try:
-        if proc.stdin and not proc.stdin.closed:
-            proc.stdin.close()
-    except Exception:
-        pass
-    if proc.poll() is not None:
-        return
-    for adim in ("terminate", "kill"):
+
+    def _kapat():
         try:
-            getattr(proc, adim)()
-        except Exception:
-            pass
-        try:
-            proc.wait(timeout=0.05)
+            if proc.stdin and not proc.stdin.closed:
+                proc.stdin.close()
         except Exception:
             pass
         if proc.poll() is not None:
             return
+        for adim in ("terminate", "kill"):
+            try:
+                getattr(proc, adim)()
+            except Exception:
+                pass
+            try:
+                proc.wait(timeout=0.05)
+            except Exception:
+                pass
+            if proc.poll() is not None:
+                return
+
+    _yesilde_calistir(_kapat, 1, "ffmpeg kapanisi")
 
 
 def _proc_dustu_mu(slot):
@@ -907,15 +935,20 @@ def _surec_ac(hedef, mime, slot):
         if bayrak:
             ayar["creationflags"] = bayrak
     try:
-        proc = subprocess.Popen(
+        proc = popen_sureli(
             komut,
-            stdin=subprocess.PIPE,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.PIPE,
-            **ayar,
+            {
+                "stdin": subprocess.PIPE,
+                "stdout": subprocess.DEVNULL,
+                "stderr": subprocess.PIPE,
+                **ayar,
+            },
+            3,
         )
     except Exception as hata:
         print(f"[SOSYAL HAVUZ] ffmpeg acilamadi: {hata}", flush=True)
+        return None
+    if proc is None:
         return None
     threading.Thread(target=_stderr_oku, args=(slot, proc), daemon=True).start()
     return proc
@@ -1512,7 +1545,10 @@ def _surec_baslat(komut, stdout):
         bayrak = getattr(subprocess, "CREATE_NO_WINDOW", 0)
         if bayrak:
             ayar["creationflags"] = bayrak
-    return subprocess.Popen(komut, **ayar)
+    proc = popen_sureli(komut, ayar, 3)
+    if proc is None:
+        raise TimeoutError("ffmpeg açılışı zaman aşımı")
+    return proc
 
 
 def _ffmpeg_yolu():
