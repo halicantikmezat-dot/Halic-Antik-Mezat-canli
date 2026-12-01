@@ -207,7 +207,10 @@ def bagla(
     _otonom_pas = otonom_pas
     import gevent
 
-    _push_kalici_sil._hub = gevent.get_hub()
+    try:
+        _push_kalici_sil._hub = gevent.get_hub()
+    except AttributeError:
+        pass
     _redis_bagla()
     gevent.sleep(0.05)
     try:
@@ -3500,15 +3503,26 @@ def _push_kalici_sil(endpoint):
     try:
         import gevent
 
-        if type(gevent.getcurrent()).__name__ == "Greenlet":
-            _push_kalici_sil._hub = gevent.get_hub()
-            gevent.spawn(_push_redis_sil, anahtar)
+        try:
+            yesil = type(gevent.getcurrent()).__name__ == "Greenlet"
+        except AttributeError:
+            yesil = False
+        if yesil:
+            try:
+                _push_kalici_sil._hub = gevent.get_hub()
+            except AttributeError:
+                pass
+            else:
+                gevent.spawn(_push_redis_sil, anahtar)
         else:
             hub = getattr(_push_kalici_sil, "_hub", None)
-            if hub is None:
-                print("[CANLI YAYIN] push redis sil hub disinda atlandi", flush=True)
-            else:
-                hub.loop.run_callback_threadsafe(_push_redis_sil, anahtar)
+            if hub is not None:
+                try:
+                    hub.loop.run_callback_threadsafe(_push_redis_sil, anahtar)
+                except AttributeError:
+                    pass
+    except AttributeError:
+        pass
     except Exception as hata:
         print(f"[CANLI YAYIN] push redis sil atlandi: {hata}", flush=True)
     if _app is None or _db is None:
@@ -3718,9 +3732,8 @@ def _restream_mime(mime, paket=b""):
         return str(mime or "")
 
 
-def _restream_proc_kapat(proc):
-    if proc is None:
-        return
+def _restream_proc_dogrudan_kapat(proc):
+    """stdin.close ve wait yalnız arka plan ipliğinde. Hub beklemez."""
     try:
         from sosyal_yayin_havuzu import sureci_hemen_kapat
 
@@ -3745,6 +3758,17 @@ def _restream_proc_kapat(proc):
         proc.wait(timeout=0.05)
     except Exception:
         pass
+
+
+def _restream_proc_kapat(proc):
+    if proc is None:
+        return
+    threading.Thread(
+        target=_restream_proc_dogrudan_kapat,
+        args=(proc,),
+        name="restream-kapat",
+        daemon=True,
+    ).start()
 
 
 def _restream_sureci_kapat():

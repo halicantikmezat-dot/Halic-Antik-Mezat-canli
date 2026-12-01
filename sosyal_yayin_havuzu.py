@@ -631,8 +631,11 @@ def _slot_sonlandir(slot):
     except queue.Full:
         pass
     with slot["kilit"]:
-        _proc_birak(slot)
+        proc = slot.get("proc")
+        slot["proc"] = None
         slot["durum"] = "pasif"
+    if proc is not None:
+        _proc_kapat(proc)
 
 
 def _isci(slot):
@@ -925,32 +928,44 @@ def popen_sureli(komut, ayar, zaman=3):
     return _yesilde_calistir(lambda: Popen(komut, **ayar), zaman, "ffmpeg acilisi")
 
 
-def sureci_hemen_kapat(proc):
-    """terminate ardından kill. Uzun wait hub'ı ve RAM'i tutmaz."""
-    if proc is None:
+def _sureci_dogrudan_kapat(proc):
+    """Yamasız Popen. Yalnız daemon iplik çağırır; hub stdin.close beklemez."""
+    try:
+        if proc.stdin and not proc.stdin.closed:
+            proc.stdin.close()
+    except Exception:
+        pass
+    try:
+        if proc.poll() is not None:
+            return
+    except Exception:
         return
-
-    def _kapat():
+    for adim in ("terminate", "kill"):
         try:
-            if proc.stdin and not proc.stdin.closed:
-                proc.stdin.close()
+            getattr(proc, adim)()
         except Exception:
             pass
-        if _proc_poll(proc) is not None:
-            return
-        for adim in ("terminate", "kill"):
-            try:
-                _proc_sinyal(proc, adim)
-            except Exception:
-                pass
-            try:
-                _proc_wait(proc, 0.05)
-            except Exception:
-                pass
-            if _proc_poll(proc) is not None:
+        try:
+            proc.wait(timeout=0.05)
+        except Exception:
+            pass
+        try:
+            if proc.poll() is not None:
                 return
+        except Exception:
+            return
 
-    _yesilde_calistir(_kapat, 1, "ffmpeg kapanisi")
+
+def sureci_hemen_kapat(proc):
+    """terminate ardından kill. Kapanış hub greenlet'ine dönmez."""
+    if proc is None:
+        return
+    threading.Thread(
+        target=_sureci_dogrudan_kapat,
+        args=(proc,),
+        name="ffmpeg-kapat",
+        daemon=True,
+    ).start()
 
 
 def _proc_dustu_mu(slot):

@@ -11329,6 +11329,20 @@ def _xml_govde_urun_icerir(ham):
     return any(parca in kucuk for parca in ("<urun", "<product", "<item", "<offer", "<entry"))
 
 
+def _xml_govde_html_mi(ham):
+    """Ürün XML'i olmayan HTML, bakım veya yönlendirme gövdesi."""
+    if isinstance(ham, (bytes, bytearray)):
+        ornek = bytes(ham[:65536]).decode("utf-8-sig", "replace")
+    else:
+        ornek = str(ham or "")[:65536]
+    kucuk = ornek.lower()
+    return "<html" in kucuk or "<!doctype" in kucuk
+
+
+class _XmlHtmlAtlandi(Exception):
+    """Kaynak ürün XML'i yerine HTML döndürdü. Tekrar denenmez."""
+
+
 def _xml_ham_soket_sinifi():
     """Gevent'in sardığı socket değil, stdlib'in _socket.socket alt sınıfı."""
     try:
@@ -11637,7 +11651,15 @@ def _xml_kaynagi_indir(url):
             ham = _bir_kez()
             if _xml_govde_urun_icerir(ham):
                 return ham
+            if _xml_govde_html_mi(ham):
+                print(
+                    "[XML] Kaynak ürün XML'i yerine HTML sayfası döndürdü; tekrar denenmeden atlandı.",
+                    flush=True,
+                )
+                raise _XmlHtmlAtlandi("Kaynak ürün XML'i yerine HTML sayfası döndürdü.")
             son_hata = ValueError("Kaynak ürün XML'i yerine başka bir sayfa döndürdü.")
+        except _XmlHtmlAtlandi:
+            raise
         except ValueError as hata:
             if "40 MB" in str(hata):
                 raise
@@ -12674,6 +12696,9 @@ def xml_stok_senkron_calistir(yalniz_id=None):
                         kaynak["son_senkron"] = zaman
                         kaynak["son_hata"] = ""
                         print(f"XML stok önbelleği güncellendi: {len(harita)} ürün.", flush=True)
+                    except _XmlHtmlAtlandi:
+                        db.session.rollback()
+                        kaynak["son_hata"] = "Kaynak HTML sayfası döndürdü."
                     except Exception as hata:
                         db.session.rollback()
                         kaynak["son_hata"] = _xml_hata_kisa(hata)

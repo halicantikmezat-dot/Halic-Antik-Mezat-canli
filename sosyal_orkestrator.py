@@ -140,10 +140,16 @@ def _hubu_bekletmeden(islem, zaman):
 
     try:
         import gevent
+
+        yesil = type(gevent.getcurrent()).__name__ == "Greenlet"
     except Exception:
+        yesil = False
+    if not yesil:
         return _sar()
     try:
         return gevent.get_hub().threadpool.spawn(_sar).get(timeout=zaman)
+    except AttributeError:
+        return _sar()
     except BaseException as hata:
         if type(hata).__name__ == "Timeout":
             print("[SOSYAL ORKESTRATOR] zaman asimi", flush=True)
@@ -201,7 +207,16 @@ def _db_hedef_oku():
     return _hubu_bekletmeden(_govde, 5)
 
 
-def _db_hedef_yaz(kayit):
+def _db_hedef_oturumu_geri_al():
+    try:
+        from app import db
+
+        db.session.rollback()
+    except Exception:
+        pass
+
+
+def _db_hedef_yaz_govde(kayit):
     from app import app, db, Ayar
 
     metin = json.dumps(kayit, ensure_ascii=False)
@@ -218,6 +233,40 @@ def _db_hedef_yaz(kayit):
             raise
 
 
+def _db_hedef_yaz(kayit):
+    """SQL commit hub greenlet'inde beklemez. Hata olursa oturum geri alınır."""
+
+    def _dene():
+        global _DOSYA_AKTARILDI
+        son = None
+        for _deneme in range(2):
+            try:
+                _db_hedef_yaz_govde(kayit)
+                _DOSYA_AKTARILDI = True
+                return
+            except Exception as hata:
+                son = hata
+                _db_hedef_oturumu_geri_al()
+                time.sleep(0.2)
+        print(
+            "[KALICILIK] sosyal_orkestrator_hedefler tabloya yazilamadi: %s" % son,
+            flush=True,
+        )
+
+    if getattr(_HAVUZ_BAYRAGI, "yaziyor", False):
+        _db_hedef_yaz_govde(kayit)
+        return
+
+    def _sar():
+        _HAVUZ_BAYRAGI.yaziyor = True
+        try:
+            _dene()
+        finally:
+            _HAVUZ_BAYRAGI.yaziyor = False
+
+    threading.Thread(target=_sar, name="orkestrator-hedef-yaz", daemon=True).start()
+
+
 def _hedefleri_oku():
     global _DOSYA_AKTARILDI
     ham = _db_hedef_oku()
@@ -226,34 +275,19 @@ def _hedefleri_oku():
         ham = _dosya_ham_oku()
     temiz = _hedef_temizle(ham)
     if dosyadan and not _DOSYA_AKTARILDI:
-        try:
-            _db_hedef_yaz(temiz)
-            _DOSYA_AKTARILDI = True
-        except Exception as hata:
-            print("[SOSYAL ORKESTRATOR] hedef aktarilamadi: %s" % hata, flush=True)
+        _DOSYA_AKTARILDI = True
+        _db_hedef_yaz(temiz)
     return temiz
 
 
 def _hedefleri_yaz(kayit):
-    global _DOSYA_AKTARILDI
+    """Dosya anında yazılır. Tablo commit'i arka plandadır, hub beklemez."""
     _klasor()
     gecici = HEDEF_DOSYA + ".tmp"
     with open(gecici, "w", encoding="utf-8") as dosya:
         json.dump(kayit, dosya, ensure_ascii=False, indent=2)
     os.replace(gecici, HEDEF_DOSYA)
-    son_hata = None
-    for _deneme in range(2):
-        try:
-            _db_hedef_yaz(kayit)
-            _DOSYA_AKTARILDI = True
-            return
-        except Exception as hata:
-            son_hata = hata
-            time.sleep(0.2)
-    print(
-        "[KALICILIK] sosyal_orkestrator_hedefler tabloya yazilamadi: %s" % son_hata,
-        flush=True,
-    )
+    _db_hedef_yaz(kayit)
 
 
 def _durum_yol(kod):
@@ -494,22 +528,28 @@ def bos_slotu_doldur(platform, hedef):
 
 
 def hedefi_birak(platform, hedef):
-    """Yalnızca bu hesabın işçisini durdurur."""
+    """Yalnızca bu hesabın işçisini durdurur. SQL ve kilit hub'da beklenmez."""
     kod = str(platform or "").strip().lower()
     hedef = str(hedef or "").strip()
     if kod not in _AD or not hedef:
         return False
-    with _karar():
-        kayit = _hedefleri_oku()
-        if str((kayit.get(kod) or {}).get("hedef") or "").strip() != hedef:
-            return False
-        kayit[kod]["istenen"] = False
-        _hedefleri_yaz(kayit)
-    _istek_no(kod)
-    _durum_not(kod, "kapali", "Durduruluyor")
-    from hata_izolasyonu import arkaplanda
 
-    arkaplanda(kod + "-birak", lambda: _durdur_bir(kod), lambda metin: _durum_not(kod, "hata", metin))
+    def _is():
+        try:
+            with _karar():
+                kayit = _hedefleri_oku()
+                if str((kayit.get(kod) or {}).get("hedef") or "").strip() != hedef:
+                    return
+                kayit[kod]["istenen"] = False
+                _hedefleri_yaz(kayit)
+            _istek_no(kod)
+            _durum_not(kod, "kapali", "Durduruluyor")
+            _durdur_bir(kod)
+        except Exception as hata:
+            print("[SOSYAL ORKESTRATOR] hedef birakilamadi: %s" % hata, flush=True)
+            _db_hedef_oturumu_geri_al()
+
+    threading.Thread(target=_is, name="orkestrator-birak", daemon=True).start()
     return True
 
 

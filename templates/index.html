@@ -2377,15 +2377,28 @@
             font-weight: 800;
             cursor: pointer;
         }
+        .canli-kanal-konum {
+            position: fixed;
+            left: 50%;
+            bottom: calc(156px + env(safe-area-inset-bottom));
+            transform: translateX(-50%);
+            z-index: 1005;
+            width: max-content;
+            max-width: calc(100vw - 24px);
+            height: 32px;
+            margin: 0;
+            overflow: visible;
+            pointer-events: none;
+        }
         #canliYonlendirmeSeridi {
             display: none;
-            position: absolute;
-            left: 50%;
-            top: 0;
-            transform: translateX(-50%);
-            z-index: 1;
-            width: 250px;
-            max-width: 100%;
+            position: relative;
+            left: auto;
+            top: auto;
+            transform: none;
+            z-index: 1005;
+            width: max-content;
+            max-width: calc(100vw - 24px);
             min-width: 0;
             height: 32px;
             box-sizing: border-box;
@@ -2420,9 +2433,10 @@
         .tum-kanallar-menu {
             position: absolute;
             left: 50%;
-            bottom: calc(100% + 40px);
+            bottom: calc(100% + 8px);
             transform: translateX(-50%);
-            z-index: 30;
+            z-index: 1006;
+            pointer-events: auto;
             width: min(230px, calc(100% - 8px));
             max-width: calc(100vw - 24px);
             max-height: min(280px, 46vh);
@@ -3122,12 +3136,7 @@
         </div>
         <div class="akis-mesaj-satiri">
             <div class="mesaj-kutu-yigin">
-            <div class="pwa-indir-yigin" id="pwaIndirYigin">
-                <button type="button" id="canliYonlendirmeSeridi" class="{% if _cy_burada %}gorunur kanal-kapsul{% elif _cy_kapsul %}gorunur{% endif %}" {% if not (_cy_kapsul or _cy_burada) %}hidden{% endif %}>
-                    <span class="canli-kayar-yazi" id="canliYonlendirmeMetin">{% if _cy_burada %}🔴 Tüm Kanallarımız{% elif _cy_kapsul %}Özel Dükkanda Canlı Yayın Var — Katıl   ·   Özel Dükkanda Canlı Yayın Var — Katıl{% endif %}</span>
-                </button>
-            </div>
-            <div id="tumKanallarMenu" class="tum-kanallar-menu" hidden role="menu" aria-label="Tüm Kanallarımız"></div>
+            <div class="pwa-indir-yigin" id="pwaIndirYigin"></div>
             <div class="hibrit-kapsul" id="hibritKapsul">
                 <div class="guncel-pey-kutu" id="auctionCockpit">
                     <span class="pey-etiket">GÜNCEL PEY:</span>
@@ -3147,6 +3156,12 @@
                 <button id="btnIzleyiciSes" class="akis-mikrofon" title="Basılı tutarak konuşun" aria-label="Basılı tutarak konuşun" type="button" oncontextmenu="return false;"><span>🎤</span></button>
                 <button type="button" id="btnMesajGonder" class="akis-gonder" style="display:none" aria-label="Gönder" onpointerdown="event.preventDefault()" onpointerup="mesajGonderTikla(event)" onclick="mesajGonderTikla(event)">Gönder</button>
             </div>
+        </div>
+        <div class="canli-kanal-konum" id="canliKanalKonum">
+            <button type="button" id="canliYonlendirmeSeridi" class="{% if _cy_burada %}gorunur kanal-kapsul{% elif _cy_kapsul %}gorunur{% endif %}" {% if not (_cy_kapsul or _cy_burada) %}hidden{% endif %}>
+                <span class="canli-kayar-yazi" id="canliYonlendirmeMetin">{% if _cy_burada %}🔴 Tüm Kanallarımız{% elif _cy_kapsul %}Özel Dükkanda Canlı Yayın Var — Katıl   ·   Özel Dükkanda Canlı Yayın Var — Katıl{% endif %}</span>
+            </button>
+            <div id="tumKanallarMenu" class="tum-kanallar-menu" hidden role="menu" aria-label="Tüm Kanallarımız"></div>
         </div>
         <div id="izleyiciKayanMetin" hidden></div>
 
