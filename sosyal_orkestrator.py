@@ -23,6 +23,8 @@ LIDER_PORT = 47321
 ILK_BEKLEME = 8
 TAVAN_BEKLEME = 60
 CHROME_YOK_METIN = "Sunucuda Chrome yok (Yerel PC veya VDS köprüsü gerekir)"
+KOPRU_HAZIR_METIN = "Webhook / Yerel Köprü Hazır"
+TIKTOK_CEVRIMDISI_METIN = "Yayın Bekleniyor (Çevrimdışı)"
 
 PLATFORMLAR = (
     ("facebook", "Facebook"),
@@ -587,7 +589,7 @@ def _chrome_yok_mu(durum):
 
 
 def _chrome_kalici_dur(kod):
-    """Chrome yoksa isteği kapatır. Karttaki hata metni durur, işçi yeniden açılmaz."""
+    """Chrome yoksa işçiyi kapatır. Facebook ve Instagram kartı sakin köprü durumunda kalır."""
     with _karar():
         kayit = _hedefleri_oku()
         satir = kayit.get(kod)
@@ -598,7 +600,15 @@ def _chrome_kalici_dur(kod):
             _IS.pop(kod, None)
             _YENIDEN[kod] = 0
             _BEKLEME[kod] = ILK_BEKLEME
+    if kod in ("facebook", "instagram"):
+        _durum_not(kod, KOPRU_HAZIR_METIN, KOPRU_HAZIR_METIN, kalici="chrome_yok")
+        return
     _durum_not(kod, "hata", CHROME_YOK_METIN, kalici="chrome_yok")
+
+
+def _tiktok_cevrimdisi_mi(durum):
+    mesaj = str((durum or {}).get("mesaj") or "").lower()
+    return "useroffline" in mesaj or "user offline" in mesaj
 
 
 def _kart(kod, kayit=None):
@@ -608,17 +618,29 @@ def _kart(kod, kayit=None):
     calisiyor = _pid_calisiyor(_isci_pid(kod))
     gorunen = str(durum.get("durum") or "kapali")
     mesaj = str(durum.get("mesaj") or "")
-    if _chrome_yok_mu(durum) and not calisiyor:
+    if kod in ("facebook", "instagram") and _chrome_yok_mu(durum) and not calisiyor:
         return {
             "kod": kod,
             "ad": _AD[kod],
             "hedef": satir.get("hedef") or "",
-            "istenen": False,
-            "durum": "hata",
-            "mesaj": CHROME_YOK_METIN,
+            "istenen": bool(satir.get("istenen")),
+            "durum": KOPRU_HAZIR_METIN,
+            "mesaj": KOPRU_HAZIR_METIN,
             "son_yorum": str(durum.get("son_yorum") or ""),
             "port": durum.get("port") or "",
             "calisiyor": False,
+        }
+    if kod == "tiktok" and _tiktok_cevrimdisi_mi(durum):
+        return {
+            "kod": kod,
+            "ad": _AD[kod],
+            "hedef": satir.get("hedef") or "",
+            "istenen": bool(satir.get("istenen")),
+            "durum": TIKTOK_CEVRIMDISI_METIN,
+            "mesaj": TIKTOK_CEVRIMDISI_METIN,
+            "son_yorum": str(durum.get("son_yorum") or ""),
+            "port": durum.get("port") or "",
+            "calisiyor": calisiyor,
         }
     if satir.get("istenen") and not calisiyor:
         gorunen = "baglaniyor"

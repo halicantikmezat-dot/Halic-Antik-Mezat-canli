@@ -2305,8 +2305,9 @@
         if (tiktok) {
             const ttBagli = din.tiktok === 'bagli';
             const ttMesaj = String(din.tiktok_mesaj || '').trim();
-            tiktok.textContent = 'TikTok: ' + (ttBagli ? 'bağlı' : 'kapalı');
-            tiktok.title = ttMesaj || (ttBagli ? 'TikTok sohbeti bağlı' : 'TikTok dinleyici kapalı');
+            const ttCevrimdisi = /useroffline|user offline|yayın bekleniyor/i.test(ttMesaj);
+            tiktok.textContent = ttCevrimdisi ? 'TikTok: Yayın Bekleniyor (Çevrimdışı)' : ('TikTok: ' + (ttBagli ? 'bağlı' : 'kapalı'));
+            tiktok.title = ttCevrimdisi ? 'Yayın Bekleniyor (Çevrimdışı)' : (ttMesaj || (ttBagli ? 'TikTok sohbeti bağlı' : 'TikTok dinleyici kapalı'));
         }
         if (twitch) {
             const twBagli = din.twitch === 'bagli';
@@ -4240,7 +4241,12 @@
     if (btnPatronYayin) btnPatronYayin.addEventListener("click", patronModuAcKapa);
 
     // CANLI SOHBET VE MEZAT SUNUCUSU AKIŞI
+    let sonAdminYorumImzalari = [];
     socket.on("yeni_canli_yorum", function(data) {
+        const imza = [data && data.dukkan, data && data.zaman, data && data.kullanici, data && data.mesaj].join("|");
+        if (imza && sonAdminYorumImzalari.indexOf(imza) !== -1) return;
+        sonAdminYorumImzalari.push(imza);
+        if (sonAdminYorumImzalari.length > 30) sonAdminYorumImzalari.shift();
         const bosUyari = document.getElementById("sohbetBosUyarisi");
         if (bosUyari) bosUyari.remove();
 
@@ -5898,7 +5904,8 @@
                 + '<span style="color:#94a3b8; word-break:break-all;">' + htmlKacis(k.url || '') + '</span>'
                 + '<span style="color:' + (aktif ? '#86efac' : '#fca5a5') + ';">' + (aktif ? 'Aktif' : 'Pasif') + '</span>'
                 + '<span style="color:#86efac;">Son senkron: ' + htmlKacis(k.son_senkron || '—') + '</span>'
-                + (k.son_hata ? '<span style="color:#fca5a5;">' + htmlKacis(k.son_hata) + '</span>' : '')
+                + (k.kota_kalan ? '<span style="color:#fde68a;">Bekleme: ' + htmlKacis(k.kota_kalan) + '</span>' : '')
+                + (k.son_hata && !k.kota_kalan ? '<span style="color:#fca5a5;">' + htmlKacis(k.son_hata) + '</span>' : '')
                 + '<label style="color:#fef08a;">Kâr % <input id="xmlKar-' + id + '" type="number" min="0" step="1" value="' + htmlKacis(k.kar_orani || 0) + '" style="width:70px; margin:0;"></label>'
                 + '<button type="button" class="btn btn-yellow btn-sm" onclick="xmlToptanciKarKaydet(\'' + id + '\')">Kârı Kaydet</button>'
                 + '<button type="button" class="btn btn-sm" onclick="xmlToptanciDurum(\'' + id + '\', ' + (aktif ? 'false' : 'true') + ')">' + (aktif ? 'Pasifleştir' : 'Aktifleştir') + '</button>'

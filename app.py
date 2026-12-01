@@ -5872,6 +5872,7 @@ def chat_mesaj_gonder():
         "dukkan": dukkan,
     }
     socketio.emit("yeni_canli_yorum", yorum_verisi, room=dukkan)
+    socketio.emit("yeni_canli_yorum", yorum_verisi, room="admin_room")
     _nabiz_dokun(dukkan)
 
     if teklif_tutari and teklif_tutari > 0 and aktif_urun_id:
@@ -11343,6 +11344,10 @@ class _XmlHtmlAtlandi(Exception):
     """Kaynak ürün XML'i yerine HTML döndürdü. Tekrar denenmez."""
 
 
+class _XmlKotaAsildi(Exception):
+    """Tedarikçi istek kotası doldu. Bu kaynak 3 saat dinlenir."""
+
+
 def _xml_ham_soket_sinifi():
     """Gevent'in sardığı socket değil, stdlib'in _socket.socket alt sınıfı."""
     try:
@@ -11604,6 +11609,41 @@ def _xml_govde_denetle(ham):
     return ham
 
 
+def _xml_kota_yaniti_mi(ham):
+    """Tedarikçinin kota cümlesi. Büyük/küçük harf ve Türkçe karakter farkını yutar."""
+    if isinstance(ham, (bytes, bytearray)):
+        metin = bytes(ham[:12000]).decode("utf-8", "replace")
+    else:
+        metin = str(ham or "")[:12000]
+    sade = metin.casefold().replace("i\u0307", "i")
+    for eski, yeni in (("ı", "i"), ("ş", "s"), ("ğ", "g"), ("ü", "u"), ("ö", "o"), ("ç", "c")):
+        sade = sade.replace(eski, yeni)
+    return "istek sayisi asildi" in sade
+
+
+def _xml_kota_kalan_saniye(kaynak):
+    try:
+        bitis = float((kaynak or {}).get("kota_bitis") or 0)
+    except (TypeError, ValueError):
+        return 0
+    kalan = int(bitis - time.time())
+    return kalan if kalan > 0 else 0
+
+
+def _xml_kota_bekleme_yazisi(saniye):
+    saniye = max(0, int(saniye or 0))
+    saat = saniye // 3600
+    dakika = (saniye % 3600) // 60
+    if saat:
+        return "%d sa %d dk" % (saat, dakika)
+    return "%d dk" % max(1, dakika)
+
+
+def _xml_kota_baslat(kaynak):
+    kaynak["kota_bitis"] = time.time() + (3 * 60 * 60)
+    kaynak["son_hata"] = "Kota aşıldı. Yeniden deneme için kalan süre: " + _xml_kota_bekleme_yazisi(3 * 60 * 60)
+
+
 def _xml_kaynagi_indir(url):
     """XML gövdesini requests ile indirir. Olmazsa duz soket kullanir."""
     if not str(url or "").lower().startswith(("http://", "https://")):
@@ -11650,10 +11690,13 @@ def _xml_kaynagi_indir(url):
         )
         iz["kod"] = yanit.status_code
         iz["adres"] = str(getattr(yanit, "url", None) or url)
+        govde = yanit.content or b""
+        if _xml_kota_yaniti_mi(govde) or _xml_kota_yaniti_mi(yanit.text or ""):
+            raise _XmlKotaAsildi("XML istek sayısı aşıldı. Daha sonra tekrar deneyiniz.")
         if yanit.status_code >= 400:
             ozet = (yanit.text or "").replace("\n", " ")[:180]
             raise ValueError(("HTTP %s %s" % (yanit.status_code, ozet)).strip())
-        return _xml_govde_denetle(yanit.content or b"")
+        return _xml_govde_denetle(govde)
 
     def _bir_kez():
         try:
@@ -11675,6 +11718,8 @@ def _xml_kaynagi_indir(url):
     for deneme in range(2):
         try:
             ham = _bir_kez()
+            if _xml_kota_yaniti_mi(ham):
+                raise _XmlKotaAsildi("XML istek sayısı aşıldı. Daha sonra tekrar deneyiniz.")
             if _xml_govde_urun_icerir(ham):
                 return ham
             if _xml_govde_html_mi(ham):
@@ -11687,11 +11732,17 @@ def _xml_kaynagi_indir(url):
             son_hata = ValueError(uyari)
         except _XmlHtmlAtlandi:
             raise
+        except _XmlKotaAsildi:
+            raise
         except ValueError as hata:
+            if _xml_kota_yaniti_mi(hata):
+                raise _XmlKotaAsildi("XML istek sayısı aşıldı. Daha sonra tekrar deneyiniz.") from hata
             if "40 MB" in str(hata):
                 raise
             son_hata = hata
         except Exception as hata:
+            if _xml_kota_yaniti_mi(hata):
+                raise _XmlKotaAsildi("XML istek sayısı aşıldı. Daha sonra tekrar deneyiniz.") from hata
             son_hata = hata
         if deneme < 1:
             try:
@@ -12563,6 +12614,10 @@ def _xml_toptanci_listesi_oku():
             continue
         gorulen.add(url)
         ad = str(kayit.get("ad") or "Toptancı").strip()[:80] or "Toptancı"
+        try:
+            kota_bitis = float(kayit.get("kota_bitis") or 0)
+        except (TypeError, ValueError):
+            kota_bitis = 0
         temiz.append({
             "id": str(kayit.get("id") or uuid.uuid4().hex)[:40],
             "ad": ad,
@@ -12571,7 +12626,13 @@ def _xml_toptanci_listesi_oku():
             "kar_orani": _xml_kar_sayisi(kayit.get("kar_orani")),
             "son_senkron": str(kayit.get("son_senkron") or "").strip()[:40],
             "son_hata": str(kayit.get("son_hata") or "").strip()[:240],
+            "kota_bitis": kota_bitis,
         })
+        kalan = _xml_kota_kalan_saniye(temiz[-1])
+        temiz[-1]["kota_bitis"] = float(temiz[-1]["kota_bitis"] or 0) if kalan else 0
+        temiz[-1]["kota_kalan"] = _xml_kota_bekleme_yazisi(kalan) if kalan else ""
+        if kalan:
+            temiz[-1]["son_hata"] = "Kota aşıldı. Yeniden deneme için kalan süre: " + temiz[-1]["kota_kalan"]
     return temiz
 
 
@@ -12714,6 +12775,11 @@ def xml_stok_senkron_calistir(yalniz_id=None, zorla=False):
                 for kaynak in secilen:
                     try:
                         url = kaynak["url"]
+                        kalan = _xml_kota_kalan_saniye(kaynak)
+                        if kalan:
+                            kaynak["son_hata"] = "Kota aşıldı. Yeniden deneme için kalan süre: " + _xml_kota_bekleme_yazisi(kalan)
+                            print("[XML] kota beklemesi, istek atılmadı: " + kaynak["son_hata"], flush=True)
+                            continue
                         _oturumu_birak()
                         ham = _xml_kaynagi_indir(url)
                         if not _xml_govde_urun_icerir(ham):
@@ -12733,6 +12799,7 @@ def xml_stok_senkron_calistir(yalniz_id=None, zorla=False):
                         if not zorla and _XML_STOK_GOVDE_OZET.get(url) == ozet:
                             kaynak["son_senkron"] = zaman
                             kaynak["son_hata"] = ""
+                            kaynak["kota_bitis"] = 0
                             print(
                                 f"XML stok değişmedi, veritabanı yazımı atlandı: {len(harita)} ürün.",
                                 flush=True,
@@ -12742,12 +12809,22 @@ def xml_stok_senkron_calistir(yalniz_id=None, zorla=False):
                             _XML_STOK_GOVDE_OZET[url] = ozet
                             kaynak["son_senkron"] = zaman
                             kaynak["son_hata"] = ""
+                            kaynak["kota_bitis"] = 0
                             print(f"XML stok önbelleği güncellendi: {len(harita)} ürün.", flush=True)
                     except _XmlHtmlAtlandi as hata:
                         db.session.rollback()
                         kaynak["son_hata"] = str(hata).replace("\n", " ")[:240]
                         print(f"XML stok senkronu atlandı: {kaynak['son_hata']}", flush=True)
+                    except _XmlKotaAsildi:
+                        db.session.rollback()
+                        _xml_kota_baslat(kaynak)
+                        print("[XML] kota aşıldı, 3 saat istek yok: " + str(kaynak.get("url") or ""), flush=True)
                     except Exception as hata:
+                        if _xml_kota_yaniti_mi(hata):
+                            db.session.rollback()
+                            _xml_kota_baslat(kaynak)
+                            print("[XML] kota aşıldı, 3 saat istek yok: " + str(kaynak.get("url") or ""), flush=True)
+                            continue
                         db.session.rollback()
                         kaynak["son_hata"] = _xml_hata_kisa(hata)
                         print(f"XML stok senkronu atlandı: {kaynak['son_hata']}", flush=True)

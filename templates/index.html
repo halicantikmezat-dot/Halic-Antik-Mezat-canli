@@ -1431,7 +1431,9 @@
             padding: 12px 4px;
             width: 33.33%;
         }
-        .user-bar-compact, .yuzer-sohbet, #tanitimSeridi, .cekmece-tutamac, .corner-top-left, .corner-top-right, .currency-select { display: none !important; }
+        .user-bar-compact, #tanitimSeridi, .cekmece-tutamac, .corner-top-left, .corner-top-right, .currency-select { display: none !important; }
+        .yuzer-sohbet[hidden] { display: none !important; }
+        .yuzer-sohbet.acik { display: flex !important; }
         .shop-nav-bar {
             display: flex !important;
             margin: 0;
@@ -2775,6 +2777,71 @@
             color: #0F172A;
             border-color: #E2E8F0;
         }
+        @media (max-width: 768px) {
+            html, body {
+                width: 100%;
+                max-width: 100vw;
+                overflow-x: hidden;
+            }
+            .mobile-container {
+                width: 100vw !important;
+                max-width: 100vw !important;
+                min-width: 0 !important;
+                height: 100dvh !important;
+                max-height: 100dvh !important;
+                margin: 0 !important;
+                padding: 0 !important;
+                border: none !important;
+            }
+            #mezatAlani,
+            #stageWrapper,
+            #medyaKapsayici,
+            .stage-media-box {
+                width: 100vw !important;
+                max-width: 100vw !important;
+                min-width: 0 !important;
+            }
+            #stageWrapper {
+                position: fixed !important;
+                inset: 0 !important;
+                height: 100dvh !important;
+                min-height: 100dvh !important;
+                aspect-ratio: auto !important;
+                margin: 0 !important;
+                border: none !important;
+                border-radius: 0 !important;
+            }
+            #medyaKapsayici,
+            .stage-media-box {
+                height: 100dvh !important;
+                min-height: 100dvh !important;
+                aspect-ratio: auto !important;
+            }
+            .sabit-pey-bar,
+            .akis-mesaj-satiri {
+                left: 0 !important;
+                right: 0 !important;
+                width: 100vw !important;
+                max-width: 100vw !important;
+                transform: none !important;
+                box-sizing: border-box;
+            }
+            .sayac-hoparlor-satiri,
+            .guncel-pey-kutu {
+                left: 8px !important;
+                right: 8px !important;
+                width: auto !important;
+                max-width: calc(100vw - 16px) !important;
+                box-sizing: border-box;
+            }
+            .sabit-pey-bar .bid-btn-row { width: 100%; min-width: 0; }
+            .sabit-pey-bar .btn-bid,
+            .sabit-pey-bar .btn-buy-now {
+                flex: 1 1 0;
+                min-width: 0;
+                width: auto;
+            }
+        }
     </style>
 </head>
 <body onclick="sesKilidiAc()">
@@ -4027,6 +4094,10 @@
     }
 
     function bilgiKartiniAcKapa() {
+        if (aktifDukkan === 'diger') {
+            canliSesleriAc();
+            return;
+        }
         const video = sahneVideosu();
         if (video) {
             video.muted = !video.muted;
@@ -4192,6 +4263,9 @@
 
     let digerCanliMicKapali = false;
     let digerSpikerSessiz = false;
+    let patronSesIstendi = false;
+    let spikerSesIstendi = false;
+    let izleyiciSesKapisiAcik = false;
     let digerSecereSesi = null;
     let canliKameraPc = null;
     let canliKameraYayinci = '';
@@ -4290,10 +4364,10 @@
         if (bekliyor) canliKameraBeklemesiGoster();
     }
 
-    function canliKameraSesiniAc() {
+    function canliKameraSesiniAc(zorla) {
         const video = document.getElementById('canliKameraVideo');
         if (!video || !video.srcObject) return;
-        if (digerCanliMicKapali) {
+        if (digerCanliMicKapali && !zorla && !patronSesIstendi) {
             video.muted = true;
             try { video.volume = 0; } catch (e) {}
             if (video.srcObject.getAudioTracks) {
@@ -4309,6 +4383,7 @@
             });
         }
         video.muted = false;
+        video.removeAttribute("muted");
         try { video.volume = 1; } catch (e) {}
         const deneme = video.play();
         if (deneme && deneme.catch) deneme.catch(function () {});
@@ -4574,14 +4649,16 @@
             canliKameraBeklemeDurdur();
             if (olay.track) olay.track.onended = function () { canliKameraBeklet(); };
             video.srcObject = akis;
-            video.muted = true;
-            if (digerCanliMicKapali && akis.getAudioTracks) {
+            video.muted = !(patronSesIstendi || izleyiciSesKapisiAcik);
+            if (video.muted) video.setAttribute("muted", "");
+            else video.removeAttribute("muted");
+            if (digerCanliMicKapali && !patronSesIstendi && akis.getAudioTracks) {
                 akis.getAudioTracks().forEach(function (iz) {
                     try { iz.enabled = false; } catch (err) {}
                 });
             }
             canliKameraVideosunuYerlestir(video);
-            if (yuzerCanliAcik && !digerCanliMicKapali) canliKameraSesiniAc();
+            if (yuzerCanliAcik || patronSesIstendi || izleyiciSesKapisiAcik) canliKameraSesiniAc(patronSesIstendi || izleyiciSesKapisiAcik);
             else {
                 const deneme = video.play();
                 if (deneme && deneme.catch) deneme.catch(function () {});
@@ -5141,8 +5218,28 @@
         banEkrani(data.mesaj);
     });
 
+    function odaEsit(gelen) {
+        const a = String(gelen || '').trim().toLowerCase();
+        const b = String(aktifDukkan || '').trim().toLowerCase();
+        if (a === b) return true;
+        const ozel = { 'diger': 1, 'dukkan-diger': 1, 'diger-her-sey': 1, 'her-sey': 1 };
+        return !!(ozel[a] && ozel[b]);
+    }
+
+    function sahneYorumunuGoster(html) {
+        const kutu = document.getElementById('yuzerSohbet');
+        if (!kutu || aktifDukkan !== 'diger') return;
+        const satir = document.createElement('div');
+        satir.className = 'chat-item';
+        satir.innerHTML = html;
+        kutu.appendChild(satir);
+        while (kutu.children.length > 6) kutu.removeChild(kutu.firstChild);
+        kutu.hidden = false;
+        kutu.classList.add('acik');
+    }
+
     socket.on("yeni_canli_yorum", function(data) {
-        if (!data || data.dukkan !== aktifDukkan) return;
+        if (!data || !odaEsit(data.dukkan)) return;
         if (data.tur === "elestiri" || data.platform === "Eleştiri") return;
         const metin = data.mesaj || data.yorum || "";
         if (!metin) return;
@@ -5170,6 +5267,7 @@
                 ? `<span class="platform-rozet">${escapeHtml(etiket)}</span> `
                 : '';
             satir.innerHTML = `<span class="mesaj-govde">${rozet}<b>${escapeHtml(data.kullanici || 'İzleyici')}:</b> ${escapeHtml(metin)}</span><button type="button" class="mesaj-kalp" aria-label="Beğen">❤️ <span>0</span></button>`;
+            sahneYorumunuGoster(satir.innerHTML);
             kutu.appendChild(satir);
             kutu.scrollTop = kutu.scrollHeight;
         }
@@ -5832,6 +5930,7 @@
         if (!data || data.dukkan !== 'diger') return;
         const kes = !!(data.sus || data.mic_kapali);
         digerCanliMicKapali = kes;
+        if (kes) patronSesIstendi = false;
         if (kes) {
             digerCanliMikrofonuSustur();
             return;
@@ -5844,7 +5943,7 @@
     socket.on("izleyici_moderator_sesi", function (data) {
         if (!data || !data.parca) return;
         if (data.dukkan && data.dukkan !== aktifDukkan) return;
-        if (data.dukkan === 'diger' && digerCanliMicKapali) return;
+        if (data.dukkan === 'diger' && digerCanliMicKapali && !patronSesIstendi) return;
         const seq = Number(data.seq || data.sira || 0);
         if (seq && seq === moderatorSonSeq) return;
         if (seq) moderatorSonSeq = seq;
@@ -5945,7 +6044,7 @@
     let yoneticiSes = null;
     socket.on("play_admin_audio_blob", function (data) {
         if (data && data.dukkan && data.dukkan !== aktifDukkan) return;
-        if (data && data.dukkan === 'diger' && digerCanliMicKapali) return;
+        if (data && data.dukkan === 'diger' && digerCanliMicKapali && !patronSesIstendi) return;
         console.log("[IZLEYICI MIC] Yönetici ses paketi alındı!");
         if (!data || !data.audio) return;
         iosSesKapisiniAc();
@@ -5978,7 +6077,7 @@
     socket.on("play_admin_voice", function (data) {
         if (!data) return;
         if (data.dukkan && data.dukkan !== aktifDukkan) return;
-        if (data.dukkan === 'diger' && digerCanliMicKapali) return;
+        if (data.dukkan === 'diger' && digerCanliMicKapali && !patronSesIstendi) return;
         if (data.bitti) {
             clearTimeout(moderatorSusma);
             anonsuDevamEt();
@@ -6041,13 +6140,14 @@
     socket.on("diger_spiker_durum", function (data) {
         if (!data || data.dukkan !== "diger") return;
         digerSpikerSessiz = !!data.sessiz;
+        if (digerSpikerSessiz) spikerSesIstendi = false;
         if (digerSpikerSessiz) digerSpikerSesiniKes();
     });
 
     socket.on("ses_oynat", function (data) {
         const dukkan = data && (data.dukkan || data.dukkan_kodu);
         if (dukkan && dukkan !== aktifDukkan) return;
-        if (dukkan === "diger" && digerSpikerSessiz && !(data && data.susturma_as) && !digerSpikerKorunanTur(String((data && data.tur) || "anons"))) return;
+        if (dukkan === "diger" && digerSpikerSessiz && !spikerSesIstendi && !(data && data.susturma_as) && !digerSpikerKorunanTur(String((data && data.tur) || "anons"))) return;
         anonsuCal(data);
     });
 
@@ -6206,10 +6306,38 @@
         if (document.getElementById('sepetModal').style.display === 'flex') sepetVerileriniGetir();
     }
 
-    function sesKilidiManuelAc() {
+    function acikSesleriSurdur() {
+        [currentAudio, moderatorAkisSesi, yoneticiSes, digerSecereSesi].forEach(function (ses) {
+            if (!ses) return;
+            try {
+                ses.muted = false;
+                ses.volume = 1;
+            } catch (e) {}
+            const oynat = ses.play();
+            if (oynat && oynat.catch) oynat.catch(function () {});
+        });
+    }
+
+    function canliSesleriAc() {
+        patronSesIstendi = true;
+        spikerSesIstendi = true;
+        izleyiciSesKapisiAcik = true;
+        iosSesKapisiniAc();
         sesKilidiAc();
+        canliKameraSesiniAc(true);
+        acikSesleriSurdur();
         const prompt = document.getElementById('audioUnlockPrompt');
         if (prompt) prompt.style.display = 'none';
+        const btn = document.getElementById('btnDinleKisa');
+        if (btn) {
+            btn.textContent = '🔊';
+            btn.title = 'Patron ve spiker sesi açık';
+            btn.setAttribute('aria-label', 'Patron ve spiker sesi açık');
+        }
+    }
+
+    function sesKilidiManuelAc() {
+        canliSesleriAc();
         playUserClickSound();
     }
 
@@ -6220,7 +6348,8 @@
         }
         const v = document.getElementById('stageVideo');
         if (v && v.paused) v.play().catch(e => {});
-        canliKameraSesiniAc();
+        canliKameraSesiniAc(patronSesIstendi || izleyiciSesKapisiAcik);
+        if (izleyiciSesKapisiAcik) acikSesleriSurdur();
         const prompt = document.getElementById('audioUnlockPrompt');
         if (prompt) prompt.style.display = 'none';
         if (typeof izleyiciMuzikKilittenSonra === "function") izleyiciMuzikKilittenSonra();

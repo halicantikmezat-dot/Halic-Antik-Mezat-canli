@@ -29,7 +29,9 @@
     }
     function rozetMetni(kart) {
         var mesaj = String(kart.mesaj || "");
-        if (kart.durum === "hata" && mesaj.indexOf("Sunucuda Chrome yok") >= 0) return "chrome yok";
+        if (mesaj.indexOf("Webhook / Yerel Köprü Hazır") >= 0 || kart.durum === "Webhook / Yerel Köprü Hazır") return "Webhook / Yerel Köprü Hazır";
+        if (mesaj.indexOf("Yayın Bekleniyor") >= 0 || kart.durum === "Yayın Bekleniyor (Çevrimdışı)") return "Yayın Bekleniyor (Çevrimdışı)";
+        if (kart.durum === "hata" && mesaj.indexOf("Sunucuda Chrome yok") >= 0) return "Webhook / Yerel Köprü Hazır";
         if (kart.durum === "hata" && mesaj.toLowerCase().indexOf("oturum") >= 0) return "oturum gerekli";
         return etiket[kart.durum] || kart.durum || "kapalı";
     }
@@ -48,7 +50,8 @@
             + "</div></div>";
     }
     function boya(kart) {
-        var durum = etiket[kart.durum] ? kart.durum : "kapali";
+        var sakin = kart.durum === "Webhook / Yerel Köprü Hazır" || kart.durum === "Yayın Bekleniyor (Çevrimdışı)" || String(kart.mesaj || "").indexOf("Webhook / Yerel Köprü Hazır") >= 0 || String(kart.mesaj || "").indexOf("Yayın Bekleniyor") >= 0;
+        var durum = sakin ? "kapali" : (etiket[kart.durum] ? kart.durum : "kapali");
         var rozet = kutu.querySelector('[data-ork-rozet="' + kart.kod + '"]');
         var mesaj = kutu.querySelector('[data-ork-mesaj="' + kart.kod + '"]');
         var saat = kutu.querySelector('[data-ork-saat="' + kart.kod + '"]');

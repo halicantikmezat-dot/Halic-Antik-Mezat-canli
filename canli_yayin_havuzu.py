@@ -471,7 +471,9 @@ def havuz_yorumu_isle(dukkan, platform, kullanici, mesaj, yerel_kopru=False):
     metin = str(mesaj or "").strip()[:500]
     if not metin:
         return {"success": False, "kod": 400, "mesaj": "Boş yorum işlenmez."}
-    if _kopru_platformu_mu(platform):
+    if str(_kopya().get("aktif_dukkan") or "") == _SABIT_CANLI_DUKKAN:
+        kod = _SABIT_CANLI_DUKKAN
+    elif _kopru_platformu_mu(platform):
         kod = _aktif_sayac_odasi()
     else:
         kod = _hedef_dukkan(dukkan)
@@ -989,19 +991,18 @@ def _yorum_yayinla(dukkan, platform, kullanici, mesaj, reji_ek=None):
         return
     import time
 
-    _socketio.emit(
-        "yeni_canli_yorum",
-        {
-            "platform": platform,
-            "kullanici": kullanici,
-            "mesaj": mesaj,
-            "zaman": time.strftime("%H:%M:%S"),
-            "dukkan": dukkan,
-            "havuz": True,
-            "rozet": kisa_rozet(platform),
-        },
-        room=dukkan,
-    )
+    paket = {
+        "platform": platform,
+        "kullanici": kullanici,
+        "mesaj": mesaj,
+        "zaman": time.strftime("%H:%M:%S"),
+        "dukkan": dukkan,
+        "havuz": True,
+        "rozet": kisa_rozet(platform),
+    }
+    _socketio.emit("yeni_canli_yorum", paket, room=dukkan)
+    if dukkan != "admin_room":
+        _socketio.emit("yeni_canli_yorum", paket, room="admin_room")
     try:
         _reji_duvar_satiri_yayinla(dukkan, platform, kullanici, mesaj, reji_ek)
     except Exception as hata:
@@ -2440,6 +2441,17 @@ def _kisa_durum(metin):
     return " ".join(str(metin or "").split())[:160]
 
 
+def _sakin_platform_metni(ad, metin):
+    """Chrome köprüsü ve TikTok çevrimdışı hali kırmızı alarm metni taşımasın."""
+    ham = _kisa_durum(metin)
+    kucuk = ham.casefold()
+    if ad == "tiktok" and ("useroffline" in kucuk or "user offline" in kucuk or "çevrimdışı" in ham.casefold()):
+        return "Yayın Bekleniyor (Çevrimdışı)"
+    if ad in ("facebook", "instagram") and ("chrome yok" in kucuk or "chrome bulunamad" in kucuk or "sunucuda chrome yok" in kucuk):
+        return "Webhook / Yerel Köprü Hazır"
+    return ham
+
+
 def _hata_ozeti(hata):
     ad = type(hata).__name__
     metin = _kisa_durum(hata)
@@ -2464,12 +2476,12 @@ def _dinleyici_anlik():
             "instagram": _DINLEYICI_DURUM.get("instagram") or "kapali",
             "facebook": _DINLEYICI_DURUM.get("facebook") or "kapali",
             "youtube_mesaj": _DINLEYICI_MESAJ.get("youtube") or "",
-            "tiktok_mesaj": _DINLEYICI_MESAJ.get("tiktok") or "",
+            "tiktok_mesaj": _sakin_platform_metni("tiktok", _DINLEYICI_MESAJ.get("tiktok") or ""),
             "twitch_mesaj": _DINLEYICI_MESAJ.get("twitch") or "",
             "kick_mesaj": _DINLEYICI_MESAJ.get("kick") or "",
             "meta_mesaj": _DINLEYICI_MESAJ.get("meta") or "",
-            "instagram_mesaj": _DINLEYICI_MESAJ.get("instagram") or "",
-            "facebook_mesaj": _DINLEYICI_MESAJ.get("facebook") or "",
+            "instagram_mesaj": _sakin_platform_metni("instagram", _DINLEYICI_MESAJ.get("instagram") or ""),
+            "facebook_mesaj": _sakin_platform_metni("facebook", _DINLEYICI_MESAJ.get("facebook") or ""),
             "toplam_yorum": int(_OLCUM.get("toplam_yorum") or 0),
             "otomatik_pey": int(_OLCUM.get("otomatik_pey") or 0),
         }
