@@ -1087,19 +1087,21 @@ def _patron_papaganini_sil(metin):
     return s.strip(" ,")
 
 
-def ahmet_usta_anons_yap(dukkan, metin, yedek_dene=True, tur="anons", kesinti=False):
+def ahmet_usta_anons_yap(dukkan, metin, yedek_dene=True, tur="anons", kesinti=False, ekrana_yaz=True):
     temiz = _patron_papaganini_sil(_satis_disi_sadelestir(metin, tur))
     if not temiz:
         return
-    socketio.emit("yeni_canli_yorum", {
-        "kullanici": "Canlı Sunucu",
-        "yorum": temiz,
-        "mesaj": temiz,
-        "dukkan": dukkan,
-        "platform": "Mezat Sunucusu",
-        "tip": "sunucu_anons",
-        "tur": tur,
-    }, room=dukkan)
+    if ekrana_yaz:
+        socketio.emit("yeni_canli_yorum", {
+            "kullanici": "Canlı Sunucu",
+            "yorum": temiz,
+            "mesaj": temiz,
+            "dukkan": dukkan,
+            "platform": "Mezat Sunucusu",
+            "tip": "sunucu_anons",
+            "tur": tur,
+            "bant": False,
+        }, room=dukkan)
     ahmet_ses_akisi(dukkan, temiz, tur=tur, kesinti=kesinti)
 
 
@@ -1447,26 +1449,16 @@ def _pey_duyur(dukkan, paket):
 
 
 def ahmet_usta_ekranda_yaz(dukkan, metin):
-    socketio.emit(
-        "yeni_canli_yorum",
-        {
-            "platform": "Mezat Sunucusu",
-            "kullanici": "Canlı Sunucu",
-            "mesaj": metin,
-            "zaman": time.strftime("%H:%M:%S"),
-            "dukkan": dukkan,
-        },
-        room=dukkan,
-    )
+    """Spiker cümlesi izleyici bandına yazılmaz."""
+    return
 
 
 def ahmet_yanitini_yayinla(dukkan, metin):
-    """Yalnızca sunucunun kendi cümlesini yazar ve seslendirir. Ham izleyici metni okunmaz."""
+    """Sunucunun cümlesini yalnız seslendirir. İzleyici akan yorumuna yazılmaz."""
     temiz = re.sub(r"[\*#_]", "", str(metin or "")).strip().strip('"')
     if not temiz:
         temiz = ahmet_nida_sec()
-    ahmet_usta_ekranda_yaz(dukkan, temiz)
-    ahmet_usta_anons_yap(dukkan, temiz)
+    ahmet_usta_anons_yap(dukkan, temiz, ekrana_yaz=False)
 
 
 AHMET_SISTEM = (
@@ -6253,23 +6245,7 @@ def bot_ahmet_usta_yanit():
     yanit = veri.get("yanit", "")
 
     if yanit:
-        socketio.emit(
-            "ahmet_usta_kayan_yazi",
-            {"dukkan": dukkan, "metin": yanit, "zaman": time.strftime("%H:%M")},
-            room=dukkan,
-        )
-        socketio.emit(
-            "yeni_canli_yorum",
-            {
-                "platform": "Mezat Sunucusu",
-                "kullanici": "Canlı Sunucu",
-                "mesaj": yanit,
-                "zaman": time.strftime("%H:%M:%S"),
-                "dukkan": dukkan,
-            },
-            room=dukkan,
-        )
-        ahmet_usta_anons_yap(dukkan, yanit)
+        ahmet_usta_anons_yap(dukkan, yanit, ekrana_yaz=False)
 
     return jsonify({"success": True})
 

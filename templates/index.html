@@ -1436,39 +1436,34 @@
         .yuzer-sohbet.acik,
         .yuzer-sohbet[hidden] { display: none !important; }
         #izleyiciKayanMetin.yorum-seridi {
-            position: fixed;
-            left: 50%;
-            transform: translateX(-50%);
-            bottom: calc(168px + env(safe-area-inset-bottom));
-            width: min(calc(100% - 16px), 464px);
-            height: 24px;
+            position: absolute;
+            inset: 0;
+            z-index: 1;
             overflow: hidden;
-            z-index: 46;
             pointer-events: none;
             display: flex;
             align-items: center;
-            background: rgba(0, 0, 0, 0.45);
-            border-radius: 999px;
-            padding: 0 10px;
+            background: transparent;
+            padding: 0 8px;
             box-sizing: border-box;
         }
-        #izleyiciKayanMetin.yorum-seridi.bos { display: none !important; }
+        #izleyiciKayanMetin.yorum-seridi.bos,
+        .hibrit-kapsul.yazi-modu #izleyiciKayanMetin.yorum-seridi { display: none !important; }
+        .hibrit-kapsul:has(#izleyiciKayanMetin.yorum-seridi:not(.bos)) .pey-ticker-kapsayici { visibility: hidden; }
         #izleyiciKayanMetin .yorum-seridi-metin {
             display: flex;
             align-items: center;
             white-space: nowrap;
             gap: 28px;
+            height: 40px;
             animation: kaydirAnimasyonu 28s linear infinite;
             will-change: transform;
         }
         #izleyiciKayanMetin .bant-oge {
-            font-size: 13px;
-            font-weight: 700;
+            font-size: 16px;
+            font-weight: 400;
             color: #ffffff;
-            line-height: 24px;
-        }
-        html[data-sahne-tema="beyaz"] #izleyiciKayanMetin.yorum-seridi {
-            background: rgba(255, 255, 255, 0.88);
+            line-height: 40px;
         }
         html[data-sahne-tema="beyaz"] #izleyiciKayanMetin .bant-oge { color: #0F172A; }
         .shop-nav-bar {
@@ -3255,7 +3250,8 @@
                     <div class="pey-ticker-kapsayici">
                         <div class="pey-ticker-metin" id="bidTickerStream"></div>
                     </div>
-                    <input type="text" id="chatMesajGirdi" class="akis-mesaj" placeholder="Mesaj" autocomplete="off" onfocus="hibritYaziAc()" onblur="hibritYaziKapat()" onkeydown="if(event.key==='Enter'){ izleyiciMesajGonder(); this.blur(); }">
+                    <div id="izleyiciKayanMetin" class="yorum-seridi bos" aria-hidden="true"><div class="yorum-seridi-metin" id="yorumSeridiMetin"></div></div>
+                    <input type="text" id="chatMesajGirdi" class="akis-mesaj" placeholder="Mesaj" autocomplete="off" onfocus="hibritYaziAc()" onblur="hibritYaziKapat()" ontouchstart="hibritYaziAc()" oninput="hibritYaziAc()" onkeydown="if(event.key==='Enter'){ izleyiciMesajGonder(); this.blur(); }">
                 </div>
             </div>
             </div>
@@ -3271,7 +3267,6 @@
             </button>
             <div id="tumKanallarMenu" class="tum-kanallar-menu" hidden role="menu" aria-label="Tüm Kanallarımız"></div>
         </div>
-        <div id="izleyiciKayanMetin" class="yorum-seridi bos" aria-hidden="true"><div class="yorum-seridi-metin" id="yorumSeridiMetin"></div></div>
 
         <div class="pey-butonlari-konteyner sabit-pey-bar">
             <div class="bid-btn-row" id="peyButonSatiri">
@@ -5278,6 +5273,24 @@
         bant.appendChild(oge);
         while (bant.children.length > 6) bant.removeChild(bant.firstChild);
         serit.classList.remove("bos");
+        const kutu = document.getElementById("hibritKapsul");
+        const giris = document.getElementById("chatMesajGirdi");
+        const yaziyor = (kutu && kutu.classList.contains("yazi-modu")) || (giris && (document.activeElement === giris || String(giris.value || "").trim()));
+        if (yaziyor) serit.setAttribute("aria-hidden", "true");
+        else serit.setAttribute("aria-hidden", "false");
+    }
+
+    function gercekIzleyiciYorumuMu(data) {
+        if (!data || data.bant === false) return false;
+        const ad = String(data.kullanici || "").trim();
+        const plat = String(data.platform || "").trim();
+        if (!ad) return false;
+        if (data.tip === "ahmet_anons" || data.tip === "sunucu_anons") return false;
+        const tur = String(data.tur || "");
+        if (tur === "tanitim" || tur === "pey" || tur === "sayac" || tur === "anons" || tur === "secere" || tur === "satis" || tur === "zafer") return false;
+        if (/canl[ıi]\s*sunucu|canl[ıi]\s*tan[ıi]t|^ahmet usta$/i.test(ad)) return false;
+        if (ad === "Patron" || ad === "Yönetici" || plat === "Patron" || plat === "Mezat Sunucusu") return false;
+        return true;
     }
 
     function sahneYorumunuGoster() {
@@ -5294,9 +5307,6 @@
             const temizMetin = baslikTekrariTemizle(metin);
             const tanitim = document.getElementById("tanitimMetni");
             const anons = document.getElementById("lotAnonsMetni");
-            if (data.tur !== "pey" && data.tur !== "sayac" && data.tur !== "tanitim") {
-                yorumSeridineEkle(data.kullanici || "Canlı Sunucu", temizMetin);
-            }
             if (data.tur === "tanitim") {
                 if (tanitim) tanitim.textContent = temizMetin;
                 if (anons) anons.textContent = "";
@@ -5305,8 +5315,10 @@
             if (anons && (!tanitim || tanitim.textContent.trim() !== temizMetin)) {
                 anons.textContent = temizMetin;
             }
-            return;
+            const spikerMetni = data.tip === "ahmet_anons" || data.tip === "sunucu_anons" || data.tur === "tanitim" || data.tur === "pey" || data.tur === "sayac" || data.tur === "anons" || data.platform === "Mezat Sunucusu" || /canl[ıi]\s*sunucu/i.test(data.kullanici || "");
+            if (spikerMetni) return;
         }
+        if (!gercekIzleyiciYorumuMu(data)) return;
         yorumSeridineEkle(data.kullanici || "İzleyici", metin);
         const kutu = document.getElementById('izleyiciChatKutusu');
         if (kutu) {
@@ -6258,12 +6270,6 @@
         }
     });
     ekranKilidiniAcikTut();
-
-    socket.on("ahmet_usta_kayan_yazi", function(data) {
-        if (data && data.dukkan === aktifDukkan) {
-            yorumSeridineEkle("Canlı Sunucu", data.metin);
-        }
-    });
 
     socket.on("tanitim_sayac", function(data) {
         if (!data || data.dukkan !== aktifDukkan) return;

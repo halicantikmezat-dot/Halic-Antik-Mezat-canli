@@ -1000,6 +1000,8 @@ def _yorum_yayinla(dukkan, platform, kullanici, mesaj, reji_ek=None):
         "havuz": True,
         "rozet": kisa_rozet(platform),
     }
+    if (reji_ek or {}).get("yanit"):
+        paket["bant"] = False
     _socketio.emit("yeni_canli_yorum", paket, room=dukkan)
     if dukkan != "admin_room":
         _socketio.emit("yeni_canli_yorum", paket, room="admin_room")
