@@ -11672,7 +11672,7 @@ def _xml_kaynagi_indir(url):
                 raise ValueError("XML indirilemedi: %s | yedek: %s" % (hata, yedek)) from yedek
 
     son_hata = None
-    for deneme in range(3):
+    for deneme in range(2):
         try:
             ham = _bir_kez()
             if _xml_govde_urun_icerir(ham):
@@ -11682,7 +11682,7 @@ def _xml_kaynagi_indir(url):
                 print("[XML] " + uyari, flush=True)
                 raise _XmlHtmlAtlandi(uyari)
             uyari = "Kaynak ürün XML'i yerine başka bir sayfa döndürdü. " + _sayfa_uyarisi(ham)
-            if deneme == 2:
+            if deneme == 1:
                 print("[XML] " + uyari, flush=True)
             son_hata = ValueError(uyari)
         except _XmlHtmlAtlandi:
@@ -11693,7 +11693,7 @@ def _xml_kaynagi_indir(url):
             son_hata = hata
         except Exception as hata:
             son_hata = hata
-        if deneme < 2:
+        if deneme < 1:
             try:
                 import gevent
 
@@ -12679,9 +12679,19 @@ def _xml_hata_kisa(hata):
 _XML_STOK_CALISIYOR = False
 _XML_STOK_BASLAMA = 0.0
 _XML_STOK_NESIL = 0
+_XML_STOK_GOVDE_OZET = {}
 
 
-def xml_stok_senkron_calistir(yalniz_id=None):
+def _xml_govde_ozeti(ham):
+    """İndirilen gövdenin özeti. Aynı baytlar aynı kaydı döndürür."""
+    if isinstance(ham, str):
+        veri = ham.encode("utf-8")
+    else:
+        veri = bytes(ham or b"")
+    return hashlib.sha256(veri).hexdigest()
+
+
+def xml_stok_senkron_calistir(yalniz_id=None, zorla=False):
     global _XML_STOK_CALISIYOR, _XML_STOK_BASLAMA, _XML_STOK_NESIL
     simdi = time.time()
     if _XML_STOK_CALISIYOR and simdi - _XML_STOK_BASLAMA < 480:
@@ -12718,11 +12728,21 @@ def xml_stok_senkron_calistir(yalniz_id=None):
                         if not harita:
                             raise ValueError("XML ürün adları ayıklanamadı.")
                         zaman = _stok_zaman_metni()
+                        ozet = _xml_govde_ozeti(ham)
                         _onbellege_yukle(url, zaman, harita)
-                        _xml_stok_veritabanina_uygula(url, harita)
-                        kaynak["son_senkron"] = zaman
-                        kaynak["son_hata"] = ""
-                        print(f"XML stok önbelleği güncellendi: {len(harita)} ürün.", flush=True)
+                        if not zorla and _XML_STOK_GOVDE_OZET.get(url) == ozet:
+                            kaynak["son_senkron"] = zaman
+                            kaynak["son_hata"] = ""
+                            print(
+                                f"XML stok değişmedi, veritabanı yazımı atlandı: {len(harita)} ürün.",
+                                flush=True,
+                            )
+                        else:
+                            _xml_stok_veritabanina_uygula(url, harita)
+                            _XML_STOK_GOVDE_OZET[url] = ozet
+                            kaynak["son_senkron"] = zaman
+                            kaynak["son_hata"] = ""
+                            print(f"XML stok önbelleği güncellendi: {len(harita)} ürün.", flush=True)
                     except _XmlHtmlAtlandi as hata:
                         db.session.rollback()
                         kaynak["son_hata"] = str(hata).replace("\n", " ")[:240]
@@ -12782,10 +12802,11 @@ def _xml_toptanci_yaniti(liste, mesaj=""):
 
 
 def _xml_toptanci_senkronu_baslat(kaynak_id=None):
+    """Manuel senkron gövde özeti aynı olsa da veritabanına yazar."""
     if kaynak_id:
-        socketio.start_background_task(xml_stok_senkron_calistir, kaynak_id)
+        socketio.start_background_task(xml_stok_senkron_calistir, kaynak_id, True)
     else:
-        socketio.start_background_task(xml_stok_senkron_calistir)
+        socketio.start_background_task(xml_stok_senkron_calistir, None, True)
 
 
 @app.route("/api/xml-toptancilar", methods=["GET", "POST"])

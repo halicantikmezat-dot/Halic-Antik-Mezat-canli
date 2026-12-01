@@ -3297,17 +3297,26 @@ def _vapid_hazirla():
     global _VAPID
     public = (os.environ.get("VAPID_PUBLIC_KEY") or "").strip()
     private = (os.environ.get("VAPID_PRIVATE_KEY") or "").strip()
-    if public and private:
+    if public or private:
         try:
+            if not public or not private:
+                raise ValueError("VAPID anahtar cifti eksik")
             aday = {
                 "public_b64": _vapid_public_norm(public),
                 "private_pem": _vapid_private_norm(private),
             }
             _vapid_private_gecerli(aday["private_pem"])
+            if not aday.get("public_b64"):
+                raise ValueError("VAPID acik anahtar eksik")
             _VAPID = aday
             return
-        except Exception as hata:
-            print(f"[CANLI YAYIN] VAPID ortam anahtari okunamadi: {hata}", flush=True)
+        except Exception:
+            _VAPID = None
+            print(
+                "[CANLI YAYIN] web push yedekte: VAPID anahtari gecersiz veya eksik",
+                flush=True,
+            )
+            return
     kayitli = _vapid_oku()
     if isinstance(kayitli, dict) and kayitli.get("public_b64") and kayitli.get("private_pem"):
         try:
@@ -3410,13 +3419,18 @@ def _vapid_public_norm(deger):
 
 
 def _vapid_private_gecerli(pem):
-    """Boş veya bozuk PEM, pywebpush içinde ASN.1 hatasına düşmeden reddedilir."""
+    """Boş veya bozuk PEM, pywebpush çağrısından önce reddedilir."""
+    from cryptography.hazmat.primitives.asymmetric import ec
     from cryptography.hazmat.primitives.serialization import load_pem_private_key
 
-    metin = str(pem or "")
-    if "BEGIN" not in metin:
+    metin = str(pem or "").strip()
+    if "BEGIN" not in metin or "END" not in metin:
         raise ValueError("VAPID ozel anahtar PEM degil")
-    load_pem_private_key(metin.encode("utf-8"), password=None)
+    anahtar = load_pem_private_key(metin.encode("utf-8"), password=None)
+    if not isinstance(anahtar, ec.EllipticCurvePrivateKey):
+        raise ValueError("VAPID ozel anahtar EC degil")
+    if anahtar.curve.name != "secp256r1":
+        raise ValueError("VAPID egrisi P-256 degil")
 
 
 def _vapid_private_norm(deger):
@@ -3425,7 +3439,7 @@ def _vapid_private_norm(deger):
         return metin
     ham = _b64url_coz(metin)
     if not ham or len(ham) != 32:
-        return metin
+        raise ValueError("VAPID ozel anahtar PEM veya 32 bayt ham EC olmali")
     from cryptography.hazmat.primitives import serialization
     from cryptography.hazmat.primitives.asymmetric import ec
 
@@ -3632,8 +3646,13 @@ def _push_dagit(kayit):
         "url": _SITE + "/?dukkan=" + kod,
     }
     anahtar = _vapid_kaydi()
-    if not anahtar.get("private_pem"):
-        print("[CANLI YAYIN] VAPID anahtari yok, push gonderilmedi", flush=True)
+    try:
+        _vapid_private_gecerli((anahtar or {}).get("private_pem"))
+    except Exception:
+        print(
+            "[CANLI YAYIN] web push yedekte: VAPID anahtari gecersiz veya eksik",
+            flush=True,
+        )
         return
     try:
         from pywebpush import WebPushException, webpush
@@ -3657,10 +3676,14 @@ def _push_dagit(kayit):
             else:
                 print(f"[CANLI YAYIN] push gonderilemedi: {hata}", flush=True)
         except Exception as hata:
-            print(f"[CANLI YAYIN] push gonderilemedi: {hata}", flush=True)
             metin = str(hata).lower()
-            if "deserialize" in metin or "asn.1" in metin:
-                break
+            if "deserialize" in metin or "asn.1" in metin or "asn1" in metin:
+                print(
+                    "[CANLI YAYIN] web push yedekte: VAPID anahtari gecersiz veya eksik",
+                    flush=True,
+                )
+                return
+            print(f"[CANLI YAYIN] push gonderilemedi: {hata}", flush=True)
 
 
 # --- Restream RTMP köprüsü (izole). Web yayını bu blok hata verse de sürer. ---
