@@ -51,6 +51,7 @@ _BELLEK = {
     "restream_video_id": "",
     "restream_audio_id": "",
     "reji_platformlari": [],
+    "son_durdurma_ts": "",
 }
 _THREADPOOL = None
 _REDIS = None
@@ -129,6 +130,7 @@ _REDIS_ANAHTAR = "halic:canli_yayin:durum"
 _DURDUR_PENCERE = 8.0
 _DURDUR_SURUYOR = False
 _DURDUR_AN = 0.0
+_DURUM_SURUM = 0
 _DINLEYICI_ANAHTAR = "halic:canli_yayin:dinleyici"
 _VAPID_ANAHTAR = "halic:canli_yayin:vapid"
 _PUSH_ANAHTAR = "halic:canli_yayin:push"
@@ -366,23 +368,45 @@ def _durdur_korumasi_acik():
     return bool(an) and (time.time() - an) < _DURDUR_PENCERE
 
 
+def _redis_canliyi_bellege_yazamaz(yerel, kod):
+    """Boş yerel bellek Redis'teki diger kaydıyla yeniden açılamaz."""
+    return (not str(yerel or "").strip()) and str(kod or "") == _SABIT_CANLI_DUKKAN
+
+
 def ozel_yayin_acik_mi():
-    """Yönetici özel yayını Diğer dükkanında açık mı. Redis varsa işçiler onu esas alır."""
+    """Yönetici özel yayını Diğer dükkanında açık mı.
+
+    Sekiz saniyelik pencere durdurma anını korur. Pencere kapandıktan sonra da
+    yerel bellek boşken Redis'teki diger kaydı belleği ezemez. Yayını açan
+    yollar yalnız _baslat ve açılıştaki _bellege_yukle çağrılarıdır.
+    """
     if _durdur_korumasi_acik():
         return str(_kopya().get("aktif_dukkan") or "") == _SABIT_CANLI_DUKKAN
+    yerel = str(_kopya().get("aktif_dukkan") or "")
     if _REDIS is not None:
         uzak = _redis_oku()
         if isinstance(uzak, dict):
             norm = _kaydi_normallestir(uzak)
             kod = str(norm.get("aktif_dukkan") or "")
-            yerel = str(_kopya().get("aktif_dukkan") or "")
+            if _durdurma_kaydi_kapali(norm):
+                kod = ""
             if kod != yerel:
                 with _KILIT:
                     if _durdur_korumasi_acik():
                         return str(_BELLEK.get("aktif_dukkan") or "") == _SABIT_CANLI_DUKKAN
-                    _BELLEK.update(norm)
+                    guncel = str(_BELLEK.get("aktif_dukkan") or "")
+                    if _redis_canliyi_bellege_yazamaz(guncel, kod):
+                        return False
+                    if kod:
+                        _BELLEK.update(norm)
+                    else:
+                        _BELLEK["aktif_dukkan"] = ""
+                        _BELLEK["baslangic_zamani"] = ""
+                        if norm.get("son_durdurma_ts"):
+                            _BELLEK["son_durdurma_ts"] = norm.get("son_durdurma_ts") or ""
+                    kod = str(_BELLEK.get("aktif_dukkan") or "")
             return kod == _SABIT_CANLI_DUKKAN
-    return str(_kopya().get("aktif_dukkan") or "") == _SABIT_CANLI_DUKKAN
+    return yerel == _SABIT_CANLI_DUKKAN
 
 
 def _otonom_pas_uygula(pas):
@@ -573,8 +597,9 @@ def _baslat(veri):
                 "yayin_url": kayit["yayin_url"],
             }
             kayit["taslaklar"] = taslaklar
+            kayit["son_durdurma_ts"] = ""
             _BELLEK.update(kayit)
-            anlik = _kopya()
+            anlik = _damgali_anlik()
     if zaten:
         paket = herkese_acik_durum()
         paket["success"] = True
@@ -582,6 +607,12 @@ def _baslat(veri):
         paket["mesaj"] = "Diğer - Her Şey canlı yayını zaten açık."
         return paket
     try:
+        if _anlik_bayat_mi(anlik) and str(_kopya().get("aktif_dukkan") or "") != _SABIT_CANLI_DUKKAN:
+            paket = herkese_acik_durum()
+            paket["success"] = True
+            paket["ayarlar"] = _ayarlar_paketi()
+            paket["mesaj"] = "Canlı yayın durduruldu. Diğer - Her Şey normal mezat düzenine döndü."
+            return paket
         _kalici_yaz(anlik)
         _olcum_sifirla()
         try:
@@ -648,8 +679,9 @@ def _durdur(veri):
         _DURDUR_AN = time.time()
         kayit["aktif_dukkan"] = ""
         kayit["baslangic_zamani"] = ""
+        kayit["son_durdurma_ts"] = datetime.now(timezone.utc).isoformat(timespec="seconds")
         _BELLEK.update(kayit)
-        anlik = _kopya()
+        anlik = _damgali_anlik()
     try:
         _kalici_yaz(anlik)
         try:
@@ -704,9 +736,9 @@ def _ayar_kaydet(veri):
             if "yayin_url" in veri:
                 kayit["yayin_url"] = _guvenli_url(veri.get("yayin_url") or "")
         _BELLEK.update(kayit)
-        anlik = _kopya()
+        anlik = _damgali_anlik()
     _kalici_yaz(anlik)
-    if str(anlik.get("aktif_dukkan") or ""):
+    if str(anlik.get("aktif_dukkan") or "") and not _anlik_bayat_mi(anlik):
         try:
             platform_dinleyici_baslat(anlik)
         except Exception as hata:
@@ -931,6 +963,8 @@ def _kalp_yayinla(dukkan, platform):
 
 
 def _olay_yayinla(kayit):
+    if _anlik_bayat_mi(kayit):
+        return
     if _socketio is None:
         return
     kod = str(kayit.get("aktif_dukkan") or "")
@@ -1452,6 +1486,46 @@ def _kopya():
         return json.loads(json.dumps(_BELLEK, ensure_ascii=False))
 
 
+def _durum_surumu_artir():
+    """Kilidi tutan çağıran durum mutasyonunda sürümü bir artırır."""
+    global _DURUM_SURUM
+    _DURUM_SURUM += 1
+    return _DURUM_SURUM
+
+
+def _damgali_anlik():
+    """Kilidi tutan çağıran için belleğin kopyasına o anki sürümü yazar."""
+    surum = _durum_surumu_artir()
+    kopya = json.loads(json.dumps(_BELLEK, ensure_ascii=False))
+    kopya["_surum"] = surum
+    return kopya
+
+
+def _anlik_bayat_mi(kayit):
+    """Gecikmiş kopya güncel sürümden küçükse Redis, veritabanı ve sokete yazılmaz."""
+    if not isinstance(kayit, dict) or "_surum" not in kayit:
+        return True
+    try:
+        surum = int(kayit.get("_surum"))
+    except (TypeError, ValueError):
+        return True
+    with _KILIT:
+        return surum < _DURUM_SURUM
+
+
+def _durdurma_kaydi_kapali(kayit):
+    """Durdurma damgası bu başlangıçtan yeni ise kayıt yayını açık tutamaz."""
+    if str((kayit or {}).get("aktif_dukkan") or "") != _SABIT_CANLI_DUKKAN:
+        return False
+    damga = str((kayit or {}).get("son_durdurma_ts") or "")
+    if not damga:
+        return False
+    baslangic = str((kayit or {}).get("baslangic_zamani") or "")
+    if not baslangic:
+        return True
+    return damga >= baslangic
+
+
 def _redis_bagla():
     global _REDIS
     _REDIS = None
@@ -1505,22 +1579,32 @@ def _bellege_yukle():
     if not uzak:
         return
     norm = _kaydi_normallestir(uzak)
+    if _durdurma_kaydi_kapali(norm):
+        norm["aktif_dukkan"] = ""
+        norm["baslangic_zamani"] = ""
     with _KILIT:
         _BELLEK.update(norm)
+        anlik = _damgali_anlik()
     eski = str(uzak.get("aktif_dukkan") or "")
     if eski and eski != _SABIT_CANLI_DUKKAN:
-        _kalici_yaz(norm)
+        _kalici_yaz(anlik)
+    elif _durdurma_kaydi_kapali(_kaydi_normallestir(uzak)):
+        _kalici_yaz(anlik)
 
 
 def _kalici_yaz(kayit):
+    if _anlik_bayat_mi(kayit):
+        return
+    paket = dict(kayit)
+    paket.pop("_surum", None)
     try:
-        _redis_yaz(kayit)
+        _redis_yaz(paket)
     except Exception as hata:
         print(f"[CANLI YAYIN] Redis yazilamadi: {hata}", flush=True)
     try:
         if _app is not None and _db is not None:
             with _app.app_context():
-                _db_yaz(kayit)
+                _db_yaz(paket)
     except Exception as hata:
         print(f"[CANLI YAYIN] veritabani yazilamadi: {hata}", flush=True)
         try:
@@ -1747,6 +1831,7 @@ def _kaydi_normallestir(ham):
     kayit["restream_stream_key"] = anahtar
     kayit["restream_video_id"] = str(ham.get("restream_video_id") or "")[:256]
     kayit["restream_audio_id"] = str(ham.get("restream_audio_id") or "")[:256]
+    kayit["son_durdurma_ts"] = str(ham.get("son_durdurma_ts") or "")[:40]
     if "reji_platformlari" in ham:
         kayit["reji_platformlari"] = _reji_listesi_temizle(ham.get("reji_platformlari"))
     else:
@@ -2124,7 +2209,7 @@ def _kanal_yaz(anahtar, deger):
         kanallar[anahtar] = deger
         kayit["kanallar"] = _kanallari_temizle(kanallar)
         _BELLEK.update(kayit)
-        anlik = _kopya()
+        anlik = _damgali_anlik()
     _kalici_yaz(anlik)
     return anlik
 
@@ -4128,7 +4213,8 @@ def _reji_duvar_satiri_yayinla(dukkan, platform, kullanici, mesaj, ekstra=None):
 
 
 def _reji_paket(mesaj):
-    anlik = _kopya()
+    with _KILIT:
+        anlik = _damgali_anlik()
     _kalici_yaz(anlik)
     return {
         "success": True,
@@ -4341,9 +4427,9 @@ def dinleyici_hedefini_ekle(platform, ad, hedef):
                     kanallar[tur] = aday
                     _BELLEK["kanallar"] = _kanallari_temizle(kanallar)
                     baslat = True
-        kopya = json.loads(json.dumps(_BELLEK, ensure_ascii=False))
+        kopya = _damgali_anlik()
     _kalici_yaz(kopya)
-    if baslat:
+    if baslat and not _anlik_bayat_mi(kopya):
         try:
             platform_dinleyici_baslat(kopya)
         except Exception as hata:
@@ -4365,7 +4451,7 @@ def dinleyici_hedefini_kapat(platform, hedef):
             if tur and str(kayit.get("tur") or "") != tur:
                 continue
             kayit["aktif"] = False
-        kopya = json.loads(json.dumps(_BELLEK, ensure_ascii=False))
+        kopya = _damgali_anlik()
     _kalici_yaz(kopya)
 
 

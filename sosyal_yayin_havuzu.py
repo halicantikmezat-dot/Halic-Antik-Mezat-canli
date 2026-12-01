@@ -688,7 +688,7 @@ def _slot_yaz(slot, paket, baslik, mime):
             return
         nesil = slot.get("nesil", 0)
         proc = slot.get("proc")
-        if proc is not None and proc.poll() is not None:
+        if proc is not None and _proc_poll(proc) is not None:
             slot["proc"] = None
             kapanan = proc
             proc = None
@@ -872,9 +872,50 @@ def _yesilde_calistir(islem, zaman, etiket):
         raise
 
 
+def _orijinal_popen():
+    """Gevent yamasından önceki CPython Popen. Çocuk izleyicisi kurmaz."""
+    try:
+        from gevent.monkey import get_original
+
+        return get_original("subprocess", "Popen")
+    except Exception:
+        return subprocess.Popen
+
+
+def _proc_poll(proc):
+    if proc is None:
+        return None
+
+    def _is():
+        return getattr(proc, "poll")()
+
+    return _yesilde_calistir(_is, 1, "ffmpeg poll")
+
+
+def _proc_wait(proc, zaman=0.05):
+    if proc is None:
+        return None
+
+    def _is():
+        return proc.wait(timeout=zaman)
+
+    return _yesilde_calistir(_is, max(1, zaman + 0.5), "ffmpeg wait")
+
+
+def _proc_sinyal(proc, adim):
+    if proc is None:
+        return
+
+    def _is():
+        getattr(proc, adim)()
+
+    _yesilde_calistir(_is, 1, "ffmpeg " + adim)
+
+
 def popen_sureli(komut, ayar, zaman=3):
     """ffmpeg açılışı en fazla birkaç saniye. Hub 120 sn beklemez."""
-    return _yesilde_calistir(lambda: subprocess.Popen(komut, **ayar), zaman, "ffmpeg acilisi")
+    Popen = _orijinal_popen()
+    return _yesilde_calistir(lambda: Popen(komut, **ayar), zaman, "ffmpeg acilisi")
 
 
 def sureci_hemen_kapat(proc):
@@ -888,18 +929,18 @@ def sureci_hemen_kapat(proc):
                 proc.stdin.close()
         except Exception:
             pass
-        if proc.poll() is not None:
+        if _proc_poll(proc) is not None:
             return
         for adim in ("terminate", "kill"):
             try:
-                getattr(proc, adim)()
+                _proc_sinyal(proc, adim)
             except Exception:
                 pass
             try:
-                proc.wait(timeout=0.05)
+                _proc_wait(proc, 0.05)
             except Exception:
                 pass
-            if proc.poll() is not None:
+            if _proc_poll(proc) is not None:
                 return
 
     _yesilde_calistir(_kapat, 1, "ffmpeg kapanisi")
@@ -908,7 +949,7 @@ def sureci_hemen_kapat(proc):
 def _proc_dustu_mu(slot):
     with slot["kilit"]:
         proc = slot.get("proc")
-        if proc is None or proc.poll() is None:
+        if proc is None or _proc_poll(proc) is None:
             return
         _proc_birak(slot)
         _hata_kilit_icinde(slot, slot.get("son_hata") or slot.get("son_satir") or "Yayın koptu")
@@ -1075,7 +1116,7 @@ def _encoder_yaz(ortak, paket, baslik, mime):
     if baslik and not medya_basligi_mi(paket, mime):
         with ortak["kilit"]:
             proc = ortak.get("proc")
-            calisiyor = proc is not None and proc.poll() is None
+            calisiyor = proc is not None and _proc_poll(proc) is None
         if not calisiyor:
             _ortak_hedef_durumu(ortak, "bekliyor", "")
         return
@@ -1095,7 +1136,7 @@ def _encoder_yaz(ortak, paket, baslik, mime):
         if ortak["dur"].is_set():
             return
         proc = ortak.get("proc")
-        if proc is not None and proc.poll() is not None:
+        if proc is not None and _proc_poll(proc) is not None:
             ortak["proc"] = None
             kapanan = proc
             proc = None
@@ -1204,7 +1245,7 @@ def _kopyalari_ac(ortak, zorla=False):
             and not kopya["dur"].is_set()
             and kopya.get("hedef") == hedef
             and proc is not None
-            and proc.poll() is None
+            and _proc_poll(proc) is None
         ):
             continue
         _kopya_yenile(ortak, kim, hedef)
@@ -1270,7 +1311,7 @@ def _kopya_isci(ortak, kopya):
         except queue.Empty:
             try:
                 proc = kopya.get("proc")
-                if proc is not None and proc.poll() is not None:
+                if proc is not None and _proc_poll(proc) is not None:
                     _kopya_hata(ortak, kopya, kopya.get("son_satir") or "Yayın koptu")
                     return
             except Exception as hata:
@@ -1361,7 +1402,7 @@ def _kopya_satiri(kopya):
         return ""
     olay = kopya.get("stderr_bitti")
     proc = kopya.get("proc")
-    if olay is not None and (proc is None or proc.poll() is not None):
+    if olay is not None and (proc is None or _proc_poll(proc) is not None):
         olay.wait(timeout=0.8)
     return (kopya.get("son_hata") or kopya.get("son_satir") or "").strip()
 
@@ -1370,7 +1411,7 @@ def _kopya_saglam(kopya):
     if kopya is None or kopya["dur"].is_set():
         return False
     proc = kopya.get("proc")
-    return proc is not None and proc.poll() is None
+    return proc is not None and _proc_poll(proc) is None
 
 
 def _kopya_sonucu_yaz(kopya, yedek=""):
