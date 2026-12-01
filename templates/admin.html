@@ -1921,6 +1921,10 @@
             adminSesDugmesi.textContent = adminSesAcik ? "Ses açık" : "Ses kapalı";
             adminSesDugmesi.style.background = adminSesAcik ? "#166534" : "";
             if (!adminSesAcik) calanSesiDurdur();
+            if (typeof patronYayinda !== "undefined" && patronYayinda) {
+                if (adminSesAcik) patronCanliSesiBaslat();
+                else patronCanliSesDurdur();
+            }
             if (!digerMikrofonOdasiMi()) return;
             digerYayinSesIzleriniUygula();
             digerMikrofonDurumunuBildir();
@@ -3875,7 +3879,7 @@
         sohbetKutusu.scrollTop = sohbetKutusu.scrollHeight;
     }
 
-    // Gizli reji bas-konuş izleyiciye gitmez. Patron yayını hem salona hem sunucuya gider.
+    // Gizli reji yalnız bas-konuşta sunucuya gider. Patron yayını ve Ses açıkken mikrofon doğrudan salona akar.
     const btnBasKonus = document.getElementById('btnBasKonus');
     let moderatorAkis = null;
     let moderatorBasili = false;
@@ -3990,7 +3994,8 @@
         if (socket) socket.emit('diger_reji_mikrofon_mute', { mute: !!kapali, dukkan: 'diger' });
     }
 
-    async function gizliRejiAyriKayitBaslat() {
+    async function gizliRejiAyriKayitBaslat(oda) {
+        const hedefOda = oda || rejiHedefKodu();
         gizliRejiAkis = await navigator.mediaDevices.getUserMedia({ audio: true });
         if (!moderatorBasili) {
             gizliRejiAkis.getTracks().forEach(function (track) { track.stop(); });
@@ -4032,7 +4037,7 @@
                 }
                 socket.emit('reji_ses_komutu', {
                     audio: base64Data,
-                    room: 'diger',
+                    room: hedefOda,
                     mime: tur,
                     gizli: true
                 });
@@ -4048,15 +4053,11 @@
         const hedef = rejiHedefKodu();
         const diger = hedef === 'diger';
         const digerIzleyici = diger || seciliDukkan === 'diger';
-        if (patronYayinda && !diger) {
-            if (digerIzleyici && adminSesAcik) digerRejiCanliSesiKapat(true);
-            return;
-        }
         moderatorBasili = true;
         if (digerIzleyici && (adminSesAcik || diger)) digerRejiCanliSesiKapat(true);
-        if (patronYayinda && diger) {
+        if (patronYayinda) {
             try {
-                await gizliRejiAyriKayitBaslat();
+                await gizliRejiAyriKayitBaslat(hedef);
                 if (!moderatorBasili) return;
                 if (btnBasKonus) {
                     btnBasKonus.classList.add('kayit-aktif');
@@ -4100,10 +4101,12 @@
                 btnBasKonus.classList.remove('kayit-aktif');
                 btnBasKonus.innerText = "🎙️ Bas-Konuş (Gizli Reji)";
             }
+            if (patronYayinda && adminSesAcik) patronCanliSesiBaslat();
             return;
         }
         if (patronYayinda) {
             moderatorBasili = false;
+            if (adminSesAcik) patronCanliSesiBaslat();
             return;
         }
         if (!moderatorBasili && !(mediaRecorder && mediaRecorder.state === "recording")) return;
@@ -4149,8 +4152,97 @@
         patronTaniyici = null;
     }
 
+    let patronSesKaynak = null;
+    let patronSesIslem = null;
+    let patronSesCtx = null;
+    let patronPcmSira = 0;
+
+    function pcmBase64(float32) {
+        const n = float32.length;
+        const bayt = new Uint8Array(n * 2);
+        const gor = new DataView(bayt.buffer);
+        for (let i = 0; i < n; i++) {
+            let s = float32[i];
+            if (s > 1) s = 1;
+            else if (s < -1) s = -1;
+            gor.setInt16(i * 2, s < 0 ? Math.round(s * 32768) : Math.round(s * 32767), true);
+        }
+        let ikili = "";
+        for (let i = 0; i < bayt.length; i += 8192) {
+            ikili += String.fromCharCode.apply(null, bayt.subarray(i, Math.min(i + 8192, bayt.length)));
+        }
+        return btoa(ikili);
+    }
+
+    function patronCanliSesDurdur() {
+        if (yayinKaydi && yayinKaydi.state === "recording") {
+            try { yayinKaydi.stop(); } catch (e) {}
+        }
+        yayinKaydi = null;
+        if (patronSesIslem) {
+            patronSesIslem.onaudioprocess = null;
+            try { patronSesIslem.disconnect(); } catch (e) {}
+            patronSesIslem = null;
+        }
+        if (patronSesKaynak) {
+            try { patronSesKaynak.disconnect(); } catch (e) {}
+            patronSesKaynak = null;
+        }
+        if (patronSesCtx) {
+            const ctx = patronSesCtx;
+            patronSesCtx = null;
+            try { ctx.close(); } catch (e) {}
+        }
+    }
+
+    function patronCanliSesiBaslat() {
+        if (!patronYayinda || !adminSesAcik || !moderatorAkis || moderatorBasili) return;
+        patronTanimaDurdur();
+        if (patronSesIslem) return;
+        const Ctx = window.AudioContext || window.webkitAudioContext;
+        if (!Ctx || typeof Ctx.prototype.createScriptProcessor !== "function") {
+            yayinDilimiBaslat();
+            return;
+        }
+        try {
+            patronSesCtx = new Ctx();
+            const sessiz = patronSesCtx.createGain();
+            sessiz.gain.value = 0;
+            patronSesKaynak = patronSesCtx.createMediaStreamSource(moderatorAkis);
+            patronSesIslem = patronSesCtx.createScriptProcessor(4096, 1, 1);
+            patronPcmSira = 0;
+            patronSesIslem.onaudioprocess = function (ev) {
+                if (!patronYayinda || !adminSesAcik || moderatorBasili) return;
+                const hedef = rejiHedefKodu();
+                if (hedef === "diger" && digerRejiMute) return;
+                const ornek = ev.inputBuffer.getChannelData(0);
+                let enerji = 0;
+                for (let i = 0; i < ornek.length; i += 8) enerji += ornek[i] * ornek[i];
+                if (enerji / Math.ceil(ornek.length / 8) < 0.0004) return;
+                const b64 = pcmBase64(ornek);
+                if (!b64) return;
+                patronPcmSira += 1;
+                socket.emit("moderator_ses_parcasi", {
+                    dukkan: hedef,
+                    parca: b64,
+                    mime: "audio/pcm",
+                    rate: patronSesCtx ? patronSesCtx.sampleRate : 48000,
+                    seq: patronPcmSira,
+                    sira: patronPcmSira
+                });
+            };
+            patronSesKaynak.connect(patronSesIslem);
+            patronSesIslem.connect(sessiz);
+            sessiz.connect(patronSesCtx.destination);
+            if (patronSesCtx.state === "suspended") patronSesCtx.resume().catch(function () {});
+        } catch (e) {
+            patronCanliSesDurdur();
+            yayinDilimiBaslat();
+        }
+    }
+
     function yayinDilimiBaslat() {
-        if (!patronYayinda || !moderatorAkis || !window.MediaRecorder) return;
+        if (!patronYayinda || !adminSesAcik || !moderatorAkis || !window.MediaRecorder) return;
         const mime = moderatorMime();
         let rec;
         try {
@@ -4194,8 +4286,8 @@
                 return;
             }
             if (typeof digerYayinSesIzleriniUygula === "function") digerYayinSesIzleriniUygula();
-            yayinDilimiBaslat();
-            patronTanimaBaslat();
+            patronTanimaDurdur();
+            if (adminSesAcik) patronCanliSesiBaslat();
         } catch (err) {
             patronYayinda = false;
             alert("Mikrofon erişim izni verilmedi: " + err);
@@ -4204,6 +4296,7 @@
 
     function patronYayininiKapat() {
         patronTanimaDurdur();
+        patronCanliSesDurdur();
         if (yayinKaydi && yayinKaydi.state === "recording") {
             try { yayinKaydi.stop(); } catch (e) {}
         }

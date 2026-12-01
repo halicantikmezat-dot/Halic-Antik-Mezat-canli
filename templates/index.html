@@ -1432,8 +1432,45 @@
             width: 33.33%;
         }
         .user-bar-compact, #tanitimSeridi, .cekmece-tutamac, .corner-top-left, .corner-top-right, .currency-select { display: none !important; }
+        .yuzer-sohbet,
+        .yuzer-sohbet.acik,
         .yuzer-sohbet[hidden] { display: none !important; }
-        .yuzer-sohbet.acik { display: flex !important; }
+        #izleyiciKayanMetin.yorum-seridi {
+            position: fixed;
+            left: 50%;
+            transform: translateX(-50%);
+            bottom: calc(168px + env(safe-area-inset-bottom));
+            width: min(calc(100% - 16px), 464px);
+            height: 24px;
+            overflow: hidden;
+            z-index: 46;
+            pointer-events: none;
+            display: flex;
+            align-items: center;
+            background: rgba(0, 0, 0, 0.45);
+            border-radius: 999px;
+            padding: 0 10px;
+            box-sizing: border-box;
+        }
+        #izleyiciKayanMetin.yorum-seridi.bos { display: none !important; }
+        #izleyiciKayanMetin .yorum-seridi-metin {
+            display: flex;
+            align-items: center;
+            white-space: nowrap;
+            gap: 28px;
+            animation: kaydirAnimasyonu 28s linear infinite;
+            will-change: transform;
+        }
+        #izleyiciKayanMetin .bant-oge {
+            font-size: 13px;
+            font-weight: 700;
+            color: #ffffff;
+            line-height: 24px;
+        }
+        html[data-sahne-tema="beyaz"] #izleyiciKayanMetin.yorum-seridi {
+            background: rgba(255, 255, 255, 0.88);
+        }
+        html[data-sahne-tema="beyaz"] #izleyiciKayanMetin .bant-oge { color: #0F172A; }
         .shop-nav-bar {
             display: flex !important;
             margin: 0;
@@ -3234,7 +3271,7 @@
             </button>
             <div id="tumKanallarMenu" class="tum-kanallar-menu" hidden role="menu" aria-label="Tüm Kanallarımız"></div>
         </div>
-        <div id="izleyiciKayanMetin" hidden></div>
+        <div id="izleyiciKayanMetin" class="yorum-seridi bos" aria-hidden="true"><div class="yorum-seridi-metin" id="yorumSeridiMetin"></div></div>
 
         <div class="pey-butonlari-konteyner sabit-pey-bar">
             <div class="bid-btn-row" id="peyButonSatiri">
@@ -5226,16 +5263,25 @@
         return !!(ozel[a] && ozel[b]);
     }
 
-    function sahneYorumunuGoster(html) {
-        const kutu = document.getElementById('yuzerSohbet');
-        if (!kutu || aktifDukkan !== 'diger') return;
-        const satir = document.createElement('div');
-        satir.className = 'chat-item';
-        satir.innerHTML = html;
-        kutu.appendChild(satir);
-        while (kutu.children.length > 6) kutu.removeChild(kutu.firstChild);
-        kutu.hidden = false;
-        kutu.classList.add('acik');
+    function yorumSeridineEkle(ad, metin) {
+        const bant = document.getElementById("yorumSeridiMetin");
+        const serit = document.getElementById("izleyiciKayanMetin");
+        if (!bant || !serit) return;
+        const temiz = String(metin || "").replace(/\s+/g, " ").trim();
+        if (!temiz) return;
+        const satir = String(ad || "İzleyici").trim() + ": " + temiz;
+        const son = bant.lastElementChild;
+        if (son && son.textContent === satir) return;
+        const oge = document.createElement("span");
+        oge.className = "bant-oge";
+        oge.textContent = satir;
+        bant.appendChild(oge);
+        while (bant.children.length > 6) bant.removeChild(bant.firstChild);
+        serit.classList.remove("bos");
+    }
+
+    function sahneYorumunuGoster() {
+        return;
     }
 
     socket.on("yeni_canli_yorum", function(data) {
@@ -5248,6 +5294,9 @@
             const temizMetin = baslikTekrariTemizle(metin);
             const tanitim = document.getElementById("tanitimMetni");
             const anons = document.getElementById("lotAnonsMetni");
+            if (data.tur !== "pey" && data.tur !== "sayac" && data.tur !== "tanitim") {
+                yorumSeridineEkle(data.kullanici || "Canlı Sunucu", temizMetin);
+            }
             if (data.tur === "tanitim") {
                 if (tanitim) tanitim.textContent = temizMetin;
                 if (anons) anons.textContent = "";
@@ -5258,6 +5307,7 @@
             }
             return;
         }
+        yorumSeridineEkle(data.kullanici || "İzleyici", metin);
         const kutu = document.getElementById('izleyiciChatKutusu');
         if (kutu) {
             const satir = document.createElement('div');
@@ -5267,7 +5317,6 @@
                 ? `<span class="platform-rozet">${escapeHtml(etiket)}</span> `
                 : '';
             satir.innerHTML = `<span class="mesaj-govde">${rozet}<b>${escapeHtml(data.kullanici || 'İzleyici')}:</b> ${escapeHtml(metin)}</span><button type="button" class="mesaj-kalp" aria-label="Beğen">❤️ <span>0</span></button>`;
-            sahneYorumunuGoster(satir.innerHTML);
             kutu.appendChild(satir);
             kutu.scrollTop = kutu.scrollHeight;
         }
@@ -6212,19 +6261,7 @@
 
     socket.on("ahmet_usta_kayan_yazi", function(data) {
         if (data && data.dukkan === aktifDukkan) {
-            const bant = document.getElementById("izleyiciKayanMetin");
-            if (bant) {
-                const oge = document.createElement("span");
-                oge.className = "bant-oge";
-                oge.style.color = "var(--accent-gold)";
-                oge.innerHTML = `<strong>🎙️ Canlı Sunucu:</strong> ${escapeHtml(data.metin)} • `;
-                bant.appendChild(oge);
-
-                const tumOgeler = bant.getElementsByClassName("bant-oge");
-                if (tumOgeler.length > 5) {
-                    bant.removeChild(tumOgeler[0]);
-                }
-            }
+            yorumSeridineEkle("Canlı Sunucu", data.metin);
         }
     });
 
