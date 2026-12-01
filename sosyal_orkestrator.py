@@ -408,6 +408,23 @@ def _istek_guncel(kod, no):
         return _NESIL.get(kod) == no
 
 
+def _orijinal_popen():
+    """Gevent yamasından önceki CPython Popen. Çocuk izleyicisi hub'ı beklemez."""
+    try:
+        from gevent.monkey import get_original
+
+        if getattr(subprocess, "_fork_exec", None) is None:
+            try:
+                orig_fork = get_original("subprocess", "_fork_exec")
+            except Exception:
+                orig_fork = None
+            if callable(orig_fork):
+                subprocess._fork_exec = orig_fork
+        return get_original("subprocess", "Popen")
+    except Exception:
+        return subprocess.Popen
+
+
 def _baslat_bir(kod, hedef, no=None):
     """Tek platform. İstisna bu fonksiyonun içinde kalır."""
     hedef = str(hedef or "").strip()[:500]
@@ -446,7 +463,8 @@ def _baslat_bir(kod, hedef, no=None):
             gunluk = open(gunluk_yol, "a", encoding="utf-8")
             gunluk.write("\n--- %s ---\n" % time.strftime("%Y-%m-%d %H:%M:%S"))
             gunluk.flush()
-            surec = subprocess.Popen(
+            Popen = _orijinal_popen()
+            surec = Popen(
                 [
                     sys.executable,
                     "-u",

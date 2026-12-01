@@ -568,6 +568,20 @@ def yorumdan_pey_coz(mesaj, tutar_coz=None):
 
 
 _BASLAT_SURUYOR = False
+_KOMUT_NESLI = 0
+
+
+def _komut_nesli_al():
+    """Yeni başlat veya durdur komutu. Eski arka plan işi bu numarayla susar."""
+    global _KOMUT_NESLI
+    with _KILIT:
+        _KOMUT_NESLI += 1
+        return _KOMUT_NESLI
+
+
+def _komut_guncel(nesil):
+    with _KILIT:
+        return int(_KOMUT_NESLI) == int(nesil or 0)
 
 
 def _baslat(veri):
@@ -585,6 +599,7 @@ def _baslat(veri):
         else:
             zaten = False
             _BASLAT_SURUYOR = True
+            nesil = _komut_nesli_al()
             _alanlari_isle(kayit, veri, kod)
             taslak = dict((kayit.get("taslaklar") or {}).get(kod) or {})
             kayit["aktif_dukkan"] = kod
@@ -622,8 +637,10 @@ def _baslat(veri):
         import gevent
 
         def _dinleyici_baslat():
+            if not _komut_guncel(nesil):
+                return
             try:
-                platform_dinleyici_baslat(anlik)
+                platform_dinleyici_baslat(anlik, nesil)
             except Exception as hata:
                 print(f"[CANLI YAYIN] dinleyici baslatilamadi: {hata}", flush=True)
 
@@ -639,12 +656,16 @@ def _baslat(veri):
             hala = str(_kopya().get("aktif_dukkan") or "") == _SABIT_CANLI_DUKKAN
         if not hala:
             def _dinleyici_kapat():
+                if not _komut_guncel(nesil):
+                    return
                 try:
-                    platform_dinleyici_durdur()
+                    platform_dinleyici_durdur(nesil)
                 except Exception as hata:
                     print(f"[CANLI YAYIN] dinleyici kapatilamadi: {hata}", flush=True)
 
             def _restream_kapat():
+                if not _komut_guncel(nesil):
+                    return
                 try:
                     _restream_kopru_durdur()
                 except Exception as hata:
@@ -659,6 +680,8 @@ def _baslat(veri):
             return paket
 
         def _restream_ac():
+            if not _komut_guncel(nesil):
+                return
             try:
                 _restream_istek_guncelle()
             except Exception as hata:
@@ -696,6 +719,7 @@ def _durdur(veri):
             kayit["taslaklar"] = taslaklar
         _DURDUR_SURUYOR = True
         _DURDUR_AN = time.time()
+        nesil = _komut_nesli_al()
         kayit["aktif_dukkan"] = ""
         kayit["baslangic_zamani"] = ""
         kayit["son_durdurma_ts"] = datetime.now(timezone.utc).isoformat(timespec="seconds")
@@ -706,8 +730,10 @@ def _durdur(veri):
         import gevent
 
         def _dinleyici_kapat():
+            if not _komut_guncel(nesil):
+                return
             try:
-                platform_dinleyici_durdur()
+                platform_dinleyici_durdur(nesil)
             except Exception as hata:
                 print(f"[CANLI YAYIN] dinleyici kapatilamadi: {hata}", flush=True)
 
@@ -722,6 +748,8 @@ def _durdur(veri):
             print(f"[CANLI YAYIN] otonom donusu atlandi: {hata}", flush=True)
 
         def _restream_kapat():
+            if not _komut_guncel(nesil):
+                return
             try:
                 _restream_kopru_durdur()
             except Exception as hata:
@@ -1957,7 +1985,7 @@ def _orkestrator_not(ad, metin, bagli=False):
     _olcum_yayinla(zorla=True)
 
 
-def _orkestratore_devret(kayit):
+def _orkestratore_devret(kayit, nesil=None):
     """Üst kutu adreslerini orkestratör kartına bırakır. Havuz döngüsü bu hesapları okumaz."""
     orkestrator = _orkestrator_al()
     with _DINLEYICI_KILIT:
@@ -1967,7 +1995,11 @@ def _orkestratore_devret(kayit):
     import gevent
 
     for ad, hedef, ham, hata_metin in _orkestrator_adaylari(kayit):
+        if nesil is not None and not _komut_guncel(nesil):
+            return
         gevent.sleep(0.05)
+        if nesil is not None and not _komut_guncel(nesil):
+            return
         _dinleyici_yenile(ad, "", "", None)
         onceki = eski.get(ad) or ""
         if not hedef:
@@ -1981,6 +2013,8 @@ def _orkestratore_devret(kayit):
             continue
         if onceki and onceki != hedef:
             _orkestrator_birak({ad: onceki})
+        if nesil is not None and not _komut_guncel(nesil):
+            return
         try:
             durum, _mesaj = orkestrator.bos_slotu_doldur(ad, hedef)
         except Exception as hata:
@@ -2001,19 +2035,25 @@ def _orkestratore_devret(kayit):
     _orkestrator_birak(birak)
 
 
-def platform_dinleyici_baslat(kayit=None):
+def platform_dinleyici_baslat(kayit=None, nesil=None):
     """YouTube, TikTok, Twitch, Kick, Instagram ve Facebook adresini orkestratöre bırakır."""
+    if nesil is not None and not _komut_guncel(nesil):
+        return _dinleyici_ozet(kayit or _kopya())
     kayit = kayit or _kopya()
     kod = str(kayit.get("aktif_dukkan") or "")
     if not kod:
-        platform_dinleyici_durdur()
+        platform_dinleyici_durdur(nesil)
         return _dinleyici_ozet(kayit)
-    _orkestratore_devret(kayit)
+    _orkestratore_devret(kayit, nesil)
+    if nesil is not None and not _komut_guncel(nesil):
+        return _dinleyici_ozet(kayit)
     _meta_not("Yorum ucu açık", True)
     return _dinleyici_ozet(kayit)
 
 
-def platform_dinleyici_durdur():
+def platform_dinleyici_durdur(nesil=None):
+    if nesil is not None and not _komut_guncel(nesil):
+        return
     with _DINLEYICI_KILIT:
         sahip = dict(_ORK_DEVIR)
         _ORK_DEVIR.clear()

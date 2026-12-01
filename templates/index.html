@@ -2383,10 +2383,10 @@
             bottom: calc(156px + env(safe-area-inset-bottom));
             transform: translateX(-50%);
             z-index: 1005;
-            width: max-content;
-            max-width: calc(100vw - 24px);
+            width: 144px;
+            max-width: 144px;
             height: 32px;
-            margin: 0;
+            margin: 0 auto;
             overflow: visible;
             pointer-events: none;
         }
@@ -2397,12 +2397,12 @@
             top: auto;
             transform: none;
             z-index: 1005;
-            width: max-content;
-            max-width: calc(100vw - 24px);
+            width: 144px;
+            max-width: 144px;
             min-width: 0;
             height: 32px;
             box-sizing: border-box;
-            margin: 0;
+            margin: 0 auto;
             padding: 6px 12px;
             overflow: hidden;
             border: 0;
@@ -2412,7 +2412,7 @@
             font-size: 12px;
             font-weight: 800;
             line-height: 20px;
-            text-align: left;
+            text-align: center;
             cursor: pointer;
             pointer-events: auto;
             animation: canliSeritBlink 1.1s steps(1, end) infinite;
@@ -2420,8 +2420,8 @@
         #canliYonlendirmeSeridi.gorunur { display: block; }
         #canliYonlendirmeSeridi[hidden] { display: none !important; }
         #canliYonlendirmeSeridi.kanal-kapsul {
-            width: max-content;
-            max-width: 100%;
+            width: 144px;
+            max-width: 144px;
             text-align: center;
             animation: none;
             z-index: 1;
@@ -2477,10 +2477,14 @@
             }
         }
         .canli-kayar-yazi {
-            display: inline-block;
+            display: block;
+            max-width: 100%;
             white-space: nowrap;
-            padding-left: 100%;
-            animation: canliKayarYazi 20s linear infinite;
+            overflow: hidden;
+            text-overflow: ellipsis;
+            text-align: center;
+            padding-left: 0;
+            animation: none;
         }
         @keyframes canliKayarYazi {
             0% { transform: translateX(0); }
@@ -3159,7 +3163,7 @@
         </div>
         <div class="canli-kanal-konum" id="canliKanalKonum">
             <button type="button" id="canliYonlendirmeSeridi" class="{% if _cy_burada %}gorunur kanal-kapsul{% elif _cy_kapsul %}gorunur{% endif %}" {% if not (_cy_kapsul or _cy_burada) %}hidden{% endif %}>
-                <span class="canli-kayar-yazi" id="canliYonlendirmeMetin">{% if _cy_burada %}🔴 Tüm Kanallarımız{% elif _cy_kapsul %}Özel Dükkanda Canlı Yayın Var — Katıl   ·   Özel Dükkanda Canlı Yayın Var — Katıl{% endif %}</span>
+                <span class="canli-kayar-yazi" id="canliYonlendirmeMetin">{% if _cy_burada %}Tüm Kanallarımız{% elif _cy_kapsul %}Canlı Yayın — Katıl{% endif %}</span>
             </button>
             <div id="tumKanallarMenu" class="tum-kanallar-menu" hidden role="menu" aria-label="Tüm Kanallarımız"></div>
         </div>
@@ -5172,7 +5176,7 @@
     });
 
     let sonCanliYayin = window.__ILK_CANLI_YAYIN__ || null;
-    const CANLI_KAPSUL_METIN = 'Özel Dükkanda Canlı Yayın Var — Katıl';
+    const CANLI_KAPSUL_METIN = 'Canlı Yayın — Katıl';
     const kanalSirasi = [
         ['youtube', 'YT', 'YouTube'],
         ['instagram', 'IG', 'Instagram'],
@@ -5223,12 +5227,12 @@
             if (aktif && !burada) {
                 serit.hidden = false;
                 serit.classList.add('gorunur');
-                if (metin) metin.textContent = CANLI_KAPSUL_METIN + '   ·   ' + CANLI_KAPSUL_METIN;
+                if (metin) metin.textContent = CANLI_KAPSUL_METIN;
                 serit.dataset.hedef = 'diger';
             } else if (burada) {
                 serit.hidden = false;
                 serit.classList.add('gorunur');
-                if (metin) metin.textContent = '🔴 Tüm Kanallarımız';
+                if (metin) metin.textContent = 'Tüm Kanallarımız';
                 serit.dataset.hedef = '';
             } else {
                 serit.hidden = true;

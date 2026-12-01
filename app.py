@@ -11609,6 +11609,30 @@ def _xml_kaynagi_indir(url):
     if not str(url or "").lower().startswith(("http://", "https://")):
         raise ValueError("XML linki http veya https olmalı.")
     urllib3.disable_warnings()
+    iz = {"kod": "", "adres": str(url)}
+
+    def _sayfa_uyarisi(ham):
+        if isinstance(ham, (bytes, bytearray)):
+            metin = bytes(ham[:8000]).decode("utf-8", "replace")
+        else:
+            metin = str(ham or "")[:8000]
+        eslesme = re.search(
+            r"<title[^>]*>(.*?)</title>",
+            metin,
+            flags=re.IGNORECASE | re.DOTALL,
+        )
+        if eslesme:
+            ozet = re.sub(r"\s+", " ", eslesme.group(1)).strip()
+        else:
+            duz = re.sub(r"<[^>]+>", " ", metin)
+            ozet = re.sub(r"\s+", " ", duz).strip()
+        if not ozet:
+            ozet = "boş yanıt"
+        return "HTTP %s | %s | %s" % (
+            iz.get("kod") or "?",
+            iz.get("adres") or str(url),
+            ozet[:120],
+        )
 
     def _requests_ile():
         yanit = requests.get(
@@ -11624,6 +11648,8 @@ def _xml_kaynagi_indir(url):
                 "Accept": "application/xml,text/xml,application/octet-stream,*/*;q=0.8",
             },
         )
+        iz["kod"] = yanit.status_code
+        iz["adres"] = str(getattr(yanit, "url", None) or url)
         if yanit.status_code >= 400:
             ozet = (yanit.text or "").replace("\n", " ")[:180]
             raise ValueError(("HTTP %s %s" % (yanit.status_code, ozet)).strip())
@@ -11652,12 +11678,13 @@ def _xml_kaynagi_indir(url):
             if _xml_govde_urun_icerir(ham):
                 return ham
             if _xml_govde_html_mi(ham):
-                print(
-                    "[XML] Kaynak ürün XML'i yerine HTML sayfası döndürdü; tekrar denenmeden atlandı.",
-                    flush=True,
-                )
-                raise _XmlHtmlAtlandi("Kaynak ürün XML'i yerine HTML sayfası döndürdü.")
-            son_hata = ValueError("Kaynak ürün XML'i yerine başka bir sayfa döndürdü.")
+                uyari = "Kaynak ürün XML'i yerine HTML döndürdü. " + _sayfa_uyarisi(ham)
+                print("[XML] " + uyari, flush=True)
+                raise _XmlHtmlAtlandi(uyari)
+            uyari = "Kaynak ürün XML'i yerine başka bir sayfa döndürdü. " + _sayfa_uyarisi(ham)
+            if deneme == 2:
+                print("[XML] " + uyari, flush=True)
+            son_hata = ValueError(uyari)
         except _XmlHtmlAtlandi:
             raise
         except ValueError as hata:
@@ -12696,9 +12723,10 @@ def xml_stok_senkron_calistir(yalniz_id=None):
                         kaynak["son_senkron"] = zaman
                         kaynak["son_hata"] = ""
                         print(f"XML stok önbelleği güncellendi: {len(harita)} ürün.", flush=True)
-                    except _XmlHtmlAtlandi:
+                    except _XmlHtmlAtlandi as hata:
                         db.session.rollback()
-                        kaynak["son_hata"] = "Kaynak HTML sayfası döndürdü."
+                        kaynak["son_hata"] = str(hata).replace("\n", " ")[:240]
+                        print(f"XML stok senkronu atlandı: {kaynak['son_hata']}", flush=True)
                     except Exception as hata:
                         db.session.rollback()
                         kaynak["son_hata"] = _xml_hata_kisa(hata)
