@@ -59,6 +59,40 @@ def _klasor():
     os.makedirs(KLASOR, exist_ok=True)
 
 
+def _kisa_bekle():
+    """Kilit denemesi hub'ı çekirdekte tutmasın."""
+    try:
+        import gevent
+
+        gevent.sleep(0.02)
+    except Exception:
+        time.sleep(0.02)
+
+
+def _karar_kilit_al(fh):
+    """LOCK_NB ile en fazla 3 saniye dener. Meşgul kilit hub'ı dondurmaz."""
+    son = time.monotonic() + 3
+    while True:
+        try:
+            if os.name == "nt":
+                import msvcrt
+
+                msvcrt.locking(fh.fileno(), msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+
+                fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return
+        except OSError as hata:
+            mesgul = isinstance(hata, BlockingIOError) or getattr(hata, "errno", None) in (11, 13, 35, 36)
+            if not mesgul or time.monotonic() >= son:
+                if mesgul:
+                    print("[SOSYAL ORKESTRATOR] karar kilidi alinamadi", flush=True)
+                    raise TimeoutError("karar kilidi alinamadi") from hata
+                raise
+            _kisa_bekle()
+
+
 @contextmanager
 def _karar():
     _klasor()
@@ -69,14 +103,7 @@ def _karar():
             fh.write(b"\0")
             fh.flush()
         fh.seek(0)
-        if os.name == "nt":
-            import msvcrt
-
-            msvcrt.locking(fh.fileno(), msvcrt.LK_LOCK, 1)
-        else:
-            import fcntl
-
-            fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
+        _karar_kilit_al(fh)
         yield
     finally:
         try:

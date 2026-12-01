@@ -615,10 +615,14 @@ def _baslat(veri):
             return paket
         _kalici_yaz(anlik)
         _olcum_sifirla()
-        try:
-            platform_dinleyici_baslat(anlik)
-        except Exception as hata:
-            print(f"[CANLI YAYIN] dinleyici baslatilamadi: {hata}", flush=True)
+
+        def _dinleyici_baslat():
+            try:
+                platform_dinleyici_baslat(anlik)
+            except Exception as hata:
+                print(f"[CANLI YAYIN] dinleyici baslatilamadi: {hata}", flush=True)
+
+        _arkaplanda(_dinleyici_baslat)
         _olay_yayinla(anlik)
         _otomasyon_sinyali(anlik)
         try:
@@ -629,23 +633,33 @@ def _baslat(veri):
         with _KILIT:
             hala = str(_kopya().get("aktif_dukkan") or "") == _SABIT_CANLI_DUKKAN
         if not hala:
-            try:
-                platform_dinleyici_durdur()
-            except Exception as hata:
-                print(f"[CANLI YAYIN] dinleyici kapatilamadi: {hata}", flush=True)
-            try:
-                _restream_kopru_durdur()
-            except Exception as hata:
-                print(f"[RESTREAM] kapanis atlandi: {hata}", flush=True)
+            def _dinleyici_kapat():
+                try:
+                    platform_dinleyici_durdur()
+                except Exception as hata:
+                    print(f"[CANLI YAYIN] dinleyici kapatilamadi: {hata}", flush=True)
+
+            def _restream_kapat():
+                try:
+                    _restream_kopru_durdur()
+                except Exception as hata:
+                    print(f"[RESTREAM] kapanis atlandi: {hata}", flush=True)
+
+            _arkaplanda(_dinleyici_kapat)
+            _arkaplanda(_restream_kapat)
             paket = herkese_acik_durum()
             paket["success"] = True
             paket["ayarlar"] = _ayarlar_paketi()
             paket["mesaj"] = "Canlı yayın durduruldu. Diğer - Her Şey normal mezat düzenine döndü."
             return paket
-        try:
-            _restream_istek_guncelle()
-        except Exception as hata:
-            print(f"[RESTREAM] baslangic atlandi: {hata}", flush=True)
+
+        def _restream_ac():
+            try:
+                _restream_istek_guncelle()
+            except Exception as hata:
+                print(f"[RESTREAM] baslangic atlandi: {hata}", flush=True)
+
+        _arkaplanda(_restream_ac)
         paket = herkese_acik_durum()
         paket["success"] = True
         paket["ayarlar"] = _ayarlar_paketi()
@@ -684,10 +698,14 @@ def _durdur(veri):
         anlik = _damgali_anlik()
     try:
         _kalici_yaz(anlik)
-        try:
-            platform_dinleyici_durdur()
-        except Exception as hata:
-            print(f"[CANLI YAYIN] dinleyici kapatilamadi: {hata}", flush=True)
+
+        def _dinleyici_kapat():
+            try:
+                platform_dinleyici_durdur()
+            except Exception as hata:
+                print(f"[CANLI YAYIN] dinleyici kapatilamadi: {hata}", flush=True)
+
+        _arkaplanda(_dinleyici_kapat)
         try:
             _olay_yayinla(anlik)
         except Exception as hata:
@@ -696,10 +714,14 @@ def _durdur(veri):
             _otonom_pas_uygula(False)
         except Exception as hata:
             print(f"[CANLI YAYIN] otonom donusu atlandi: {hata}", flush=True)
-        try:
-            _restream_kopru_durdur()
-        except Exception as hata:
-            print(f"[RESTREAM] kapanis atlandi: {hata}", flush=True)
+
+        def _restream_kapat():
+            try:
+                _restream_kopru_durdur()
+            except Exception as hata:
+                print(f"[RESTREAM] kapanis atlandi: {hata}", flush=True)
+
+        _arkaplanda(_restream_kapat)
     finally:
         _DURDUR_SURUYOR = False
         _DURDUR_AN = time.time()
@@ -3219,17 +3241,23 @@ def _vapid_hazirla():
     private = (os.environ.get("VAPID_PRIVATE_KEY") or "").strip()
     if public and private:
         try:
-            _VAPID = {
+            aday = {
                 "public_b64": _vapid_public_norm(public),
                 "private_pem": _vapid_private_norm(private),
             }
+            _vapid_private_gecerli(aday["private_pem"])
+            _VAPID = aday
             return
         except Exception as hata:
             print(f"[CANLI YAYIN] VAPID ortam anahtari okunamadi: {hata}", flush=True)
     kayitli = _vapid_oku()
     if isinstance(kayitli, dict) and kayitli.get("public_b64") and kayitli.get("private_pem"):
-        _VAPID = {"public_b64": kayitli["public_b64"], "private_pem": kayitli["private_pem"]}
-        return
+        try:
+            _vapid_private_gecerli(kayitli["private_pem"])
+            _VAPID = {"public_b64": kayitli["public_b64"], "private_pem": kayitli["private_pem"]}
+            return
+        except Exception as hata:
+            print(f"[CANLI YAYIN] VAPID kayitli anahtar bozuk: {hata}", flush=True)
     try:
         uretilen = _vapid_uret()
     except Exception as hata:
@@ -3321,6 +3349,16 @@ def _vapid_public_norm(deger):
         format=serialization.PublicFormat.UncompressedPoint,
     )
     return base64.urlsafe_b64encode(ham).decode("ascii").rstrip("=")
+
+
+def _vapid_private_gecerli(pem):
+    """Boş veya bozuk PEM, pywebpush içinde ASN.1 hatasına düşmeden reddedilir."""
+    from cryptography.hazmat.primitives.serialization import load_pem_private_key
+
+    metin = str(pem or "")
+    if "BEGIN" not in metin:
+        raise ValueError("VAPID ozel anahtar PEM degil")
+    load_pem_private_key(metin.encode("utf-8"), password=None)
 
 
 def _vapid_private_norm(deger):
@@ -3532,6 +3570,9 @@ def _push_dagit(kayit):
                 print(f"[CANLI YAYIN] push gonderilemedi: {hata}", flush=True)
         except Exception as hata:
             print(f"[CANLI YAYIN] push gonderilemedi: {hata}", flush=True)
+            metin = str(hata).lower()
+            if "deserialize" in metin or "asn.1" in metin:
+                break
 
 
 # --- Restream RTMP köprüsü (izole). Web yayını bu blok hata verse de sürer. ---

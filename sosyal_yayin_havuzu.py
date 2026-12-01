@@ -877,6 +877,13 @@ def _orijinal_popen():
     try:
         from gevent.monkey import get_original
 
+        if getattr(subprocess, "_fork_exec", None) is None:
+            try:
+                orig_fork = get_original("subprocess", "_fork_exec")
+            except Exception:
+                orig_fork = None
+            if callable(orig_fork):
+                subprocess._fork_exec = orig_fork
         return get_original("subprocess", "Popen")
     except Exception:
         return subprocess.Popen
