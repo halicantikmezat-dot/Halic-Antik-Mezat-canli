@@ -912,9 +912,13 @@ def _dukkan_canli_haritasi():
     return {kod: dukkan_canli_mi(kod) for kod in odalar}
 
 
+_otonom_toplu_islem = False
+_otonom_toplu_nesil = 0
+
+
 def _dukkan_canli_yayinla():
     harita = _dukkan_canli_haritasi()
-    if dukkan_kalici_durum is not None:
+    if dukkan_kalici_durum is not None and not _otonom_toplu_islem:
         for kod, canli in harita.items():
             try:
                 dukkan_kalici_durum.kaydet(kod, canli_durum=canli)
@@ -9924,14 +9928,74 @@ def cop_kutusunu_kalici_bosalt():
 # ==========================================
 # 7/24 OTONOM MEZAT ÇOKLU MOTOR YÖNETİMİ
 # ==========================================
+def _otonom_salonlari_uygula(durum, nesil):
+    """17 salonu istek dışında açar veya kapatır. Yeni komut eski işi keser."""
+    global _otonom_toplu_islem
+    with app.app_context():
+        _otonom_toplu_islem = True
+        try:
+            for indeks, d in enumerate(list(DUKKANLAR.keys())):
+                if nesil != _otonom_toplu_nesil:
+                    break
+                try:
+                    if indeks > 0:
+                        _oturumu_birak()
+                        socketio.sleep(0.05)
+                    if nesil != _otonom_toplu_nesil:
+                        break
+                    if durum:
+                        _otonomu_baslat(d)
+                    else:
+                        _otonomu_durdur(d)
+                except Exception as hata:
+                    print(f"[OTONOM] {d} iz:\n{traceback.format_exc()}", flush=True)
+                    try:
+                        db.session.rollback()
+                    except Exception:
+                        pass
+                    _otonom_hatayi_bildir(d, hata)
+                finally:
+                    try:
+                        db.session.remove()
+                    except Exception:
+                        pass
+        finally:
+            sahibi = nesil == _otonom_toplu_nesil
+            if sahibi:
+                _otonom_toplu_islem = False
+                try:
+                    _dukkan_canli_yayinla()
+                except Exception as hata:
+                    print(f"[OTONOM] canli harita: {hata}", flush=True)
+            try:
+                db.session.remove()
+            except Exception:
+                pass
+
+
 @app.route("/api/admin/otonom-mezat-kontrol", methods=["POST"])
 @admin_required
 def otonom_mezat_kontrol():
+    global _otonom_toplu_nesil
     try:
         veri = request.json or {}
         hedef = str(veri.get("dukkan", "tumu") or "tumu").strip().lower()
         durum = bool(veri.get("aktif", False))
-        hedefler = list(DUKKANLAR.keys()) if hedef == "tumu" else [dukkan_dogrula(hedef)]
+        if hedef == "tumu":
+            _otonom_toplu_nesil += 1
+            socketio.start_background_task(
+                _otonom_salonlari_uygula, durum, _otonom_toplu_nesil
+            )
+            return jsonify({
+                "success": True,
+                "ok": True,
+                "mesaj": (
+                    "17 salon başlatılıyor..."
+                    if durum
+                    else "17 salon durduruluyor..."
+                ),
+            })
+        hedefler = [dukkan_dogrula(hedef)]
         baslatilan = []
         lot_yok = []
         hatalar = []
@@ -9940,7 +10004,7 @@ def otonom_mezat_kontrol():
             try:
                 if durum and len(hedefler) > 1 and indeks > 0:
                     _oturumu_birak()
-                    socketio.sleep(0.3)
+                    socketio.sleep(0.05)
                 if durum:
                     lot = _otonomu_baslat(d)
                     if lot is None:
