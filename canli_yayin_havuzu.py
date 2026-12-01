@@ -207,6 +207,7 @@ def bagla(
     _otonom_pas = otonom_pas
     import gevent
 
+    _push_kalici_sil._hub = gevent.get_hub()
     _redis_bagla()
     gevent.sleep(0.05)
     try:
@@ -615,6 +616,7 @@ def _baslat(veri):
             return paket
         _kalici_yaz(anlik)
         _olcum_sifirla()
+        import gevent
 
         def _dinleyici_baslat():
             try:
@@ -622,7 +624,7 @@ def _baslat(veri):
             except Exception as hata:
                 print(f"[CANLI YAYIN] dinleyici baslatilamadi: {hata}", flush=True)
 
-        _arkaplanda(_dinleyici_baslat)
+        gevent.spawn(_dinleyici_baslat)
         _olay_yayinla(anlik)
         _otomasyon_sinyali(anlik)
         try:
@@ -645,8 +647,8 @@ def _baslat(veri):
                 except Exception as hata:
                     print(f"[RESTREAM] kapanis atlandi: {hata}", flush=True)
 
-            _arkaplanda(_dinleyici_kapat)
-            _arkaplanda(_restream_kapat)
+            gevent.spawn(_dinleyici_kapat)
+            gevent.spawn(_restream_kapat)
             paket = herkese_acik_durum()
             paket["success"] = True
             paket["ayarlar"] = _ayarlar_paketi()
@@ -659,7 +661,7 @@ def _baslat(veri):
             except Exception as hata:
                 print(f"[RESTREAM] baslangic atlandi: {hata}", flush=True)
 
-        _arkaplanda(_restream_ac)
+        gevent.spawn(_restream_ac)
         paket = herkese_acik_durum()
         paket["success"] = True
         paket["ayarlar"] = _ayarlar_paketi()
@@ -698,6 +700,7 @@ def _durdur(veri):
         anlik = _damgali_anlik()
     try:
         _kalici_yaz(anlik)
+        import gevent
 
         def _dinleyici_kapat():
             try:
@@ -705,7 +708,7 @@ def _durdur(veri):
             except Exception as hata:
                 print(f"[CANLI YAYIN] dinleyici kapatilamadi: {hata}", flush=True)
 
-        _arkaplanda(_dinleyici_kapat)
+        gevent.spawn(_dinleyici_kapat)
         try:
             _olay_yayinla(anlik)
         except Exception as hata:
@@ -721,7 +724,7 @@ def _durdur(veri):
             except Exception as hata:
                 print(f"[RESTREAM] kapanis atlandi: {hata}", flush=True)
 
-        _arkaplanda(_restream_kapat)
+        gevent.spawn(_restream_kapat)
     finally:
         _DURDUR_SURUYOR = False
         _DURDUR_AN = time.time()
@@ -1624,6 +1627,12 @@ def _kalici_yaz(kayit):
     except Exception as hata:
         print(f"[CANLI YAYIN] Redis yazilamadi: {hata}", flush=True)
     try:
+        import gevent
+
+        gevent.sleep(0)
+    except Exception:
+        pass
+    try:
         if _app is not None and _db is not None:
             with _app.app_context():
                 _db_yaz(paket)
@@ -2491,6 +2500,12 @@ def _dinleyici_kalici():
             _REDIS.set(_DINLEYICI_ANAHTAR, json.dumps(anlik, ensure_ascii=False))
         except Exception as hata:
             print(f"[CANLI YAYIN] dinleyici redis: {hata}", flush=True)
+    try:
+        import gevent
+
+        gevent.sleep(0)
+    except Exception:
+        pass
     if _app is None or _db is None:
         return
     try:
@@ -3470,13 +3485,32 @@ def _push_kalici(abone):
             pass
 
 
+def _push_redis_sil(anahtar):
+    """Redis yalnız ana hub greenlet'inden silinir."""
+    if _REDIS is None:
+        return
+    try:
+        _REDIS.hdel(_PUSH_ANAHTAR, anahtar)
+    except Exception as hata:
+        print(f"[CANLI YAYIN] push redis sil: {hata}", flush=True)
+
+
 def _push_kalici_sil(endpoint):
     anahtar = _push_anahtar(endpoint)
-    if _REDIS is not None:
-        try:
-            _REDIS.hdel(_PUSH_ANAHTAR, anahtar)
-        except Exception as hata:
-            print(f"[CANLI YAYIN] push redis sil: {hata}", flush=True)
+    try:
+        import gevent
+
+        if type(gevent.getcurrent()).__name__ == "Greenlet":
+            _push_kalici_sil._hub = gevent.get_hub()
+            gevent.spawn(_push_redis_sil, anahtar)
+        else:
+            hub = getattr(_push_kalici_sil, "_hub", None)
+            if hub is None:
+                print("[CANLI YAYIN] push redis sil hub disinda atlandi", flush=True)
+            else:
+                hub.loop.run_callback_threadsafe(_push_redis_sil, anahtar)
+    except Exception as hata:
+        print(f"[CANLI YAYIN] push redis sil atlandi: {hata}", flush=True)
     if _app is None or _db is None:
         return
     try:

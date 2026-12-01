@@ -57,7 +57,9 @@ def _sqlalchemy_engine_options(db_uri):
         return havuz
     havuz["pool_size"] = _havuz_tam_sayi("DB_POOL_SIZE", 30)
     havuz["max_overflow"] = _havuz_tam_sayi("DB_MAX_OVERFLOW", 40)
-    havuz["connect_args"] = {"options": "-c lock_timeout=5000"}
+    havuz["connect_args"] = {
+        "options": "-c lock_timeout=5000 -c statement_timeout=8000"
+    }
     return havuz
 
 
