@@ -280,15 +280,26 @@ def kanal_durumu(kanal_id, aktif):
     return oldu
 
 
+def meta_erisim_tokeni():
+    """System User token. META_ACCESS_TOKEN ya da META_SYSTEM_USER_TOKEN."""
+    return (
+        os.environ.get("META_ACCESS_TOKEN")
+        or os.environ.get("META_SYSTEM_USER_TOKEN")
+        or ""
+    ).strip()
+
+
 def meta_hesap_yardimi(hesap_kodu):
-    """META_ACCESS_TOKEN boşsa None. Doluysa sayfa doğrulaması ve yorum listesi."""
+    """Token boşsa None. Doluysa sayfanın kendi Page Access Token'ı ile doğrulama ve yorum listesi."""
+    if not meta_erisim_tokeni():
+        return None
     try:
-        from canli_yayin_havuzu import meta_erisim_tokeni, meta_hesap_dogrula, meta_yorumlari_cek
+        from canli_yayin_havuzu import meta_hesap_dogrula, meta_sayfa_tokeni, meta_yorumlari_cek
     except Exception:
         return None
     try:
-        if not meta_erisim_tokeni():
-            return None
+        if not meta_sayfa_tokeni(hesap_kodu):
+            return {"hesap": None, "yorumlar": []}
         return {
             "hesap": meta_hesap_dogrula(hesap_kodu),
             "yorumlar": meta_yorumlari_cek(hesap_kodu),

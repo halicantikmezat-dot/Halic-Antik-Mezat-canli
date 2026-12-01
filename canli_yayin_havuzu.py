@@ -2966,14 +2966,22 @@ def _meta_duz_satir(veri):
     }
 
 
+_META_SAYFA_KILIT = threading.RLock()
+_META_SAYFA_BELLEK = {"imza": "", "zaman": 0.0, "sayfalar": {}, "ig": {}}
+_META_SAYFA_OMUR = 900.0
+
+
 def meta_erisim_tokeni():
-    """Süresi dolmayan System User token. Tanımsızsa boş."""
-    return (os.environ.get("META_ACCESS_TOKEN") or "").strip()
+    """Süresi dolmayan System User token. META_ACCESS_TOKEN ya da META_SYSTEM_USER_TOKEN."""
+    return (
+        os.environ.get("META_ACCESS_TOKEN")
+        or os.environ.get("META_SYSTEM_USER_TOKEN")
+        or ""
+    ).strip()
 
 
-def _meta_graph_oku(yol, parametre=None):
-    """Token yoksa veya Graph hata verirse None. Webhook akışını bozmaz."""
-    token = meta_erisim_tokeni()
+def _meta_graph_ham(yol, parametre, token):
+    """Verilen token ile tek Graph okuması. Hata veya error gövdesinde None."""
     if not token:
         return None
     try:
@@ -2995,18 +3003,139 @@ def _meta_graph_oku(yol, parametre=None):
         return None
 
 
-def meta_hesap_dogrula(hesap_kodu):
-    """Sayfa veya Instagram Business kimliğini doğrular. Token boşsa None."""
+def _meta_ig_kodu(hesap):
+    ig = (hesap or {}).get("instagram_business_account")
+    if isinstance(ig, dict):
+        return str(ig.get("id") or "").strip()
+    if isinstance(ig, str):
+        return ig.strip()
+    return ""
+
+
+def _meta_sayfalari_cek(token):
+    """System User token ile bağlı sayfaların kalıcı Page Access Token listesi."""
+    sayfalar = {}
+    ig_indeks = {}
+    imlec = ""
+    for _tur in range(20):
+        sorgu = {
+            "fields": "id,name,access_token,instagram_business_account",
+            "limit": "100",
+        }
+        if imlec:
+            sorgu["after"] = imlec
+        veri = _meta_graph_ham("me/accounts", sorgu, token)
+        if not isinstance(veri, dict):
+            if sayfalar:
+                break
+            return None
+        for oge in veri.get("data") or []:
+            if not isinstance(oge, dict):
+                continue
+            kod = str(oge.get("id") or "").strip()
+            anahtar = str(oge.get("access_token") or "").strip()
+            if not kod or not anahtar:
+                continue
+            ig = _meta_ig_kodu(oge)
+            sayfalar[kod] = {
+                "id": kod,
+                "name": str(oge.get("name") or "").strip(),
+                "access_token": anahtar,
+                "instagram_business_id": ig,
+            }
+            if ig:
+                ig_indeks[ig] = kod
+        paging = veri.get("paging") if isinstance(veri.get("paging"), dict) else {}
+        imlecler = paging.get("cursors") if isinstance(paging.get("cursors"), dict) else {}
+        sonraki = str(imlecler.get("after") or "").strip() if paging.get("next") else ""
+        if not sonraki or sonraki == imlec:
+            break
+        imlec = sonraki
+    return sayfalar, ig_indeks
+
+
+def _meta_sayfa_bellegi():
+    """Sayfa tokenlerini bellekte tutar. System User token değişince yeniler."""
+    token = meta_erisim_tokeni()
+    if not token:
+        return {}, {}
+    simdi = time.time()
+    with _META_SAYFA_KILIT:
+        bellek = _META_SAYFA_BELLEK
+        taze = (
+            bellek.get("imza") == token
+            and bellek.get("sayfalar")
+            and (simdi - float(bellek.get("zaman") or 0)) < _META_SAYFA_OMUR
+        )
+        if taze:
+            return bellek["sayfalar"], bellek["ig"]
+        paket = _meta_sayfalari_cek(token)
+        if paket is None:
+            if bellek.get("imza") == token and bellek.get("sayfalar"):
+                return bellek["sayfalar"], bellek["ig"]
+            return {}, {}
+        sayfalar, ig_indeks = paket
+        bellek["imza"] = token
+        bellek["zaman"] = simdi
+        bellek["sayfalar"] = sayfalar
+        bellek["ig"] = ig_indeks
+        return sayfalar, ig_indeks
+
+
+def _meta_sayfa_kaydi(hesap_kodu):
     kod = str(hesap_kodu or "").strip().lstrip("@")
-    if not kod or not meta_erisim_tokeni():
+    if not kod:
         return None
-    return _meta_graph_oku(kod, {"fields": "id,name,username"})
+    sayfalar, ig_indeks = _meta_sayfa_bellegi()
+    kayit = sayfalar.get(kod)
+    if kayit:
+        return kayit
+    sayfa = ig_indeks.get(kod)
+    if sayfa:
+        return sayfalar.get(sayfa)
+    return None
+
+
+def meta_sayfa_tokeni(hesap_kodu):
+    """page_id veya Instagram Business ID için o sayfanın Page Access Token'ı."""
+    kayit = _meta_sayfa_kaydi(hesap_kodu)
+    if not kayit:
+        return ""
+    return str(kayit.get("access_token") or "").strip()
+
+
+def _meta_istek_tokeni(yol, hesap_kodu=None):
+    """Sayfa düğümünde Page Access Token. /me çağrısında System User token."""
+    kod = str(hesap_kodu or "").strip().lstrip("@")
+    if not kod:
+        parca = str(yol or "").strip().lstrip("/").split("/", 1)[0]
+        if parca and parca != "me":
+            kod = parca
+    if not kod or kod == "me":
+        return meta_erisim_tokeni()
+    return meta_sayfa_tokeni(kod)
+
+
+def _meta_graph_oku(yol, parametre=None, hesap_kodu=None):
+    """Sayfa işleminde o sayfanın tokenı. Token yoksa veya Graph hata verirse None."""
+    token = _meta_istek_tokeni(yol, hesap_kodu)
+    if not token:
+        return None
+    return _meta_graph_ham(yol, parametre, token)
+
+
+def meta_hesap_dogrula(hesap_kodu):
+    """Sayfa veya Instagram Business kimliğini sayfanın kendi tokenı ile doğrular."""
+    kod = str(hesap_kodu or "").strip().lstrip("@")
+    if not kod or not meta_erisim_tokeni() or not meta_sayfa_tokeni(kod):
+        return None
+    return _meta_graph_oku(kod, {"fields": "id,name,username"}, kod)
 
 
 def meta_yorumlari_cek(hesap_kodu, limit=20):
-    """Token varsa son yorumları getirir. Token boşsa boş liste."""
+    """Sayfanın kendi tokenı ile son yorumları getirir. Token boşsa boş liste."""
     kod = str(hesap_kodu or "").strip().lstrip("@")
-    if not kod or not meta_erisim_tokeni():
+    if not kod or not meta_erisim_tokeni() or not meta_sayfa_tokeni(kod):
         return []
     try:
         sinir = max(1, min(int(limit or 20), 50))
@@ -3015,11 +3144,13 @@ def meta_yorumlari_cek(hesap_kodu, limit=20):
     veri = _meta_graph_oku(
         kod + "/comments",
         {"fields": "id,message,text,from,created_time", "limit": str(sinir)},
+        kod,
     )
     if not isinstance(veri, dict):
         veri = _meta_graph_oku(
             kod + "/feed",
             {"fields": "id,message,comments.limit(5){message,from,created_time}", "limit": "5"},
+            kod,
         )
     if not isinstance(veri, dict):
         return []
