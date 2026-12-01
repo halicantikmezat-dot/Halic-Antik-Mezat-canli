@@ -312,15 +312,29 @@ def meta_webhook_yaniti():
     yerel = _yerel_istek_mi() or not _hedef_dukkan("")
     sonuclar = []
     for satir in satirlar[:20]:
-        sonuclar.append(
-            havuz_yorumu_isle(
-                "",
-                satir.get("platform") or satir.get("kaynak") or "",
-                satir.get("kullanici") or satir.get("username") or satir.get("user") or "",
-                satir.get("mesaj") or satir.get("message") or satir.get("comment") or "",
-                yerel_kopru=yerel and (_yerel_istek_mi() or _meta_kanal_aktif()),
-            )
+        oda = _meta_hedef_oda(satir)
+        arguman = (
+            satir.get("platform") or satir.get("kaynak") or "",
+            satir.get("kullanici") or satir.get("username") or satir.get("user") or "",
+            satir.get("mesaj") or satir.get("message") or satir.get("comment") or "",
         )
+        if oda:
+            sonuclar.append(
+                havuz_yorumu_isle(
+                    oda,
+                    *arguman,
+                    yerel_kopru=yerel and (_yerel_istek_mi() or _meta_kanal_aktif()),
+                    hedef_zorunlu=True,
+                )
+            )
+        else:
+            sonuclar.append(
+                havuz_yorumu_isle(
+                    "",
+                    *arguman,
+                    yerel_kopru=yerel and (_yerel_istek_mi() or _meta_kanal_aktif()),
+                )
+            )
     kabul = [oge for oge in sonuclar if oge.get("success")]
     govdeler = [{anahtar: deger for anahtar, deger in oge.items() if anahtar != "kod"} for oge in sonuclar]
     if kabul:
@@ -462,7 +476,7 @@ def _yeniden_baglan_bekle(dur):
     return _yayin_dinleniyor_mu(dur)
 
 
-def havuz_yorumu_isle(dukkan, platform, kullanici, mesaj, yerel_kopru=False):
+def havuz_yorumu_isle(dukkan, platform, kullanici, mesaj, yerel_kopru=False, hedef_zorunlu=False):
     """Dış yorumu sohbete düşürür, kalp yollar ve uygunsa mevcut pey kapısını çağırır."""
     platform_adi = _platform_coz(platform)
     if not platform_adi:
@@ -471,11 +485,12 @@ def havuz_yorumu_isle(dukkan, platform, kullanici, mesaj, yerel_kopru=False):
     metin = str(mesaj or "").strip()[:500]
     if not metin:
         return {"success": False, "kod": 400, "mesaj": "Boş yorum işlenmez."}
-    if str(_kopya().get("aktif_dukkan") or "") == _SABIT_CANLI_DUKKAN:
+    kod = _dukkan_kodu(dukkan) if hedef_zorunlu and str(dukkan or "").strip() else ""
+    if not kod and str(_kopya().get("aktif_dukkan") or "") == _SABIT_CANLI_DUKKAN:
         kod = _SABIT_CANLI_DUKKAN
-    elif _kopru_platformu_mu(platform):
+    elif not kod and _kopru_platformu_mu(platform):
         kod = _aktif_sayac_odasi()
-    else:
+    elif not kod:
         kod = _hedef_dukkan(dukkan)
         if not kod and yerel_kopru:
             kod = _SABIT_CANLI_DUKKAN
@@ -2890,16 +2905,32 @@ def _meta_platform(ham):
     return ""
 
 
+def _meta_hedef_oda(satir):
+    """entry.id sosyal_kanallar.hesap_kodu ile eşleşirse o satırın odası."""
+    hesap = str((satir or {}).get("hesap_kodu") or "").strip()
+    if not hesap:
+        return ""
+    try:
+        from sosyal_kopru_havuzu import hesap_hedef_odasi
+
+        return str(hesap_hedef_odasi(hesap, (satir or {}).get("platform") or "") or "")
+    except Exception as hata:
+        print(f"[CANLI YAYIN] meta oda eslesmedi: {hata}", flush=True)
+        return ""
+
+
 def _meta_satirlari(veri):
     if not isinstance(veri, dict):
         return []
     duz = _meta_duz_satir(veri)
     if duz:
         return [duz]
+    nesne = _meta_platform(veri.get("object"))
     satirlar = []
     for entry in veri.get("entry") or []:
         if not isinstance(entry, dict):
             continue
+        sayfa = str(entry.get("id") or "").strip()
         for change in entry.get("changes") or []:
             value = (change or {}).get("value") if isinstance(change, dict) else None
             if not isinstance(value, dict):
@@ -2908,12 +2939,13 @@ def _meta_satirlari(veri):
             if not str(metin or "").strip():
                 continue
             gonderen = value.get("from") if isinstance(value.get("from"), dict) else {}
-            platform = _meta_platform(value.get("platform") or value.get("item")) or "facebook"
+            platform = _meta_platform(value.get("platform") or value.get("item")) or nesne or "facebook"
             satirlar.append(
                 {
                     "platform": platform,
                     "kullanici": gonderen.get("username") or gonderen.get("name") or platform,
                     "mesaj": metin,
+                    "hesap_kodu": sayfa,
                 }
             )
     return satirlar
@@ -2930,7 +2962,79 @@ def _meta_duz_satir(veri):
         "platform": platform,
         "kullanici": veri.get("kullanici") or veri.get("username") or veri.get("user") or "",
         "mesaj": metin,
+        "hesap_kodu": veri.get("hesap_kodu") or veri.get("page_id") or veri.get("entry_id") or "",
     }
+
+
+def meta_erisim_tokeni():
+    """Süresi dolmayan System User token. Tanımsızsa boş."""
+    return (os.environ.get("META_ACCESS_TOKEN") or "").strip()
+
+
+def _meta_graph_oku(yol, parametre=None):
+    """Token yoksa veya Graph hata verirse None. Webhook akışını bozmaz."""
+    token = meta_erisim_tokeni()
+    if not token:
+        return None
+    try:
+        from urllib.parse import urlencode
+        from urllib.request import Request, urlopen
+
+        sorgu = dict(parametre or {})
+        sorgu["access_token"] = token
+        adres = "https://graph.facebook.com/v21.0/" + str(yol or "").lstrip("/")
+        istek = Request(adres + "?" + urlencode(sorgu), headers={"Accept": "application/json"})
+        with urlopen(istek, timeout=8) as yanit:
+            ham = yanit.read().decode("utf-8", "replace")
+        veri = json.loads(ham) if ham else None
+        if not isinstance(veri, dict) or veri.get("error"):
+            return None
+        return veri
+    except Exception as hata:
+        print(f"[CANLI YAYIN] meta graph atlandi: {hata}", flush=True)
+        return None
+
+
+def meta_hesap_dogrula(hesap_kodu):
+    """Sayfa veya Instagram Business kimliğini doğrular. Token boşsa None."""
+    kod = str(hesap_kodu or "").strip().lstrip("@")
+    if not kod or not meta_erisim_tokeni():
+        return None
+    return _meta_graph_oku(kod, {"fields": "id,name,username"})
+
+
+def meta_yorumlari_cek(hesap_kodu, limit=20):
+    """Token varsa son yorumları getirir. Token boşsa boş liste."""
+    kod = str(hesap_kodu or "").strip().lstrip("@")
+    if not kod or not meta_erisim_tokeni():
+        return []
+    try:
+        sinir = max(1, min(int(limit or 20), 50))
+    except (TypeError, ValueError):
+        sinir = 20
+    veri = _meta_graph_oku(
+        kod + "/comments",
+        {"fields": "id,message,text,from,created_time", "limit": str(sinir)},
+    )
+    if not isinstance(veri, dict):
+        veri = _meta_graph_oku(
+            kod + "/feed",
+            {"fields": "id,message,comments.limit(5){message,from,created_time}", "limit": "5"},
+        )
+    if not isinstance(veri, dict):
+        return []
+    ham = veri.get("data") if isinstance(veri.get("data"), list) else []
+    satirlar = []
+    for oge in ham:
+        if not isinstance(oge, dict):
+            continue
+        if not str(oge.get("message") or oge.get("text") or "").strip() and isinstance(oge.get("comments"), dict):
+            for alt in oge.get("comments").get("data") or []:
+                if isinstance(alt, dict):
+                    satirlar.append(alt)
+            continue
+        satirlar.append(oge)
+    return satirlar[:sinir]
 
 
 def _twitch_dongu(kanal, dukkan, dur):

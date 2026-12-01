@@ -22,6 +22,7 @@ _PLATFORMLAR = {
     "facebook": "Facebook",
     "youtube": "YouTube",
     "kick": "Kick",
+    "twitch": "Twitch",
     "x": "X",
     "telegram": "Telegram",
 }
@@ -137,6 +138,28 @@ def _kanal_bul(ham_kod):
     return None
 
 
+def hesap_hedef_odasi(ham_kod, platform=""):
+    """Aktif kanalın hedef odası. Sayfa kimliği eşleşmezse boş döner."""
+    aranan = hesap_anahtari(ham_kod)
+    if not aranan:
+        return ""
+    platform_kodu = str(platform or "").strip().lower()
+    adaylar = []
+    for satir in _satirlar():
+        if hesap_anahtari(satir.get("hesap_kodu")) != aranan:
+            continue
+        if int(satir.get("aktif") or 0) != 1:
+            continue
+        adaylar.append(satir)
+    if platform_kodu:
+        for satir in adaylar:
+            if str(satir.get("platform") or "") == platform_kodu:
+                return _oda_kodu(satir.get("hedef_dukkan")) or ""
+    if len(adaylar) == 1:
+        return _oda_kodu(adaylar[0].get("hedef_dukkan")) or ""
+    return ""
+
+
 def _dukkan_secenekleri():
     harita = _dukkan_haritasi()
     secenekler = [{"kod": _YAYINDAKI, "ad": "O An Yayındaki Dükkan"}]
@@ -218,6 +241,9 @@ def kanal_ekle(platform, sayfa_adi, hesap_kodu, hedef_dukkan, rtmp_url="", strea
     db.session.commit()
     kayit = _kayit(satir)
     notlar = _hesabi_yayina_al(kayit, rtmp_url, stream_key)
+    meta_not = _meta_dogrulama_notu(platform_kodu, kod)
+    if meta_not:
+        notlar.append(meta_not)
     if notlar:
         kayit["uyari"] = " ".join(notlar)
     return kayit, ""
@@ -252,6 +278,35 @@ def kanal_durumu(kanal_id, aktif):
             else:
                 _hesabi_yayindan_cikar(kayit)
     return oldu
+
+
+def meta_hesap_yardimi(hesap_kodu):
+    """META_ACCESS_TOKEN boşsa None. Doluysa sayfa doğrulaması ve yorum listesi."""
+    try:
+        from canli_yayin_havuzu import meta_erisim_tokeni, meta_hesap_dogrula, meta_yorumlari_cek
+    except Exception:
+        return None
+    try:
+        if not meta_erisim_tokeni():
+            return None
+        return {
+            "hesap": meta_hesap_dogrula(hesap_kodu),
+            "yorumlar": meta_yorumlari_cek(hesap_kodu),
+        }
+    except Exception as hata:
+        print(f"[SOSYAL KOPRU] meta yardim atlandi: {hata}", flush=True)
+        return None
+
+
+def _meta_dogrulama_notu(platform, hesap):
+    if str(platform or "") not in ("facebook", "instagram"):
+        return ""
+    paket = meta_hesap_yardimi(hesap)
+    if paket is None:
+        return ""
+    if not paket.get("hesap"):
+        return "Meta hesabı doğrulanamadı; webhook eşlemesi hesap kodu ile sürer."
+    return ""
 
 
 def _hesabi_yayina_al(kayit, rtmp_url, stream_key):

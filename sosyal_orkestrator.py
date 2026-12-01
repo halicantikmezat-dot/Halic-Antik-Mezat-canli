@@ -1,8 +1,9 @@
-"""Platform başına ayrı süreç. Bir işçinin hatası diğerlerinin kaydını değiştirmez.
+"""Platform başına üst kutu ve hesap başına ek işçi. Bir işçinin hatası diğerlerinin kaydını değiştirmez.
 
 Canlı yayın, sayaç ve pey motoruna bağlanmaz. Yorumu işçi, mevcut havuz kapısına bırakır.
 """
 
+import hashlib
 import json
 import os
 import socket
@@ -35,6 +36,7 @@ PLATFORMLAR = (
     ("kick", "Kick"),
 )
 _AD = {kod: ad for kod, ad in PLATFORMLAR}
+_TARAYICI_PLATFORMLAR = ("facebook", "instagram")
 
 _KILIT = threading.Lock()
 _IS = {}
@@ -159,6 +161,34 @@ def _hubu_bekletmeden(islem, zaman):
         raise
 
 
+def _slot_anahtar(platform, hedef):
+    """İşçi kimliği (platform, hesap). Üst kutu dosyalarıyla çakışmaz."""
+    platform = str(platform or "").strip().lower()
+    hesap = str(hedef or "").strip()[:500].casefold()
+    ozet = hashlib.sha1(hesap.encode("utf-8")).hexdigest()[:12]
+    return platform + "__" + ozet
+
+
+def _coklu_temizle(ham):
+    if not isinstance(ham, dict):
+        return {}
+    temiz = {}
+    for _anahtar, satir in ham.items():
+        if not isinstance(satir, dict):
+            continue
+        platform = str(satir.get("platform") or "").strip().lower()
+        hedef = str(satir.get("hedef") or "").strip()[:500]
+        if platform not in _AD or not hedef:
+            continue
+        temiz[_slot_anahtar(platform, hedef)] = {
+            "platform": platform,
+            "hedef": hedef,
+            "istenen": bool(satir.get("istenen")),
+            "mod": "kopru" if str(satir.get("mod") or "") == "kopru" else "isci",
+        }
+    return temiz
+
+
 def _hedef_temizle(ham):
     if not isinstance(ham, dict):
         ham = {}
@@ -169,6 +199,7 @@ def _hedef_temizle(ham):
             "hedef": str(satir.get("hedef") or "")[:500],
             "istenen": bool(satir.get("istenen")),
         }
+    temiz["coklu"] = _coklu_temizle(ham.get("coklu"))
     return temiz
 
 
@@ -523,8 +554,209 @@ def _durdur_kilit_icinde(kod, istenen_sil):
     _durum_not(kod, "kapali", "Durduruldu")
 
 
+def _coklu_yaz(platform, hedef, mod):
+    anahtar = _slot_anahtar(platform, hedef)
+    with _karar():
+        kayit = _hedefleri_oku()
+        coklu = kayit.setdefault("coklu", {})
+        coklu[anahtar] = {
+            "platform": platform,
+            "hedef": hedef,
+            "istenen": True,
+            "mod": "kopru" if mod == "kopru" else "isci",
+        }
+        _hedefleri_yaz(kayit)
+    return anahtar
+
+
+def _tarayici_mesgul(platform, haric=""):
+    """Facebook ve Instagram tek Chrome kapısı kullanır. İkinci hesap webhook'ta kalır."""
+    if platform not in _TARAYICI_PLATFORMLAR:
+        return False
+    kayit = _hedefleri_oku()
+    ust = kayit.get(platform) or {}
+    if _pid_calisiyor(_isci_pid(platform)):
+        return True
+    if ust.get("istenen") and str(ust.get("hedef") or "").strip():
+        return True
+    for anahtar, satir in (kayit.get("coklu") or {}).items():
+        if anahtar == haric:
+            continue
+        if str(satir.get("platform") or "") != platform:
+            continue
+        if str(satir.get("mod") or "isci") == "kopru":
+            continue
+        if satir.get("istenen") or _pid_calisiyor(_isci_pid(anahtar)):
+            return True
+    return False
+
+
+def _durdur_slot(anahtar, istenen_sil):
+    if istenen_sil:
+        kayit = _hedefleri_oku()
+        satir = (kayit.get("coklu") or {}).get(anahtar)
+        if isinstance(satir, dict):
+            satir["istenen"] = False
+            _hedefleri_yaz(kayit)
+    try:
+        with open(_dur_yol(anahtar), "w", encoding="utf-8") as dosya:
+            dosya.write("1")
+    except Exception:
+        pass
+    durum = _durum_oku(anahtar)
+    _pid_bitir(_isci_pid(anahtar))
+    if durum.get("chrome_bizim"):
+        _pid_bitir(durum.get("chrome_pid"))
+    with _KILIT:
+        _IS.pop(anahtar, None)
+        _YENIDEN[anahtar] = 0
+    _durum_not(anahtar, "kapali", "Durduruldu")
+
+
+def _baslat_coklu(platform, hedef, no=None):
+    """(platform, hesap) işçisi. Üst kutunun hedef kaydını değiştirmez."""
+    hedef = str(hedef or "").strip()[:500]
+    if platform not in _AD:
+        return "hata", "Platform tanınmadı."
+    if not hedef:
+        return "bos", "Hedef yok."
+    anahtar = _slot_anahtar(platform, hedef)
+    try:
+        with _karar():
+            if no is not None and not _istek_guncel(anahtar, no):
+                return "atlandi", "İstek güncellendi."
+            if platform in _TARAYICI_PLATFORMLAR and _tarayici_mesgul(platform, haric=anahtar):
+                kayit = _hedefleri_oku()
+                kayit.setdefault("coklu", {})[anahtar] = {
+                    "platform": platform,
+                    "hedef": hedef,
+                    "istenen": True,
+                    "mod": "kopru",
+                }
+                _hedefleri_yaz(kayit)
+                _durum_not(anahtar, KOPRU_HAZIR_METIN, KOPRU_HAZIR_METIN)
+                return "bagli", KOPRU_HAZIR_METIN
+            kayit = _hedefleri_oku()
+            once = (kayit.get("coklu") or {}).get(anahtar) or {}
+            ayni = (
+                _pid_calisiyor(_isci_pid(anahtar))
+                and str(once.get("hedef") or "") == hedef
+                and str(once.get("mod") or "isci") == "isci"
+            )
+            kayit.setdefault("coklu", {})[anahtar] = {
+                "platform": platform,
+                "hedef": hedef,
+                "istenen": True,
+                "mod": "isci",
+            }
+            _hedefleri_yaz(kayit)
+            if ayni:
+                return "bagli", "Zaten çalışıyor."
+            _durdur_slot(anahtar, istenen_sil=False)
+            dur = _dur_yol(anahtar)
+            if os.path.exists(dur):
+                try:
+                    os.remove(dur)
+                except Exception:
+                    pass
+            _durum_not(anahtar, "baglaniyor", "Süreç açılıyor")
+            if no is not None and not _istek_guncel(anahtar, no):
+                kayit = _hedefleri_oku()
+                satir = (kayit.get("coklu") or {}).get(anahtar)
+                if isinstance(satir, dict):
+                    satir["istenen"] = False
+                    _hedefleri_yaz(kayit)
+                return "atlandi", "İstek güncellendi."
+            gunluk_yol = os.path.join(KLASOR, anahtar + ".log")
+            gunluk = open(gunluk_yol, "a", encoding="utf-8")
+            gunluk.write("\n--- %s ---\n" % time.strftime("%Y-%m-%d %H:%M:%S"))
+            gunluk.flush()
+            Popen = _orijinal_popen()
+            surec = Popen(
+                [
+                    sys.executable,
+                    "-u",
+                    os.path.join(KOK, "sosyal_isci.py"),
+                    "--platform",
+                    platform,
+                    "--hedef",
+                    hedef,
+                    "--durum",
+                    _durum_yol(anahtar),
+                    "--dur",
+                    dur,
+                ],
+                cwd=KOK,
+                stdout=gunluk,
+                stderr=subprocess.STDOUT,
+                env=_isci_ortami(),
+                creationflags=0x08000000 if os.name == "nt" else 0,
+            )
+            with _KILIT:
+                eski = _IS.get(anahtar)
+                _IS[anahtar] = surec
+                _BEKLEME[anahtar] = ILK_BEKLEME
+                _YENIDEN[anahtar] = 0
+            if eski is not None:
+                try:
+                    eski.wait(timeout=0)
+                except Exception:
+                    pass
+        return "baglaniyor", "Bağlanıyor."
+    except Exception as hata:
+        _durum_not(anahtar, "hata", str(hata)[:180])
+        return "hata", str(hata)[:180]
+
+
+def _coklu_slotu_doldur(platform, hedef):
+    """Üst kutu başka hesabı tutuyorsa bu hesabı ayrı anahtarla dinler."""
+    anahtar = _slot_anahtar(platform, hedef)
+    kayit = _hedefleri_oku()
+    satir = (kayit.get("coklu") or {}).get(anahtar) or {}
+    if str(satir.get("hedef") or "") == hedef and satir.get("istenen"):
+        if str(satir.get("mod") or "") == "kopru":
+            return "bagli", KOPRU_HAZIR_METIN
+        if _pid_calisiyor(_isci_pid(anahtar)):
+            return "bagli", "Zaten çalışıyor."
+    if platform in _TARAYICI_PLATFORMLAR and _tarayici_mesgul(platform, haric=anahtar):
+        _coklu_yaz(platform, hedef, "kopru")
+        _durum_not(anahtar, KOPRU_HAZIR_METIN, KOPRU_HAZIR_METIN)
+        return "bagli", KOPRU_HAZIR_METIN
+    no = _istek_no(anahtar)
+    with _KILIT:
+        _YENIDEN[anahtar] = time.time() + 15
+    _durum_not(anahtar, "baglaniyor", "Arka planda bağlanıyor")
+    _coklu_yaz(platform, hedef, "isci")
+    from hata_izolasyonu import arkaplanda
+
+    arkaplanda(
+        anahtar,
+        lambda: _baslat_coklu(platform, hedef, no),
+        lambda metin: _durum_not(anahtar, "hata", metin),
+    )
+    return "baglaniyor", "Arka planda bağlanıyor."
+
+
+def _coklu_hedefi_birak(platform, hedef):
+    anahtar = _slot_anahtar(platform, hedef)
+    with _karar():
+        kayit = _hedefleri_oku()
+        satir = (kayit.get("coklu") or {}).get(anahtar)
+        if not isinstance(satir, dict):
+            return False
+        if str(satir.get("hedef") or "").strip() != hedef:
+            return False
+        satir["istenen"] = False
+        _hedefleri_yaz(kayit)
+    _istek_no(anahtar)
+    _durum_not(anahtar, "kapali", "Durduruluyor")
+    with _karar():
+        _durdur_slot(anahtar, istenen_sil=True)
+    return True
+
+
 def bos_slotu_doldur(platform, hedef):
-    """Platform işçisi boşsa bu hesabı bağlar. Doluysa çalışan hedefi değiştirmez."""
+    """Boş üst kutuyu doldurur. Kutu başka hesabı tutuyorsa yeni hesabı ayrı işçiyle bağlar."""
     kod = str(platform or "").strip().lower()
     if kod not in _AD:
         return "atlandi", "Platform işçisi yok."
@@ -534,7 +766,7 @@ def bos_slotu_doldur(platform, hedef):
     kayit = _hedefleri_oku()
     mevcut = str((kayit.get(kod) or {}).get("hedef") or "").strip()
     if mevcut and mevcut != hedef:
-        return "dolu", "Mevcut dinleyici duruyor."
+        return _coklu_slotu_doldur(kod, hedef)
     if mevcut == hedef and _pid_calisiyor(_isci_pid(kod)):
         return "bagli", "Zaten çalışıyor."
     no = _istek_no(kod)
@@ -548,14 +780,15 @@ def bos_slotu_doldur(platform, hedef):
 
 
 def hedefi_birak(platform, hedef):
-    """Yalnızca bu hesabın işçisini durdurur. SQL ve kilit hub'da beklenmez."""
+    """Yalnızca bu hesabın işçisini durdurur. Başka hesabın üst kutusu açık kalır."""
     kod = str(platform or "").strip().lower()
-    hedef = str(hedef or "").strip()
+    hedef = str(hedef or "").strip()[:500]
     if kod not in _AD or not hedef:
         return False
 
     def _is():
         try:
+            _coklu_hedefi_birak(kod, hedef)
             with _karar():
                 kayit = _hedefleri_oku()
                 if str((kayit.get(kod) or {}).get("hedef") or "").strip() != hedef:
@@ -734,6 +967,118 @@ def _gozetci_turu():
       except Exception as hata:
         _durum_not(kod, "hata", str(hata)[:180])
         print("[SOSYAL ORKESTRATOR] %s gozetci: %s" % (kod, hata), flush=True)
+    try:
+        _gozetci_coklu(simdi)
+    except Exception as hata:
+        print("[SOSYAL ORKESTRATOR] coklu gozetci: %s" % hata, flush=True)
+    try:
+        _havuz_aktiflerini_bagla()
+    except Exception as hata:
+        print("[SOSYAL ORKESTRATOR] havuz baglanamadi: %s" % hata, flush=True)
+
+
+def _gozetci_coklu(simdi):
+    """Ek hesap işçileri. Üst kutu döngüsünden ayrı durur."""
+    kayit = _hedefleri_oku()
+    for anahtar, satir in list((kayit.get("coklu") or {}).items()):
+        try:
+            if not satir.get("istenen"):
+                continue
+            platform = str(satir.get("platform") or "")
+            hedef = str(satir.get("hedef") or "")
+            if str(satir.get("mod") or "") == "kopru":
+                continue
+            if platform in _TARAYICI_PLATFORMLAR and _tarayici_mesgul(platform, haric=anahtar):
+                with _karar():
+                    if _pid_calisiyor(_isci_pid(anahtar)):
+                        _durdur_slot(anahtar, istenen_sil=False)
+                    kayit_son = _hedefleri_oku()
+                    kayit_son.setdefault("coklu", {})[anahtar] = {
+                        "platform": platform,
+                        "hedef": hedef,
+                        "istenen": True,
+                        "mod": "kopru",
+                    }
+                    _hedefleri_yaz(kayit_son)
+                _durum_not(anahtar, KOPRU_HAZIR_METIN, KOPRU_HAZIR_METIN)
+                continue
+            if _chrome_yok_mu(_durum_oku(anahtar)) and not _pid_calisiyor(_isci_pid(anahtar)):
+                _coklu_yaz(platform, hedef, "kopru")
+                _durum_not(anahtar, KOPRU_HAZIR_METIN, KOPRU_HAZIR_METIN, kalici="chrome_yok")
+                continue
+            if _pid_calisiyor(_isci_pid(anahtar)):
+                nabiz = float(_durum_oku(anahtar).get("nabiz") or 0)
+                if nabiz and simdi - nabiz > 90:
+                    with _karar():
+                        guncel = (_hedefleri_oku().get("coklu") or {}).get(anahtar) or {}
+                        if guncel.get("istenen"):
+                            _durdur_slot(anahtar, istenen_sil=False)
+                            _durum_not(anahtar, "baglaniyor", "Nabız kesildi, yeniden bağlanacak")
+                            with _KILIT:
+                                _YENIDEN[anahtar] = simdi + _BEKLEME.get(anahtar, ILK_BEKLEME)
+                else:
+                    if str(_durum_oku(anahtar).get("durum") or "") == "bagli":
+                        with _KILIT:
+                            _BEKLEME[anahtar] = ILK_BEKLEME
+                continue
+            with _KILIT:
+                zaman = _YENIDEN.get(anahtar) or 0
+            if zaman and simdi < zaman:
+                continue
+            _durum_not(anahtar, "baglaniyor", "Kopan işçi yeniden bağlanıyor")
+            kod_sonuc, _mesaj = _baslat_coklu(platform, hedef)
+            with _KILIT:
+                bekleme = min(TAVAN_BEKLEME, max(ILK_BEKLEME, _BEKLEME.get(anahtar, ILK_BEKLEME) * 2))
+                if kod_sonuc == "hata":
+                    _BEKLEME[anahtar] = bekleme
+                    _YENIDEN[anahtar] = time.time() + bekleme
+                else:
+                    _YENIDEN[anahtar] = time.time() + _BEKLEME.get(anahtar, ILK_BEKLEME)
+        except Exception as hata:
+            _durum_not(anahtar, "hata", str(hata)[:180])
+            print("[SOSYAL ORKESTRATOR] %s gozetci: %s" % (anahtar, hata), flush=True)
+
+
+def _havuz_aktiflerini_bagla():
+    """Tablodaki aktif ek hesapları üst kutuya yazmadan işçiye bağlar."""
+    try:
+        from app import app
+        import sosyal_kopru_havuzu as kopru
+    except Exception:
+        return
+    try:
+        with app.app_context():
+            satirlar = list(kopru._satirlar())
+    except Exception as hata:
+        print("[SOSYAL ORKESTRATOR] kanallar okunamadi: %s" % hata, flush=True)
+        return
+    kart_alindi = set()
+    for satir in satirlar:
+        if int(satir.get("aktif") or 0) != 1:
+            continue
+        platform = str(satir.get("platform") or "").strip().lower()
+        hedef = str(satir.get("hesap_kodu") or "").strip()[:500]
+        if platform not in _AD or not hedef:
+            continue
+        kayit = _hedefleri_oku()
+        mevcut = str((kayit.get(platform) or {}).get("hedef") or "").strip()
+        if mevcut == hedef:
+            continue
+        anahtar = _slot_anahtar(platform, hedef)
+        coklu = (kayit.get("coklu") or {}).get(anahtar) or {}
+        if coklu.get("istenen"):
+            continue
+        if not mevcut and platform not in kart_alindi:
+            with _karar():
+                guncel = _hedefleri_oku()
+                if not str((guncel.get(platform) or {}).get("hedef") or "").strip():
+                    guncel[platform]["hedef"] = hedef
+                    guncel[platform]["istenen"] = True
+                    _hedefleri_yaz(guncel)
+            kart_alindi.add(platform)
+            bos_slotu_doldur(platform, hedef)
+            continue
+        _coklu_slotu_doldur(platform, hedef)
 
 
 def _gozetci_baslat():
