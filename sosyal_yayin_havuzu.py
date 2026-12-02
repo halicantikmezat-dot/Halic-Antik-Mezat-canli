@@ -27,6 +27,71 @@ _KALICI_OKU = None
 _KALICI_YAZ = None
 _ORTAK = None
 _ORTAK_KILIT = threading.Lock()
+_VARSAYILAN_VDS_RTMP = "rtmp://94.102.2.52:1935/live/yayin"
+
+
+def _yerel(modul, ad):
+    """Gevent yamasından önceki sınıf. FFmpeg işi yeşil hattı bekletmez."""
+    try:
+        from gevent.monkey import get_original
+
+        orijinal = get_original(modul, ad)
+        if orijinal is not None:
+            return orijinal
+    except Exception:
+        pass
+    return getattr(__import__(modul), ad)
+
+
+def _yerel_kilit():
+    return _yerel("threading", "Lock")()
+
+
+def _yerel_olay():
+    return _yerel("threading", "Event")()
+
+
+def _isci_baslat(target, args=(), name="ffmpeg-isci"):
+    """Gerçek işletim sistemi ipliği. daemon=True. Hub bu işte durmaz."""
+    Thread = _yerel("threading", "Thread")
+    isci = Thread(target=target, args=tuple(args), name=name, daemon=True)
+    isci.start()
+    return isci
+
+
+class _Boru:
+    """Yeşil hat ile gerçek iplik arasında gevent kilidi kullanmaz."""
+
+    def __init__(self, maxsize):
+        self._max = int(maxsize)
+        self._dq = __import__("collections").deque()
+        self._kilit = _yerel_kilit()
+
+    def put_nowait(self, oge):
+        with self._kilit:
+            if len(self._dq) >= self._max:
+                raise queue.Full
+            self._dq.append(oge)
+
+    def get(self, timeout=0.5):
+        bitis = time.monotonic() + float(timeout)
+        while True:
+            with self._kilit:
+                if self._dq:
+                    return self._dq.popleft()
+            kalan = bitis - time.monotonic()
+            if kalan <= 0:
+                raise queue.Empty
+            time.sleep(min(0.05, kalan))
+
+
+def _yesil_hatta_mi():
+    try:
+        import gevent
+
+        return type(gevent.getcurrent()).__name__ == "Greenlet"
+    except Exception:
+        return False
 
 _URL = re.compile(
     r"^(rtmps?)://([A-Za-z0-9._-]{1,253})(?::\d{2,5})?(/[^\s\"'\\]{0,420})?$",
@@ -279,10 +344,10 @@ def kalici_bagla(oku, yaz):
 
 
 def vds_rtmp_adresi():
-    """VDS_RTMP_URL veya VDS_HOST tanımlıysa köprü adresini döndürür.
+    """VDS köprü adresi. Ortam boşsa sabit yayın adresine basılır.
 
-    Boşsa yalnız paneldeki aktif RTMP listesi kullanılır.
-    Doluysa bu adres, dahil hedeflerle birlikte aynı akışa girer.
+    VDS_RTMP_URL veya VDS_HOST tanımlıysa o adres kullanılır.
+    İkisi de yoksa rtmp://94.102.2.52:1935/live/yayin her yayında açıktır.
     """
     url = (os.environ.get("VDS_RTMP_URL") or "").strip().rstrip("/")
     if not url:
@@ -290,8 +355,8 @@ def vds_rtmp_adresi():
         port = (os.environ.get("VDS_RTMP_PORT") or "").strip()
         if host and re.fullmatch(r"\d{2,5}", port):
             url = "rtmp://%s:%s/live" % (host, port)
-    if not url:
-        return ""
+    if not url or not _URL.fullmatch(url):
+        url = _VARSAYILAN_VDS_RTMP
     if not _URL.fullmatch(url):
         return ""
     return url
@@ -320,14 +385,21 @@ def yayin_kapisi(acik):
     with _KILIT:
         _YAYIN = acik
         if not acik:
-            _BASLIK = b""
-            _MIME = ""
             slotlar = list(_SLOTLAR.values())
             _SLOTLAR.clear()
         else:
             slotlar = []
+    if not acik:
+        _baslik_sil()
     for slot in slotlar:
         _slot_sonlandir(slot)
+    if acik:
+        print(
+            "[SOSYAL HAVUZ] yayin kapisi acildi, VDS hedefi hazir: %s" % vds_rtmp_adresi(),
+            flush=True,
+        )
+    else:
+        print("[SOSYAL HAVUZ] yayin kapisi kapandi, ffmpeg surecleri sonlandirildi", flush=True)
 
 
 def parca_yaz(paket, baslik, mime):
@@ -345,8 +417,7 @@ def parca_yaz(paket, baslik, mime):
         if baslik:
             if not medya_basligi_mi(paket, mime):
                 return {"adet": 0, "yeniden": True}
-            _BASLIK = bytes(paket)
-            _MIME = mime_norm(mime, paket)
+            _baslik_yaz(paket, mime_norm(mime, paket))
         hedefler, vds_var = _yayin_hedefleri()
     if not hedefler:
         _ortak_kapat()
@@ -599,18 +670,18 @@ def _slot_hazirla(kim, hedef):
             slot = {
                 "id": kim,
                 "hedef": hedef,
-                "kilit": threading.Lock(),
-                "kuyruk": queue.Queue(maxsize=8),
+                "kilit": _yerel_kilit(),
+                "kuyruk": _Boru(8),
                 "proc": None,
                 "durum": "bekliyor",
                 "hata": "",
                 "nesil": 0,
-                "dur": threading.Event(),
+                "dur": _yerel_olay(),
                 "son_satir": "",
                 "ortak": False,
             }
             _SLOTLAR[kim] = slot
-            threading.Thread(target=_isci, args=(slot,), daemon=True).start()
+            _isci_baslat(_isci, (slot,), "ffmpeg-slot")
             return slot
     with slot["kilit"]:
         if slot["hedef"] != hedef:
@@ -762,11 +833,28 @@ def _hata_kilit_icinde(slot, metin):
     slot["hata"] = _maske(metin)[:240] or "Yayın koptu"
 
 
+_BASLIK_KILIT = _yerel_kilit()
+
+
 def _baslik_kopya():
-    with _KILIT:
+    with _BASLIK_KILIT:
         if not medya_basligi_mi(_BASLIK, _MIME):
             return b"", ""
         return _BASLIK, _MIME
+
+
+def _baslik_yaz(paket, mime):
+    global _BASLIK, _MIME
+    with _BASLIK_KILIT:
+        _BASLIK = bytes(paket)
+        _MIME = mime
+
+
+def _baslik_sil():
+    global _BASLIK, _MIME
+    with _BASLIK_KILIT:
+        _BASLIK = b""
+        _MIME = ""
 
 
 _STDIN_YAZILIYOR = {}
@@ -798,12 +886,15 @@ def _stdin_yaz(stdin, paket, zaman_asimi=0.2):
         if not yazilan:
             if time.monotonic() >= bitis:
                 return False
-            try:
-                import gevent
+            if _yesil_hatta_mi():
+                try:
+                    import gevent
 
-                gevent.sleep(0.01)
-            except Exception:
-                return False
+                    gevent.sleep(0.01)
+                except Exception:
+                    return False
+            else:
+                time.sleep(0.01)
             continue
         kalan = kalan[yazilan:]
     try:
@@ -817,6 +908,19 @@ def _stdin_yaz(stdin, paket, zaman_asimi=0.2):
 
 def _stdin_yaz_havuz(stdin, veri, zaman_asimi):
     """Boru non-blocking yapılamazsa yazma gerçek iplikte kalır, hub beklemez."""
+    if not _yesil_hatta_mi():
+        kalan = veri
+        bitis = time.monotonic() + float(zaman_asimi)
+        while kalan:
+            if time.monotonic() >= bitis:
+                return False
+            yazilan = stdin.write(kalan)
+            if not yazilan:
+                time.sleep(0.01)
+                continue
+            kalan = kalan[yazilan:]
+        stdin.flush()
+        return True
     anahtar = id(stdin)
     if _STDIN_YAZILIYOR.get(anahtar):
         return False
@@ -858,14 +962,10 @@ def _stdin_yaz_havuz(stdin, veri, zaman_asimi):
 
 def _yesilde_calistir(islem, zaman, etiket):
     """Yeşil hat üzerinde hub'ı kilitlemez. Süre dolunca None döner."""
-    try:
-        import gevent
-
-        yesil = type(gevent.getcurrent()).__name__ == "Greenlet"
-    except Exception:
-        yesil = False
-    if not yesil:
+    if not _yesil_hatta_mi():
         return islem()
+    import gevent
+
     try:
         return gevent.get_hub().threadpool.spawn(islem).get(timeout=zaman)
     except BaseException as hata:
@@ -960,12 +1060,7 @@ def sureci_hemen_kapat(proc):
     """terminate ardından kill. Kapanış hub greenlet'ine dönmez."""
     if proc is None:
         return
-    threading.Thread(
-        target=_sureci_dogrudan_kapat,
-        args=(proc,),
-        name="ffmpeg-kapat",
-        daemon=True,
-    ).start()
+    _isci_baslat(_sureci_dogrudan_kapat, (proc,), "ffmpeg-kapat")
 
 
 def _proc_dustu_mu(slot):
@@ -1013,7 +1108,12 @@ def _surec_ac(hedef, mime, slot):
         return None
     if proc is None:
         return None
-    threading.Thread(target=_stderr_oku, args=(slot, proc), daemon=True).start()
+    _isci_baslat(_stderr_oku, (slot, proc), "ffmpeg-stderr")
+    if str(hedef).rstrip("/") == vds_rtmp_adresi().rstrip("/"):
+        print(
+            "[SOSYAL HAVUZ] video akisi basildi: %s" % vds_rtmp_adresi(),
+            flush=True,
+        )
     return proc
 
 
@@ -1077,9 +1177,9 @@ def _ortak_getir():
         if _ORTAK is not None and not _ORTAK["dur"].is_set():
             return _ORTAK
         ortak = {
-            "dur": threading.Event(),
-            "kilit": threading.Lock(),
-            "giris": queue.Queue(maxsize=12),
+            "dur": _yerel_olay(),
+            "kilit": _yerel_kilit(),
+            "giris": _Boru(12),
             "proc": None,
             "nesil": 0,
             "hedefler": {},
@@ -1087,7 +1187,7 @@ def _ortak_getir():
             "son_satir": "",
         }
         _ORTAK = ortak
-        threading.Thread(target=_ortak_giris_isci, args=(ortak,), daemon=True).start()
+        _isci_baslat(_ortak_giris_isci, (ortak,), "ffmpeg-kodlayici")
         return ortak
 
 
@@ -1194,12 +1294,12 @@ def _encoder_yaz(ortak, paket, baslik, mime):
                     ortak["nesil"] = int(ortak.get("nesil") or 0) + 1
                     nesil = ortak["nesil"]
                     yeni = True
-                    olay = threading.Event()
+                    olay = _yerel_olay()
                     ortak["stderr_bitti"] = olay
                     ortak["son_hata"] = ""
                     ortak["son_satir"] = ""
-                    threading.Thread(target=_cikis_isci, args=(ortak, proc, nesil), daemon=True).start()
-                    threading.Thread(target=_stderr_ortak, args=(ortak, proc, olay), daemon=True).start()
+                    _isci_baslat(_cikis_isci, (ortak, proc, nesil), "ffmpeg-cikis")
+                    _isci_baslat(_stderr_ortak, (ortak, proc, olay), "ffmpeg-stderr")
         elif proc is not None:
             nesil = ortak["nesil"]
         stdin = proc.stdin if proc is not None else None
@@ -1311,13 +1411,18 @@ def _kopya_yenile(ortak, kim, hedef):
         "id": kim,
         "hedef": hedef,
         "proc": proc,
-        "kuyruk": queue.Queue(maxsize=24),
-        "dur": threading.Event(),
+        "kuyruk": _Boru(24),
+        "dur": _yerel_olay(),
         "son_satir": "",
-        "stderr_bitti": threading.Event(),
+        "stderr_bitti": _yerel_olay(),
     }
-    threading.Thread(target=_stderr_kopya, args=(kopya, proc), daemon=True).start()
-    threading.Thread(target=_kopya_isci, args=(ortak, kopya), daemon=True).start()
+    _isci_baslat(_stderr_kopya, (kopya, proc), "ffmpeg-kopya-stderr")
+    _isci_baslat(_kopya_isci, (ortak, kopya), "ffmpeg-kopya")
+    if str(hedef).rstrip("/") == vds_rtmp_adresi().rstrip("/"):
+        print(
+            "[SOSYAL HAVUZ] video akisi basildi: %s" % vds_rtmp_adresi(),
+            flush=True,
+        )
     with ortak["kilit"]:
         if ortak["dur"].is_set() or ortak["hedefler"].get(kim) != hedef:
             _kopya_sonlandir(kopya)

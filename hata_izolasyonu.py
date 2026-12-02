@@ -14,7 +14,7 @@ def dis_sure():
 
 
 def arkaplanda(ad, fn, durum_yaz=None):
-    """İşi yeşil hatta bırakır. Çağıran istek beklemez."""
+    """İşi Gunicorn yeşil hattının dışında başlatır. Çağıran istek beklemez."""
 
     def _sar():
         try:
@@ -29,10 +29,9 @@ def arkaplanda(ad, fn, durum_yaz=None):
                     pass
 
     try:
-        import gevent
+        from gevent.monkey import get_original
 
-        gevent.spawn(_sar)
-        return
+        Thread = get_original("threading", "Thread")
     except Exception:
-        pass
-    threading.Thread(target=_sar, name="izolasyon-" + str(ad)[:48], daemon=True).start()
+        Thread = threading.Thread
+    Thread(target=_sar, name="izolasyon-" + str(ad)[:48], daemon=True).start()

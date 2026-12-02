@@ -15,7 +15,8 @@ worker_connections = 1000
 # 0: canlı sayaç sırasında işçi kendini yeniden başlatmaz.
 max_requests = 0
 max_requests_jitter = 250
-timeout = 120
+# Canlı yayın ve veritabanı yoklaması işçiyi 120 sn'de düşürmesin.
+timeout = 300
 graceful_timeout = 30
 keepalive = 5
 
@@ -40,10 +41,36 @@ if not getattr(monkey.patch_all, "_halic_tek", False):
 
 
 def post_fork(server, worker):
-    """Yamayı tekrarlama. ssl, urllib3 ve requests gerçek halleriyle yüklensin."""
+    """Yamayı tekrarlama. ssl, urllib3 ve requests gerçek halleriyle yüklensin.
+
+    psycogreen, uygulama modülünden önce uygulanır. pool_pre_ping SELECT 1
+    yeşil hatta kalır; yabancı iplik havuz kilidini beklemez.
+    """
     import requests  # noqa: F401
     import ssl  # noqa: F401
     import urllib3  # noqa: F401
 
+    try:
+        from psycogreen.gevent import patch_psycopg
+
+        patch_psycopg()
+        worker.log.info("psycogreen: pool_pre_ping gevent ile uyumlu")
+    except Exception as hata:
+        worker.log.warning("psycogreen atlandi: %s", hata)
+
     os.environ["GUNICORN_WORKER_PID"] = str(worker.pid)
-    worker.log.info("worker %s gevent yamasi tek sefer ssl=0", worker.pid)
+    worker.log.info("worker %s gevent yamasi tek sefer ssl=0 timeout=300", worker.pid)
+
+
+def post_worker_init(worker):
+    """İçe aktarma sırasında açılmış bağlantıları bırak.
+
+    pool_pre_ping, fork öncesi veya yama öncesi soketi yoklamasın.
+    """
+    try:
+        from app import db
+
+        db.engine.dispose()
+        worker.log.info("veritabani havuzu worker icinde sifirlandi pool_pre_ping=1")
+    except Exception as hata:
+        worker.log.warning("havuz sifirlama atlandi: %s", hata)

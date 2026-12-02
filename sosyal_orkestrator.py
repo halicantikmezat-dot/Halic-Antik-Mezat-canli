@@ -130,8 +130,54 @@ _DOSYA_AKTARILDI = False
 _HAVUZ_BAYRAGI = threading.local()
 
 
+def _yesil_hatta_mi():
+    try:
+        import gevent
+
+        return type(gevent.getcurrent()).__name__ == "Greenlet"
+    except Exception:
+        return False
+
+
+def _hubda_calistir(islem, zaman):
+    """Gerçek iplikteki sorguyu hub'a bırakır.
+
+    pool_pre_ping yabancı iplikte havuz kilidini almaz. Hub, psycogreen
+    sayesinde yoklama sırasında başka isteklere döner.
+    """
+    import gevent
+
+    try:
+        from gevent.monkey import get_original
+
+        Event = get_original("threading", "Event")
+    except Exception:
+        Event = threading.Event
+    kutu = {}
+    olay = Event()
+
+    def _is():
+        try:
+            kutu["sonuc"] = islem()
+        except Exception as hata:
+            kutu["hata"] = hata
+        finally:
+            olay.set()
+
+    try:
+        gevent.get_hub().loop.run_callback(_is)
+    except Exception:
+        return islem()
+    if not olay.wait(float(zaman)):
+        print("[SOSYAL ORKESTRATOR] zaman asimi", flush=True)
+        return None
+    if "hata" in kutu:
+        raise kutu["hata"]
+    return kutu.get("sonuc")
+
+
 def _hubu_bekletmeden(islem, zaman):
-    """Sorgu ve alt süreç hub'ı 120 sn kilitlemesin. İç içe çağrı aynı iplikte kalır."""
+    """Sorgu hub'ı 120 sn kilitlemesin. Havuz ping'i yeşil hatta kalır."""
     if getattr(_HAVUZ_BAYRAGI, "icinde", False):
         return islem()
 
@@ -142,23 +188,9 @@ def _hubu_bekletmeden(islem, zaman):
         finally:
             _HAVUZ_BAYRAGI.icinde = False
 
-    try:
-        import gevent
-
-        yesil = type(gevent.getcurrent()).__name__ == "Greenlet"
-    except Exception:
-        yesil = False
-    if not yesil:
+    if _yesil_hatta_mi():
         return _sar()
-    try:
-        return gevent.get_hub().threadpool.spawn(_sar).get(timeout=zaman)
-    except AttributeError:
-        return _sar()
-    except BaseException as hata:
-        if type(hata).__name__ == "Timeout":
-            print("[SOSYAL ORKESTRATOR] zaman asimi", flush=True)
-            return None
-        raise
+    return _hubda_calistir(_sar, zaman)
 
 
 def _slot_anahtar(platform, hedef):
@@ -280,7 +312,12 @@ def _db_hedef_yaz(kayit):
             except Exception as hata:
                 son = hata
                 _db_hedef_oturumu_geri_al()
-                time.sleep(0.2)
+                if _yesil_hatta_mi():
+                    import gevent
+
+                    gevent.sleep(0.2)
+                else:
+                    time.sleep(0.2)
         print(
             "[KALICILIK] sosyal_orkestrator_hedefler tabloya yazilamadi: %s" % son,
             flush=True,
@@ -297,7 +334,17 @@ def _db_hedef_yaz(kayit):
         finally:
             _HAVUZ_BAYRAGI.yaziyor = False
 
-    threading.Thread(target=_sar, name="orkestrator-hedef-yaz", daemon=True).start()
+    if _yesil_hatta_mi():
+        import gevent
+
+        gevent.spawn(_sar)
+        return
+    try:
+        import gevent
+
+        gevent.get_hub().loop.run_callback(_sar)
+    except Exception:
+        _sar()
 
 
 def _hedefleri_oku():

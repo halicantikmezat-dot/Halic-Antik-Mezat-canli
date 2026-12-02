@@ -601,6 +601,53 @@ def _komut_guncel(nesil):
         return int(_KOMUT_NESLI) == int(nesil or 0)
 
 
+def _os_isci(fn, ad):
+    """İşletim sistemi ipliği. Havuz kilidi tutan kod buraya konmaz."""
+
+    def _sar():
+        try:
+            fn()
+        except Exception as hata:
+            print(f"[CANLI YAYIN] {ad}: {hata}", flush=True)
+
+    try:
+        from gevent.monkey import get_original
+
+        Thread = get_original("threading", "Thread")
+    except Exception:
+        Thread = threading.Thread
+    Thread(target=_sar, name=ad, daemon=True).start()
+
+
+def _hub_isci(fn, ad):
+    """İstek dönsün. Dinleyici yeşil hatta kalsın; Chrome ve FFmpeg ayrı süreçtir."""
+
+    def _sar():
+        try:
+            fn()
+        except Exception as hata:
+            print(f"[CANLI YAYIN] {ad}: {hata}", flush=True)
+
+    try:
+        import gevent
+
+        gevent.spawn(_sar)
+    except Exception:
+        _os_isci(_sar, ad)
+
+
+def _kisa_nefes(saniye):
+    try:
+        import gevent
+
+        if type(gevent.getcurrent()).__name__ == "Greenlet":
+            gevent.sleep(saniye)
+            return
+    except Exception:
+        pass
+    time.sleep(saniye)
+
+
 def _baslat(veri):
     global _BASLAT_SURUYOR
     kod = _dukkan_kodu(veri.get("dukkan"))
@@ -651,7 +698,6 @@ def _baslat(veri):
             return paket
         _kalici_yaz(anlik)
         _olcum_sifirla()
-        import gevent
 
         def _dinleyici_baslat():
             if not _komut_guncel(nesil):
@@ -661,7 +707,7 @@ def _baslat(veri):
             except Exception as hata:
                 print(f"[CANLI YAYIN] dinleyici baslatilamadi: {hata}", flush=True)
 
-        gevent.spawn(_dinleyici_baslat)
+        _hub_isci(_dinleyici_baslat, "canli-dinleyici")
         _olay_yayinla(anlik)
         _otomasyon_sinyali(anlik)
         try:
@@ -688,8 +734,8 @@ def _baslat(veri):
                 except Exception as hata:
                     print(f"[RESTREAM] kapanis atlandi: {hata}", flush=True)
 
-            gevent.spawn(_dinleyici_kapat)
-            gevent.spawn(_restream_kapat)
+            _hub_isci(_dinleyici_kapat, "canli-dinleyici-kapat")
+            _restream_kapat()
             paket = herkese_acik_durum()
             paket["success"] = True
             paket["ayarlar"] = _ayarlar_paketi()
@@ -704,7 +750,7 @@ def _baslat(veri):
             except Exception as hata:
                 print(f"[RESTREAM] baslangic atlandi: {hata}", flush=True)
 
-        gevent.spawn(_restream_ac)
+        _restream_ac()
         paket = herkese_acik_durum()
         paket["success"] = True
         paket["ayarlar"] = _ayarlar_paketi()
@@ -744,7 +790,6 @@ def _durdur(veri):
         anlik = _damgali_anlik()
     try:
         _kalici_yaz(anlik)
-        import gevent
 
         def _dinleyici_kapat():
             if not _komut_guncel(nesil):
@@ -754,7 +799,7 @@ def _durdur(veri):
             except Exception as hata:
                 print(f"[CANLI YAYIN] dinleyici kapatilamadi: {hata}", flush=True)
 
-        gevent.spawn(_dinleyici_kapat)
+        _hub_isci(_dinleyici_kapat, "canli-dinleyici-kapat")
         try:
             _olay_yayinla(anlik)
         except Exception as hata:
@@ -763,16 +808,10 @@ def _durdur(veri):
             _otonom_pas_uygula(False)
         except Exception as hata:
             print(f"[CANLI YAYIN] otonom donusu atlandi: {hata}", flush=True)
-
-        def _restream_kapat():
-            if not _komut_guncel(nesil):
-                return
-            try:
-                _restream_kopru_durdur()
-            except Exception as hata:
-                print(f"[RESTREAM] kapanis atlandi: {hata}", flush=True)
-
-        gevent.spawn(_restream_kapat)
+        try:
+            _restream_kopru_durdur()
+        except Exception as hata:
+            print(f"[RESTREAM] kapanis atlandi: {hata}", flush=True)
     finally:
         _DURDUR_SURUYOR = False
         _DURDUR_AN = time.time()
@@ -812,10 +851,13 @@ def _ayar_kaydet(veri):
         anlik = _damgali_anlik()
     _kalici_yaz(anlik)
     if str(anlik.get("aktif_dukkan") or "") and not _anlik_bayat_mi(anlik):
-        try:
-            platform_dinleyici_baslat(anlik)
-        except Exception as hata:
-            print(f"[CANLI YAYIN] dinleyici guncellenemedi: {hata}", flush=True)
+        def _dinleyici_guncelle():
+            try:
+                platform_dinleyici_baslat(anlik)
+            except Exception as hata:
+                print(f"[CANLI YAYIN] dinleyici guncellenemedi: {hata}", flush=True)
+
+        _hub_isci(_dinleyici_guncelle, "canli-dinleyici")
         _olay_yayinla(anlik)
     try:
         _restream_istek_guncelle()
@@ -2010,12 +2052,11 @@ def _orkestratore_devret(kayit, nesil=None):
         eski = dict(_ORK_DEVIR)
     yeni = {}
     birak = {}
-    import gevent
 
     for ad, hedef, ham, hata_metin in _orkestrator_adaylari(kayit):
         if nesil is not None and not _komut_guncel(nesil):
             return
-        gevent.sleep(0.05)
+        _kisa_nefes(0.05)
         if nesil is not None and not _komut_guncel(nesil):
             return
         _dinleyici_yenile(ad, "", "", None)
