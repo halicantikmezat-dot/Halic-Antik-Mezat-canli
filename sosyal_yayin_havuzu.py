@@ -28,6 +28,9 @@ _KALICI_YAZ = None
 _ORTAK = None
 _ORTAK_KILIT = threading.Lock()
 _VARSAYILAN_VDS_RTMP = "rtmp://94.102.2.52:1935/live/yayin"
+_VDS_HOST = "94.102.2.52"
+_VDS_SOCKET_SANIYE = 4
+_VDS_RW_TIMEOUT = "4000000"
 
 
 def _yerel(modul, ad):
@@ -278,15 +281,19 @@ def _kod_argumanlari():
 
 def _flv_bayraklari(hedef):
     bayrak = ["-f", "flv", "-flvflags", "no_duration_filesize"]
+    zaman = _cikis_rw_timeout(hedef)
+    if zaman:
+        bayrak.extend(["-rw_timeout", zaman])
     if str(hedef).startswith("rtmps://"):
-        bayrak.extend(["-rw_timeout", "15000000", "-tls_verify", "0"])
+        bayrak.extend(["-tls_verify", "0"])
     bayrak.append(str(hedef))
     return bayrak
 
 
 def _kopya_cikis_bayraklari(hedef):
     """Her hedefin kendi RTMP zaman aşımı. Ortak kodlayıcıyı düşürmez."""
-    bayrak = ["-f", "flv", "-flvflags", "no_duration_filesize", "-rw_timeout", "15000000"]
+    zaman = _cikis_rw_timeout(hedef) or "15000000"
+    bayrak = ["-f", "flv", "-flvflags", "no_duration_filesize", "-rw_timeout", zaman]
     if str(hedef).startswith("rtmps://"):
         bayrak.extend(["-tls_verify", "0"])
     bayrak.append(str(hedef))
@@ -360,6 +367,29 @@ def vds_rtmp_adresi():
     if not _URL.fullmatch(url):
         return ""
     return url
+
+
+def _vds_hedefi_mi(url):
+    """Render'ın VDS köprüsüne giden RTMP adresi. Yalnız bu hedefe kısa soket süresi uygulanır."""
+    eslesen = _URL.fullmatch(str(url or "").strip())
+    if not eslesen:
+        return False
+    host = (eslesen.group(2) or "").lower()
+    if host == _VDS_HOST:
+        return True
+    kendi = _URL.fullmatch(vds_rtmp_adresi() or "")
+    if not kendi:
+        return False
+    return host == (kendi.group(2) or "").lower()
+
+
+def _cikis_rw_timeout(hedef):
+    """VDS soketi en fazla 4 saniye. Diğer RTMPS hedefler eski 15 saniye sınırında kalır."""
+    if _vds_hedefi_mi(hedef):
+        return _VDS_RW_TIMEOUT
+    if str(hedef).startswith("rtmps://"):
+        return "15000000"
+    return ""
 
 
 def _yayin_hedefleri():
@@ -569,7 +599,7 @@ def hesabi_ac(ad, url, anahtar):
         kim = bulunan["id"]
         hedef = _hedef_url(bulunan)
     if _YAYIN and hedef:
-        _slot_hazirla(kim, hedef)
+        _isci_baslat(lambda: _slot_hazirla(kim, hedef), name="ffmpeg-hazirla")
     return {"success": True, "mesaj": "Hesap yayına dahil edildi.", "hesaplar": liste()}
 
 
@@ -596,9 +626,9 @@ def hesabi_dahil_ad(ad, dahil):
         hedef = _hedef_url(bulunan)
         kim = bulunan["id"]
     if not secili and slot is not None:
-        _slot_sonlandir(slot)
+        _isci_baslat(lambda: _slot_sonlandir(slot), name="ffmpeg-kapat")
     elif secili and _YAYIN and hedef:
-        _slot_hazirla(kim, hedef)
+        _isci_baslat(lambda: _slot_hazirla(kim, hedef), name="ffmpeg-hazirla")
     return {"success": True, "mesaj": "Yayın seçimi kaydedildi.", "hesaplar": liste()}
 
 
@@ -621,13 +651,18 @@ def _guncelle(kim, anahtar):
             return {"success": False, "mesaj": "Hesap bulunamadı."}
         _yaz(hesaplar)
         slot = _SLOTLAR.get(kim)
+        hedef = _hedef_url(bulunan)
+        yayinda = bool(_YAYIN and bulunan.get("dahil"))
     if slot is not None:
-        with slot["kilit"]:
-            slot["hedef"] = _hedef_url(bulunan)
-            slot["nesil"] = slot.get("nesil", 0) + 1
-            slot["durum"] = "bekliyor" if _YAYIN and bulunan.get("dahil") else "pasif"
-            slot["hata"] = ""
-            _proc_birak(slot)
+        def _slotu_yenile():
+            with slot["kilit"]:
+                slot["hedef"] = hedef
+                slot["nesil"] = slot.get("nesil", 0) + 1
+                slot["durum"] = "bekliyor" if yayinda else "pasif"
+                slot["hata"] = ""
+                _proc_birak(slot)
+
+        _isci_baslat(_slotu_yenile, name="ffmpeg-guncelle")
     return {"success": True, "mesaj": "Yayın anahtarı güncellendi.", "hesaplar": liste()}
 
 
@@ -643,7 +678,7 @@ def _sil(kim):
         _yaz(kalan)
         slot = _SLOTLAR.pop(kim, None)
     if slot is not None:
-        _slot_sonlandir(slot)
+        _isci_baslat(lambda: _slot_sonlandir(slot), name="ffmpeg-kapat")
     return {"success": True, "mesaj": "Hesap silindi.", "hesaplar": liste()}
 
 
@@ -666,10 +701,12 @@ def _dahil(kim, ham):
         slot = _SLOTLAR.get(kim)
         if not secili and slot is not None:
             _SLOTLAR.pop(kim, None)
+        kimlik = bulunan["id"]
+        hedef = _hedef_url(bulunan)
     if not secili and slot is not None:
-        _slot_sonlandir(slot)
+        _isci_baslat(lambda: _slot_sonlandir(slot), name="ffmpeg-kapat")
     elif secili and _YAYIN:
-        _slot_hazirla(bulunan["id"], _hedef_url(bulunan))
+        _isci_baslat(lambda: _slot_hazirla(kimlik, hedef), name="ffmpeg-hazirla")
     return {"success": True, "mesaj": "Yayın seçimi kaydedildi.", "hesaplar": liste()}
 
 
@@ -767,12 +804,21 @@ def _slot_yaz(slot, paket, baslik, mime):
     on_ek = b""
     stdin = None
     proc = None
+    acilacak = False
+    hedef = ""
     with slot["kilit"]:
         if slot.get("ortak") or slot["dur"].is_set():
             return
         nesil = slot.get("nesil", 0)
         proc = slot.get("proc")
-        if proc is not None and _proc_poll(proc) is not None:
+        hedef = slot.get("hedef") or ""
+    oldu = _proc_poll(proc) if proc is not None else None
+    with slot["kilit"]:
+        if slot.get("ortak") or slot["dur"].is_set():
+            return
+        if slot.get("proc") is not proc or slot.get("nesil", 0) != nesil:
+            return
+        if proc is not None and oldu is not None:
             slot["proc"] = None
             kapanan = proc
             proc = None
@@ -801,16 +847,23 @@ def _slot_yaz(slot, paket, baslik, mime):
             else:
                 mime = mime_norm(mime, paket)
             if not dustu:
-                proc = _surec_ac(slot.get("hedef") or "", mime, slot)
-                if proc is None:
-                    _hata_kilit_icinde(slot, "FFmpeg açılamadı")
-                    dustu = True
-                else:
-                    slot["proc"] = proc
+                acilacak = True
         if proc is not None:
             stdin = proc.stdin
     if kapanan is not None:
         _proc_kapat(kapanan)
+    if acilacak:
+        proc = _surec_ac(hedef, mime, slot)
+        with slot["kilit"]:
+            if slot["dur"].is_set() or slot.get("nesil") != nesil or slot.get("proc") is not None:
+                if proc is not None:
+                    _proc_kapat(proc)
+                return
+            if proc is None:
+                _hata_kilit_icinde(slot, "FFmpeg açılamadı")
+                return
+            slot["proc"] = proc
+            stdin = proc.stdin
     if dustu or stdin is None:
         return
     try:
@@ -959,8 +1012,8 @@ def _stdin_yaz_havuz(stdin, veri, zaman_asimi):
             _STDIN_YAZILIYOR.pop(anahtar, None)
 
     try:
-        gevent.get_hub().threadpool.spawn(_is)
-        sonuc = kutu.get(timeout=zaman_asimi)
+        _isci_baslat(_is, name="ffmpeg-stdin")
+        sonuc = kutu.get(timeout=min(_VDS_SOCKET_SANIYE, float(zaman_asimi)))
     except Exception as hata:
         if type(hata).__name__ == "Timeout":
             return False
@@ -970,19 +1023,57 @@ def _stdin_yaz_havuz(stdin, veri, zaman_asimi):
     return True
 
 
-def _yesilde_calistir(islem, zaman, etiket):
-    """Yeşil hat üzerinde hub'ı kilitlemez. Süre dolunca None döner."""
-    if not _yesil_hatta_mi():
-        return islem()
-    import gevent
+def _thread_ile(islem, zaman, etiket):
+    """Popen ve poll hub havuzuna girmez. Takılırsa en fazla 4 saniye beklenir."""
+    kutu = {}
 
+    def _sar():
+        try:
+            kutu["sonuc"] = islem()
+        except BaseException as hata:
+            kutu["hata"] = hata
+
+    isci = _isci_baslat(_sar, name="ffmpeg-sure")
+    isci.join(min(_VDS_SOCKET_SANIYE, max(0.05, float(zaman))))
+    if "hata" in kutu:
+        raise kutu["hata"]
+    if "sonuc" not in kutu:
+        print("[SOSYAL HAVUZ] %s zaman asimi" % etiket, flush=True)
+        return None
+    return kutu["sonuc"]
+
+
+def _yesilde_calistir(islem, zaman, etiket):
+    """Yeşil hat hub threadpool'unu doldurmaz. Süre dolunca None döner."""
+    sure = min(_VDS_SOCKET_SANIYE, max(0.05, float(zaman)))
+    if not _yesil_hatta_mi():
+        return _thread_ile(islem, sure, etiket)
     try:
-        return gevent.get_hub().threadpool.spawn(islem).get(timeout=zaman)
+        import gevent
+        from gevent.event import AsyncResult
+    except Exception:
+        _isci_baslat(lambda: _thread_ile(islem, sure, etiket), name="ffmpeg-arkaplan")
+        print("[SOSYAL HAVUZ] %s ana istekte beklenmedi" % etiket, flush=True)
+        return None
+    kutu = AsyncResult()
+
+    def _sar():
+        try:
+            kutu.set(("tamam", islem()))
+        except BaseException as hata:
+            kutu.set(("hata", hata))
+
+    _isci_baslat(_sar, name="ffmpeg-sure")
+    try:
+        durum, sonuc = kutu.get(timeout=sure)
     except BaseException as hata:
         if type(hata).__name__ == "Timeout":
             print("[SOSYAL HAVUZ] %s zaman asimi" % etiket, flush=True)
             return None
         raise
+    if durum == "hata":
+        raise sonuc
+    return sonuc
 
 
 def _orijinal_popen():
@@ -1033,9 +1124,13 @@ def _proc_sinyal(proc, adim):
 
 
 def popen_sureli(komut, ayar, zaman=3):
-    """ffmpeg açılışı en fazla birkaç saniye. Hub 120 sn beklemez."""
+    """ffmpeg açılışı en fazla 4 saniye. İstek yeşil hattı ve hub havuzu beklemez."""
     Popen = _orijinal_popen()
-    return _yesilde_calistir(lambda: Popen(komut, **ayar), zaman, "ffmpeg acilisi")
+    return _yesilde_calistir(
+        lambda: Popen(komut, **ayar),
+        min(_VDS_SOCKET_SANIYE, float(zaman)),
+        "ffmpeg acilisi",
+    )
 
 
 def _sureci_dogrudan_kapat(proc):
@@ -1248,7 +1343,7 @@ def _encoder_yaz(ortak, paket, baslik, mime):
     if baslik and not medya_basligi_mi(paket, mime):
         with ortak["kilit"]:
             proc = ortak.get("proc")
-            calisiyor = proc is not None and _proc_poll(proc) is None
+        calisiyor = proc is not None and _proc_poll(proc) is None
         if not calisiyor:
             _ortak_hedef_durumu(ortak, "bekliyor", "")
         return
@@ -1264,11 +1359,17 @@ def _encoder_yaz(ortak, paket, baslik, mime):
     yeni = False
     nesil = 0
     metin = "Kodlayıcı koptu"
+    stdin = None
+    acilacak = False
     with ortak["kilit"]:
         if ortak["dur"].is_set():
             return
         proc = ortak.get("proc")
-        if proc is not None and _proc_poll(proc) is not None:
+    dustu = proc is not None and _proc_poll(proc) is not None
+    with ortak["kilit"]:
+        if ortak["dur"].is_set() or ortak.get("proc") is not proc:
+            return
+        if dustu:
             ortak["proc"] = None
             kapanan = proc
             proc = None
@@ -1296,23 +1397,32 @@ def _encoder_yaz(ortak, paket, baslik, mime):
                 if ortak["kopyalar"]:
                     eski_kopyalar.extend(list(ortak["kopyalar"].values()))
                     ortak["kopyalar"].clear()
-                proc = _encoder_ac(mime)
-                if proc is None:
-                    durdu = "acilamadi"
-                else:
-                    ortak["proc"] = proc
-                    ortak["nesil"] = int(ortak.get("nesil") or 0) + 1
-                    nesil = ortak["nesil"]
-                    yeni = True
-                    olay = _yerel_olay()
-                    ortak["stderr_bitti"] = olay
-                    ortak["son_hata"] = ""
-                    ortak["son_satir"] = ""
-                    _isci_baslat(_cikis_isci, (ortak, proc, nesil), "ffmpeg-cikis")
-                    _isci_baslat(_stderr_ortak, (ortak, proc, olay), "ffmpeg-stderr")
+                acilacak = True
         elif proc is not None:
             nesil = ortak["nesil"]
-        stdin = proc.stdin if proc is not None else None
+            stdin = proc.stdin
+    if acilacak:
+        proc = _encoder_ac(mime)
+        with ortak["kilit"]:
+            if ortak["dur"].is_set() or ortak.get("proc") is not None:
+                if proc is not None:
+                    _proc_kapat(proc)
+                proc = None
+                durdu = "bekliyor"
+            elif proc is None:
+                durdu = "acilamadi"
+            else:
+                ortak["proc"] = proc
+                ortak["nesil"] = int(ortak.get("nesil") or 0) + 1
+                nesil = ortak["nesil"]
+                yeni = True
+                olay = _yerel_olay()
+                ortak["stderr_bitti"] = olay
+                ortak["son_hata"] = ""
+                ortak["son_satir"] = ""
+                stdin = proc.stdin
+                _isci_baslat(_cikis_isci, (ortak, proc, nesil), "ffmpeg-cikis")
+                _isci_baslat(_stderr_ortak, (ortak, proc, olay), "ffmpeg-stderr")
     if kapanan is not None:
         _proc_kapat(kapanan)
     for kopya in eski_kopyalar:

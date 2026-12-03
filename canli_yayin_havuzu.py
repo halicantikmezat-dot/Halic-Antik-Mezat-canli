@@ -239,7 +239,7 @@ def bagla(
         print(f"[CANLI YAYIN] dinleyici acilisi atlandi: {hata}", flush=True)
     gevent.sleep(0.05)
     try:
-        _restream_istek_guncelle()
+        _os_isci(_restream_istek_guncelle, "yayin-acilis")
     except Exception as hata:
         print(f"[RESTREAM] acilis atlandi: {hata}", flush=True)
     gevent.sleep(0.05)
@@ -735,7 +735,7 @@ def _baslat(veri):
                     print(f"[RESTREAM] kapanis atlandi: {hata}", flush=True)
 
             _hub_isci(_dinleyici_kapat, "canli-dinleyici-kapat")
-            _restream_kapat()
+            _os_isci(_restream_kapat, "yayin-kapat")
             paket = herkese_acik_durum()
             paket["success"] = True
             paket["ayarlar"] = _ayarlar_paketi()
@@ -750,7 +750,7 @@ def _baslat(veri):
             except Exception as hata:
                 print(f"[RESTREAM] baslangic atlandi: {hata}", flush=True)
 
-        _restream_ac()
+        _os_isci(_restream_ac, "yayin-tetik")
         paket = herkese_acik_durum()
         paket["success"] = True
         paket["ayarlar"] = _ayarlar_paketi()
@@ -809,7 +809,7 @@ def _durdur(veri):
         except Exception as hata:
             print(f"[CANLI YAYIN] otonom donusu atlandi: {hata}", flush=True)
         try:
-            _restream_kopru_durdur()
+            _os_isci(_restream_kopru_durdur, "yayin-kapat")
         except Exception as hata:
             print(f"[RESTREAM] kapanis atlandi: {hata}", flush=True)
     finally:
@@ -860,7 +860,7 @@ def _ayar_kaydet(veri):
         _hub_isci(_dinleyici_guncelle, "canli-dinleyici")
         _olay_yayinla(anlik)
     try:
-        _restream_istek_guncelle()
+        _os_isci(_restream_istek_guncelle, "yayin-ayar")
     except Exception as hata:
         print(f"[RESTREAM] ayar atlandi: {hata}", flush=True)
     paket = herkese_acik_durum()
@@ -3981,6 +3981,7 @@ def _push_dagit(kayit):
 _RESTREAM_KILIT = threading.RLock()
 _RESTREAM_PROC = None
 _RESTREAM_ISTEK = False
+_RESTREAM_ACILIYOR = False
 _RESTREAM_HEDEF = ""
 _RESTREAM_SON_HATA = ""
 _RESTREAM_BASLIK = b""
@@ -4125,10 +4126,11 @@ def _restream_proc_kapat(proc):
 
 
 def _restream_sureci_kapat():
-    global _RESTREAM_PROC
+    global _RESTREAM_PROC, _RESTREAM_ACILIYOR
     with _RESTREAM_KILIT:
         proc = _RESTREAM_PROC
         _RESTREAM_PROC = None
+        _RESTREAM_ACILIYOR = False
     _restream_proc_kapat(proc)
 
 
@@ -4252,8 +4254,50 @@ def _restream_stdin_yaz(stdin, paket):
     return _stdin_yaz(stdin, paket)
 
 
+def _restream_arkada_baslat(hedef, paket, mime, on_ek):
+    """FFmpeg açılışı istek yeşil hattının dışında biter."""
+    global _RESTREAM_PROC, _RESTREAM_ACILIYOR
+    proc = None
+    try:
+        proc = _restream_surec_ac(hedef, mime)
+        with _RESTREAM_KILIT:
+            if (
+                not _RESTREAM_ISTEK
+                or _RESTREAM_HEDEF != hedef
+                or _RESTREAM_PROC is not None
+                or proc is None
+            ):
+                birak = proc
+                proc = None
+            else:
+                _RESTREAM_PROC = proc
+                birak = None
+            stdin = proc.stdin if proc is not None else None
+        if birak is not None:
+            _restream_proc_kapat(birak)
+        if stdin is None:
+            if not _restream_hata_oku():
+                _restream_hata_yaz("FFmpeg acilamadi. OBS ile gonderin.")
+            return
+        try:
+            if on_ek and not _restream_stdin_yaz(stdin, on_ek):
+                return
+            _restream_stdin_yaz(stdin, paket)
+        except Exception:
+            with _RESTREAM_KILIT:
+                if _RESTREAM_PROC is proc:
+                    _RESTREAM_PROC = None
+            try:
+                proc.kill()
+            except Exception:
+                pass
+    finally:
+        with _RESTREAM_KILIT:
+            _RESTREAM_ACILIYOR = False
+
+
 def _restream_yaz(hedef, paket, baslik, mime):
-    global _RESTREAM_PROC, _RESTREAM_BASLIK, _RESTREAM_MIME
+    global _RESTREAM_PROC, _RESTREAM_BASLIK, _RESTREAM_MIME, _RESTREAM_ACILIYOR
     if baslik and not _restream_baslik_mi(paket, mime):
         return "bekliyor"
     eski = None
@@ -4261,6 +4305,7 @@ def _restream_yaz(hedef, paket, baslik, mime):
     stdin = None
     proc = None
     on_ek = b""
+    arkaplan = None
     with _RESTREAM_KILIT:
         if baslik and _restream_baslik_mi(paket, mime):
             _RESTREAM_BASLIK = bytes(paket)
@@ -4269,7 +4314,22 @@ def _restream_yaz(hedef, paket, baslik, mime):
             erken = False
         else:
             proc = _RESTREAM_PROC
-            if proc is not None and proc.poll() is not None:
+    dustu = False
+    if proc is not None and erken is None:
+        try:
+            from sosyal_yayin_havuzu import _proc_poll
+
+            dustu = _proc_poll(proc) is not None
+        except Exception:
+            dustu = True
+    with _RESTREAM_KILIT:
+        if erken is None and (not _RESTREAM_ISTEK or _RESTREAM_HEDEF != hedef):
+            erken = False
+        elif erken is None:
+            if _RESTREAM_PROC is not proc:
+                proc = _RESTREAM_PROC
+                dustu = False
+            if proc is not None and dustu:
                 _RESTREAM_PROC = None
                 eski = proc
                 proc = None
@@ -4277,23 +4337,37 @@ def _restream_yaz(hedef, paket, baslik, mime):
                 _RESTREAM_PROC = None
                 eski = proc
                 proc = None
-            if erken is None and proc is None:
-                if baslik and _restream_baslik_mi(paket, mime):
-                    proc = _restream_surec_ac(hedef, _restream_mime(mime, paket))
+            if proc is None:
+                if _RESTREAM_ACILIYOR:
+                    erken = "bekliyor"
+                elif baslik and _restream_baslik_mi(paket, mime):
+                    _RESTREAM_ACILIYOR = True
+                    arkaplan = (hedef, bytes(paket), _restream_mime(mime, paket), b"")
+                    erken = "bekliyor"
                 elif _restream_baslik_mi(_RESTREAM_BASLIK, _RESTREAM_MIME):
-                    on_ek = _RESTREAM_BASLIK
-                    proc = _restream_surec_ac(hedef, _restream_mime(mime or _RESTREAM_MIME, on_ek))
+                    on_ek = bytes(_RESTREAM_BASLIK)
+                    _RESTREAM_ACILIYOR = True
+                    arkaplan = (
+                        hedef,
+                        bytes(paket),
+                        _restream_mime(mime or _RESTREAM_MIME, on_ek),
+                        on_ek,
+                    )
+                    erken = "bekliyor"
                 else:
                     erken = "bekliyor"
-                if erken is None:
-                    _RESTREAM_PROC = proc
-            if erken is None and (proc is None or proc.stdin is None):
+            elif proc.stdin is None:
                 if not _restream_hata_oku():
                     _restream_hata_yaz("FFmpeg acilamadi. OBS ile gonderin.")
                 erken = False
-            elif erken is None:
+            else:
                 stdin = proc.stdin
     _restream_proc_kapat(eski)
+    if arkaplan is not None:
+        def _ac(islem=arkaplan):
+            _restream_arkada_baslat(*islem)
+
+        _os_isci(_ac, "restream-ffmpeg")
     if erken is not None:
         return erken
     try:
