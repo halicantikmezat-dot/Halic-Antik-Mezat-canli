@@ -267,8 +267,12 @@
         let kazanan = (data && data.kazanan && data.kazanan !== "Yok") ? ` (${data.kazanan})` : '';
         sayacEl.innerText = `🔨 SATILDI!${kazanan}`;
         sayacEl.style.color = "#10b981";
-        fiyatEl.innerText = "0 TL";
-        lotEl.innerText = "LOT #000 - MEZAT BEKLENİYOR";
+        if (data && data.fiyat != null && Number(data.fiyat) > 0) {
+            fiyatEl.innerText = paraFormatla(data.fiyat);
+        }
+        if (kazananEl && data && data.kazanan && data.kazanan !== "Yok") {
+            kazananEl.innerText = `Kazanan: ${data.kazanan}`;
+        }
     });
 
     socket.on("urun_satildi_erken", function (data) {

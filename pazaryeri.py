@@ -502,9 +502,81 @@ def register_routes(app, db, admin_required_decorator):
     def pazaryeri_paneli():
         return render_template_string(PAZARYERI_HTML)
 
+    def _tedarikci_havuzunu_esitle():
+        try:
+            hesap_rows = (
+                db.session.execute(
+                    text("SELECT ad_soyad, telefon, iban FROM tedarikci_hesaplari ORDER BY id DESC")
+                )
+                .mappings()
+                .all()
+            )
+        except Exception:
+            return
+        try:
+            mevcut_rows = (
+                db.session.execute(text("SELECT id, telefon, ad_soyad FROM tedarikci"))
+                .mappings()
+                .all()
+            )
+            mevcut_tel = {
+                "".join(c for c in str(r.get("telefon") or "") if c.isdigit())[-10:]
+                for r in mevcut_rows
+                if r.get("telefon")
+            }
+            degisti = False
+            for h in hesap_rows:
+                tel = str(h.get("telefon") or "").strip()
+                anahtar = "".join(c for c in tel if c.isdigit())[-10:]
+                ad = str(h.get("ad_soyad") or "").strip() or "Tedarikçi"
+                if not anahtar or anahtar in mevcut_tel:
+                    continue
+                db.session.execute(
+                    text(
+                        "INSERT INTO tedarikci (ad_soyad, telefon, iban, komisyon_orani) "
+                        "VALUES (:ad, :tel, :iban, 20.0)"
+                    ),
+                    {"ad": ad, "tel": tel, "iban": str(h.get("iban") or "").strip()},
+                )
+                mevcut_tel.add(anahtar)
+                degisti = True
+            if degisti:
+                db.session.commit()
+        except Exception:
+            db.session.rollback()
+
+    def _tedarikci_urun_durum_senkronla(urun_id, durum=None, takip=None):
+        try:
+            satir = db.session.execute(
+                text("SELECT kaynak_tipi FROM urun WHERE id = :id"),
+                {"id": urun_id},
+            ).first()
+            kaynak = str(satir[0] or "") if satir else ""
+            if not kaynak.startswith("tedarikci:"):
+                return
+            t_id = int(kaynak.split(":", 1)[1])
+            if takip is not None:
+                db.session.execute(
+                    text("UPDATE tedarikci_urunleri SET kargo_takip_no = :takip WHERE id = :tid"),
+                    {"takip": str(takip or ""), "tid": t_id},
+                )
+            if durum == "Kargolandi":
+                db.session.execute(
+                    text("UPDATE tedarikci_urunleri SET durum = 'kargoda' WHERE id = :tid"),
+                    {"tid": t_id},
+                )
+            elif durum == "Teslim_Edildi":
+                db.session.execute(
+                    text("UPDATE tedarikci_urunleri SET durum = 'teslim' WHERE id = :tid"),
+                    {"tid": t_id},
+                )
+        except Exception:
+            pass
+
     @pazaryeri_bp.route("/api/veriler", methods=["GET"])
     @admin_required_decorator
     def pazaryeri_verileri():
+        _tedarikci_havuzunu_esitle()
         t_rows = (
             db.session.execute(
                 text(
@@ -615,18 +687,46 @@ def register_routes(app, db, admin_required_decorator):
     @admin_required_decorator
     def api_tedarikci_ekle():
         v = request.json or {}
+        ad = str(v.get("ad_soyad", "")).strip()
+        tel = str(v.get("telefon", "")).strip()
+        iban = str(v.get("iban", "")).strip()
+        kom = float(v.get("komisyon") or 15.0)
         db.session.execute(
             text("""
                 INSERT INTO tedarikci (ad_soyad, telefon, iban, komisyon_orani)
                 VALUES (:ad, :tel, :iban, :komisyon)
             """),
-            {
-                "ad": str(v.get("ad_soyad", "")).strip(),
-                "tel": str(v.get("telefon", "")).strip(),
-                "iban": str(v.get("iban", "")).strip(),
-                "komisyon": float(v.get("komisyon") or 15.0),
-            },
+            {"ad": ad, "tel": tel, "iban": iban, "komisyon": kom},
         )
+        try:
+            import hashlib
+            import secrets
+
+            rakam = "".join(c for c in tel if c.isdigit())
+            norm_tel = rakam[-10:] if len(rakam) >= 10 else rakam
+            if norm_tel:
+                var = db.session.execute(
+                    text("SELECT id FROM tedarikci_hesaplari WHERE telefon = :tel LIMIT 1"),
+                    {"tel": "0" + norm_tel if len(norm_tel) == 10 else norm_tel},
+                ).first()
+                if var is None:
+                    tuz = secrets.token_hex(8)
+                    pin = f"{secrets.randbelow(1000000):06d}"
+                    ozet = tuz + "$" + hashlib.sha256((tuz + ":" + pin).encode("utf-8")).hexdigest()
+                    db.session.execute(
+                        text(
+                            "INSERT INTO tedarikci_hesaplari (telefon, pin_hash, ad_soyad, iban, askida) "
+                            "VALUES (:tel, :pin, :ad, :iban, FALSE)"
+                        ),
+                        {
+                            "tel": "0" + norm_tel if len(norm_tel) == 10 else norm_tel,
+                            "pin": ozet,
+                            "ad": ad,
+                            "iban": iban,
+                        },
+                    )
+        except Exception:
+            pass
         db.session.commit()
         return jsonify({"success": True})
 
@@ -638,6 +738,7 @@ def register_routes(app, db, admin_required_decorator):
             text("UPDATE urun SET siparis_durumu = :durum WHERE id = :urun_id"),
             {"durum": v.get("durum"), "urun_id": v.get("urun_id")},
         )
+        _tedarikci_urun_durum_senkronla(v.get("urun_id"), durum=v.get("durum"))
         db.session.commit()
         return jsonify({"success": True})
 
@@ -649,6 +750,7 @@ def register_routes(app, db, admin_required_decorator):
             text("UPDATE urun SET kargo_takip_no = :takip WHERE id = :urun_id"),
             {"takip": v.get("kargo_takip_no"), "urun_id": v.get("urun_id")},
         )
+        _tedarikci_urun_durum_senkronla(v.get("urun_id"), takip=v.get("kargo_takip_no"))
         db.session.commit()
         return jsonify({"success": True})
 
@@ -666,6 +768,11 @@ def register_routes(app, db, admin_required_decorator):
                 "takip": v.get("kargo_takip_no") or "",
                 "urun_id": v.get("urun_id"),
             },
+        )
+        _tedarikci_urun_durum_senkronla(
+            v.get("urun_id"),
+            durum=v.get("durum") or "Odeme_Bekliyor",
+            takip=v.get("kargo_takip_no") or "",
         )
         db.session.commit()
         return jsonify({"success": True})

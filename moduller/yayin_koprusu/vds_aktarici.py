@@ -68,12 +68,14 @@ def _birlesik_rtmp_url(url, anahtar):
 
 
 def _tum_aktif_vds_hedefleri():
-    """Hem yayin_hedefleri hem D.BELLEK['kanallar'] üzerinden birleşik VDS listesi üretir."""
+    """Hem yayin_hedefleri hem D.BELLEK['kanallar'] hem de Restream ayarları üzerinden birleşik VDS listesi üretir."""
     sonuc = YH.vds_icin_hedefler(yalniz_dahil=True)
     mevcut_adresler = {_hedef_adresi(h) for h in sonuc if _hedef_adresi(h)}
 
     with D.KILIT:
         kanallar = dict(D.BELLEK.get("kanallar") or {})
+        restream_url = str(D.BELLEK.get("restream_rtmp_url") or "").strip()
+        restream_key = str(D.BELLEK.get("restream_stream_key") or "").strip()
 
     for kod, veri in list(kanallar.items()):
         birlesik = ""
@@ -102,6 +104,25 @@ def _tum_aktif_vds_hedefleri():
                 "rtmp_birlesik": birlesik,
                 "tls_verify": not tls_yok,
                 "ffmpeg_args": (["-tls_verify", "0"] if tls_yok else []) + ["-c", "copy", "-f", "flv", birlesik],
+            }
+        )
+
+    restream_hedef = D.restream_hedef(restream_url, restream_key)
+    if restream_hedef and restream_hedef not in mevcut_adresler:
+        mevcut_adresler.add(restream_hedef)
+        tls_yok = restream_hedef.lower().startswith("rtmps://")
+        sonuc.append(
+            {
+                "id": "restream",
+                "platform": "restream",
+                "ad": "Restream",
+                "rtmp_url": restream_url,
+                "stream_key": restream_key,
+                "hedef_url": restream_hedef,
+                "url": restream_hedef,
+                "rtmp_birlesik": restream_hedef,
+                "tls_verify": not tls_yok,
+                "ffmpeg_args": (["-tls_verify", "0"] if tls_yok else []) + ["-c", "copy", "-f", "flv", restream_hedef],
             }
         )
     return sonuc

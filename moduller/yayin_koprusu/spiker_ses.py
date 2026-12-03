@@ -292,6 +292,14 @@ def _tts_uret(metin):
             veri = None
         if veri:
             return veri, "openai"
+    if (getattr(Config, "ELEVENLABS_API_KEY", "") or "").strip():
+        try:
+            veri = _havuzda_calistir(lambda: _elevenlabs_mp3(soylenen), 18)
+        except Exception as hata:
+            print(f"[SES HATA] ElevenLabs akış: {hata}", flush=True)
+            veri = None
+        if veri:
+            return veri, "elevenlabs"
     try:
         veri = _havuzda_calistir(lambda: _edge_tts_yedek(soylenen), 50)
     except Exception:
@@ -309,7 +317,7 @@ def api_tts():
     if not temiz:
         return jsonify({"success": False, "mesaj": "Metin boş."}), 400
     mp3, motor = _tts_uret(temiz)
-    if not mp3 or motor not in ("openai", "edge"):
+    if not mp3 or motor not in ("openai", "elevenlabs", "edge"):
         return jsonify({"success": False, "mesaj": "Ses üretilemedi."}), 503
     yanit = Response(mp3, mimetype="audio/mpeg")
     yanit.headers["X-TTS-Engine"] = motor

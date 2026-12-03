@@ -2075,8 +2075,7 @@
         if (Object.prototype.hasOwnProperty.call(otonomDurumlari, kod)) {
             otonomButonlariniCiz(!!otonomDurumlari[kod]);
         }
-        const sid = (socket && socket.id) ? ("&sid=" + encodeURIComponent(socket.id)) : "";
-        fetch("/canli-durum?dukkan=" + encodeURIComponent(kod) + sid)
+        fetch("/canli-durum?dukkan=" + encodeURIComponent(kod), { cache: "no-store" })
             .then(function (r) { return r.json(); })
             .then(function (data) {
                 if (!data || kod !== seciliDukkan) return;
@@ -6323,8 +6322,20 @@
 
     function smsGonderDetayli(musteri, tutar, urunlerMetniEncoded) {
         playClickSound();
-        let urunler = decodeURIComponent(urunlerMetniEncoded);
-        alert(`📱 [SMS Gönderildi]\n\nSayın ${musteri},\nHAMİDOCANLI'tan kazandığınız ürünler:\n${urunler}\nToplam Tutar: ${tutar} TL.`);
+        let urunler = decodeURIComponent(urunlerMetniEncoded || "");
+        fetch('/admin/sms-gonder', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+                musteri_adi: musteri,
+                tutar: tutar,
+                urunler_metni: urunler
+            })
+        }).then(function (r) { return r.json(); }).then(function (res) {
+            alert((res && res.mesaj) || "Bildirim işlendi.");
+        }).catch(function () {
+            alert("Bildirim servisiyle bağlantı kurulamadı.");
+        });
     }
 
     function sikayetleriGetir() {

@@ -581,8 +581,8 @@ def veritabani_tablolari_onar():
                 except Exception:
                     db.session.rollback()
             for upd in (
-                "UPDATE kullanici SET is_verified = 1 WHERE onayli_mi = 1",
-                "UPDATE kullanici SET is_banned = 1 WHERE durum = 'engellendi'",
+                "UPDATE kullanici SET is_verified = TRUE WHERE onayli_mi = TRUE",
+                "UPDATE kullanici SET is_banned = TRUE WHERE durum = 'engellendi'",
             ):
                 try:
                     db.session.execute(text(upd))

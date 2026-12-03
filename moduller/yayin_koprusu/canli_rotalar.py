@@ -144,9 +144,6 @@ def canli_durum():
     dukkan = dukkan_dogrula(request.args.get("dukkan", "diger"))
     try:
         paket = _sahne_durumu_paketi(dukkan)
-        sid = str(request.args.get("sid") or "").strip()
-        if sid:
-            socketio.emit("sahne_durumu", paket, room=sid)
         aktif_urun_obj = paket.get("aktif_urun")
         return jsonify({
             "dukkan": dukkan,
@@ -274,12 +271,16 @@ def chat_mesaj_gonder():
         dukkan = dukkan_dogrula(veri.get("dukkan"))
     else:
         dukkan = _aktif_yayin_dukkani() or "gumus"
-    kullanici_id_raw = (
-        veri.get("kullanici_id")
-        or veri.get("musteri_id")
-        or session.get("kullanici_id")
-        or session.get("musteri_id")
-    )
+    platform = str(veri.get("platform", "Web") or "Web").strip()
+    if platform.lower() in ("web", ""):
+        kullanici_id_raw = (
+            veri.get("kullanici_id")
+            or veri.get("musteri_id")
+            or session.get("kullanici_id")
+            or session.get("musteri_id")
+        )
+    else:
+        kullanici_id_raw = veri.get("kullanici_id") or veri.get("musteri_id")
     kullanici_id = None
     if kullanici_id_raw not in (None, "", "null"):
         try:
@@ -288,7 +289,6 @@ def chat_mesaj_gonder():
             kullanici_id = None
     kullanici = (veri.get("kullanici") or veri.get("username") or veri.get("user") or "Ziyaretçi").strip()
     mesaj = (veri.get("mesaj") or veri.get("message") or veri.get("comment") or "").strip()
-    platform = veri.get("platform", "Web")
 
     if not mesaj:
         return jsonify({"success": False, "mesaj": "Boş mesaj gönderilemez."}), 400
@@ -315,12 +315,6 @@ def chat_mesaj_gonder():
     oda = odalar[dukkan]
     aktif_urun_id = oda.get("aktif_urun_id")
 
-    if teklif_tutari and teklif_tutari > 0 and aktif_urun_id:
-        k_obj = db.session.get(Kullanici, kullanici_id) if kullanici_id else None
-        uygun, uyari, ek = pey_yetkisi(k_obj)
-        if not uygun:
-            return jsonify({"success": False, "mesaj": uyari, **ek})
-
     yorum_verisi = {
         "platform": platform,
         "kullanici": kullanici,
@@ -331,6 +325,19 @@ def chat_mesaj_gonder():
     socketio.emit("yeni_canli_yorum", yorum_verisi, room=dukkan)
     socketio.emit("yeni_canli_yorum", yorum_verisi, room="admin_room")
     _nabiz_dokun(dukkan)
+
+    if teklif_tutari and teklif_tutari > 0 and aktif_urun_id:
+        k_obj = db.session.get(Kullanici, kullanici_id) if kullanici_id else None
+        uygun, uyari, ek = pey_yetkisi(k_obj)
+        if not uygun:
+            if kullanici_id is None:
+                return jsonify({
+                    "success": True,
+                    "tip": "yorum",
+                    "pey": False,
+                    "mesaj": "Yorum yayınlandı; sosyal medya yorumundan otomatik pey işlenmedi.",
+                })
+            return jsonify({"success": False, "mesaj": uyari, **ek})
 
     if teklif_tutari and teklif_tutari > 0 and aktif_urun_id:
         try:
@@ -422,7 +429,7 @@ def api_tiktok_web_chat():
     kullanici = veri.get("username") or veri.get("user") or veri.get("kullanici") or ""
     mesaj = veri.get("message") or veri.get("mesaj") or veri.get("comment") or ""
     try:
-        from moduller.sosyal_havuz.meta_ve_dinleyici import mukerrer_kapisi
+        from moduller.sosyal_havuz.canli_durum_ve_pey import mukerrer_kapisi
 
         if mukerrer_kapisi(platform, kullanici, mesaj):
             return jsonify({
@@ -432,7 +439,7 @@ def api_tiktok_web_chat():
                 "mesaj": "Mükerrer yorum yutuldu.",
             })
     except Exception as hata:
-        print(f"[KOPRU] mukerrer kontrol atlandi: {hata}", flush=True)
+        print(f"[KOPRU] mukerrer kontrol hatasi: {hata}", flush=True)
     return chat_mesaj_gonder()
 
 
@@ -517,9 +524,15 @@ def api_hemen_al_tetikle():
 
 @bp.route("/api/izleyici/bas-konus-ses", methods=["POST"])
 def izleyici_bas_konus_ses():
-    kullanici_id = request.form.get("kullanici_id")
+    ham_kid = request.form.get("kullanici_id")
     dukkan = dukkan_dogrula(request.form.get("dukkan", "gumus"))
-    kullanici = db.session.get(Kullanici, int(kullanici_id)) if kullanici_id else None
+    kullanici_id = None
+    if ham_kid not in (None, "", "null", "undefined"):
+        try:
+            kullanici_id = int(ham_kid)
+        except (TypeError, ValueError):
+            return jsonify({"success": False, "mesaj": "Geçersiz kullanıcı kimliği."}), 400
+    kullanici = db.session.get(Kullanici, kullanici_id) if kullanici_id else None
     if not kullanici or kullanici.silindi_mi:
         return jsonify({"success": False, "mesaj": "Kullanıcı kaydı bulunamadı."}), 403
     if kullanici_banli_mi(kullanici):
@@ -527,14 +540,15 @@ def izleyici_bas_konus_ses():
     ses_dosyasi = request.files.get("ses")
     if not ses_dosyasi:
         return jsonify({"success": False, "mesaj": "Ses verisi alınamadı."}), 400
+    tam_yol = ""
     try:
         _url, dosya_adi = kaydet_guvenli_dosya(ses_dosyasi)
         tam_yol = os.path.join(app.config["UPLOAD_FOLDER"], dosya_adi)
 
-        def _bota_izleyici_ses_ilet():
+        def _bota_izleyici_ses_ilet(yol=tam_yol):
             try:
-                if os.path.exists(tam_yol):
-                    with open(tam_yol, "rb") as f:
+                if os.path.exists(yol):
+                    with open(yol, "rb") as f:
                         requests.post(
                             f"{BOT_API_URL}/izleyici_ses_isle",
                             files={"ses": f},
@@ -543,11 +557,23 @@ def izleyici_bas_konus_ses():
                         )
             except Exception as ex:
                 print(f"⚠️ İzleyici Ses İletim Hatası: {ex}", flush=True)
+            finally:
+                if yol and os.path.exists(yol):
+                    try:
+                        os.remove(yol)
+                    except OSError:
+                        pass
 
         socketio.start_background_task(_bota_izleyici_ses_ilet)
         return jsonify({"success": True, "mesaj": "Sesiniz iletildi."})
     except Exception as e:
-        return jsonify({"success": False, "mesaj": str(e)}), 500
+        print(f"⚠️ İzleyici Ses Kayıt Hatası: {e}", flush=True)
+        if tam_yol and os.path.exists(tam_yol):
+            try:
+                os.remove(tam_yol)
+            except OSError:
+                pass
+        return jsonify({"success": False, "mesaj": "Ses iletilemedi."}), 500
 
 
 @bp.route("/api/admin/bas-konus-ses", methods=["POST"])
@@ -557,15 +583,16 @@ def admin_bas_konus_ses():
     dukkan = dukkan_dogrula(request.form.get("dukkan", "gumus"))
     if not ses_dosyasi:
         return jsonify({"success": False, "mesaj": "Ses verisi alınamadı."}), 400
+    tam_yol = ""
     try:
         os.makedirs(app.config["UPLOAD_FOLDER"], exist_ok=True)
         _url, dosya_adi = kaydet_guvenli_dosya(ses_dosyasi)
         tam_yol = os.path.join(app.config["UPLOAD_FOLDER"], dosya_adi)
 
-        def _bota_ses_ilet():
+        def _bota_ses_ilet(yol=tam_yol):
             try:
-                if os.path.exists(tam_yol):
-                    with open(tam_yol, "rb") as f:
+                if os.path.exists(yol):
+                    with open(yol, "rb") as f:
                         requests.post(
                             f"{BOT_API_URL}/admin_ses_isle",
                             files={"ses": f},
@@ -574,11 +601,23 @@ def admin_bas_konus_ses():
                         )
             except Exception as ex:
                 print(f"⚠️ Ses İletim Hatası: {ex}", flush=True)
+            finally:
+                if yol and os.path.exists(yol):
+                    try:
+                        os.remove(yol)
+                    except OSError:
+                        pass
 
         socketio.start_background_task(_bota_ses_ilet)
         return jsonify({"success": True, "mesaj": "Ses mezat sunucusuna iletildi."})
     except Exception as e:
-        return jsonify({"success": False, "mesaj": str(e)}), 500
+        print(f"⚠️ Admin Ses Kayıt Hatası: {e}", flush=True)
+        if tam_yol and os.path.exists(tam_yol):
+            try:
+                os.remove(tam_yol)
+            except OSError:
+                pass
+        return jsonify({"success": False, "mesaj": "Ses mezat sunucusuna iletilemedi."}), 500
 
 
 @bp.route("/api/bot/ahmet-usta-yanit", methods=["POST"])
@@ -658,11 +697,13 @@ def pey_ver():
             if not IS_SQLITE:
                 sorgu = sorgu.with_for_update()
             urun = sorgu.filter_by(id=urun_id).first()
+            aktif_sahne_id = oda.get("aktif_urun_id")
+            sahnedeki_urun_mu = bool(aktif_sahne_id and int(aktif_sahne_id) == int(urun_id))
             if (
                 not urun
                 or urun.silindi_mi
                 or urun.durum == "Satıldı"
-                or oda["durum"].get("durum") == "Satıldı"
+                or (sahnedeki_urun_mu and oda["durum"].get("durum") == "Satıldı")
             ):
                 return jsonify({
                     "success": False,
@@ -688,8 +729,10 @@ def pey_ver():
                     return jsonify({"success": False, "mesaj": stok_mesaj})
 
                 statik_hemen_al = float(urun.hemen_al_fiyati or 0.0)
-                mevcut_pey = float(
-                    oda["durum"].get("pey", 0.0) or urun.guncel_fiyat or urun.acilis_fiyati or 0.0
+                mevcut_pey = (
+                    float(oda["durum"].get("pey", 0.0) or urun.guncel_fiyat or urun.acilis_fiyati or 0.0)
+                    if sahnedeki_urun_mu
+                    else float(urun.guncel_fiyat or urun.acilis_fiyati or 0.0)
                 )
                 if statik_hemen_al > 0 and mevcut_pey >= statik_hemen_al:
                     hemen_al_fiyat = round(mevcut_pey + max(100.0, round(mevcut_pey * 0.10)))
@@ -698,14 +741,42 @@ def pey_ver():
                 else:
                     hemen_al_fiyat = round(mevcut_pey + max(100.0, round(mevcut_pey * 0.10)))
 
-                oda["sayac_aktif"] = False
-                oda["sayac_gorev_id"] += 1
-                oda["sayac_kalan"] = 0
-                _gizli_pazarligi_kapat(oda)
                 urun.durum = "Satıldı"
                 urun.guncel_fiyat = hemen_al_fiyat
                 urun.kazanan_adi = etiket_ad
                 urun.kazanan_id = kullanici.id
+
+                if not sahnedeki_urun_mu:
+                    db.session.add(
+                        Teklif(
+                            dukkan_kodu=dukkan,
+                            urun_id=urun.id,
+                            musteri_id=kullanici.id,
+                            musteri_adi=etiket_ad,
+                            tutar=hemen_al_fiyat,
+                        )
+                    )
+                    db.session.add(urun)
+                    OnTeklif.query.filter_by(urun_id=urun.id).delete()
+                    _satisi_kesinlestir(urun, etiket_ad, kullanici.id, hemen_al_fiyat)
+                    db.session.commit()
+                    _havuz_kaynagini_dusur(urun)
+                    urunu_kazanana_sepete_ekle(urun.id, etiket_ad, kullanici.id)
+                    _diger_canli_satis_kaydet(
+                        dukkan, urun, etiket_ad, kullanici.id, hemen_al_fiyat, platform="Web",
+                    )
+                    _admin_satisi_duyur(dukkan, urun.id, etiket_ad, hemen_al_fiyat, "vitrin_hemen_al")
+                    return jsonify({
+                        "success": True,
+                        "guncel_fiyat": hemen_al_fiyat,
+                        "kazanan": etiket_ad,
+                        "vitrin_satis": True,
+                    })
+
+                oda["sayac_aktif"] = False
+                oda["sayac_gorev_id"] += 1
+                oda["sayac_kalan"] = 0
+                _gizli_pazarligi_kapat(oda)
                 oda["durum"]["durum"] = "Satıldı"
                 oda["durum"]["sure_bitis"] = 0
                 oda["durum"]["kazanan"] = etiket_ad
@@ -770,6 +841,11 @@ def pey_ver():
                 return jsonify({"success": True, "guncel_fiyat": hemen_al_fiyat, "kazanan": etiket_ad})
 
             if islem == "pey":
+                if not sahnedeki_urun_mu:
+                    return jsonify({
+                        "success": False,
+                        "mesaj": "⚠️ Bu ürün şu an canlı mezat sahnesinde değildir!",
+                    })
                 mevcut_fiyat = float(
                     oda["durum"]["pey"]
                     if (oda["durum"].get("pey") and float(oda["durum"]["pey"]) > 0)
@@ -801,11 +877,13 @@ def pey_ver():
                     socketio.emit(
                         "pey_gecildi_uyarisi",
                         {
+                            "dukkan": dukkan,
                             "urun_id": urun.id,
                             "yeni_fiyat": miktar,
                             "yeni_kisi": etiket_ad,
                             "mesaj": f"Peyiniz geçildi! Güncel teklif: {int(miktar)} TL",
                         },
+                        room=dukkan,
                     )
                 oda["son_teklif_veren_id"] = kullanici.id
                 oda["durum"]["pey"] = miktar
@@ -861,7 +939,8 @@ def pey_ver():
             return jsonify({"success": False, "mesaj": "Geçersiz işlem."}), 400
         except Exception as e:
             db.session.rollback()
-            return jsonify({"success": False, "mesaj": str(e)}), 500
+            print(f"[PEY] islem hatasi: {e}", flush=True)
+            return jsonify({"success": False, "mesaj": "Teklif işlenemedi."}), 500
 
 
 @bp.route("/sahneye-al", methods=["POST"])
@@ -1296,7 +1375,8 @@ def tek_urun_iptal_et():
         return jsonify({"success": True, "mesaj": f"Lot #{urun.lot_no} ({urun.urun_adi}) satışı iptal edildi."})
     except Exception as e:
         db.session.rollback()
-        return jsonify({"success": False, "mesaj": str(e)}), 500
+        print(f"[SATIS IPTAL] {e}", flush=True)
+        return jsonify({"success": False, "mesaj": "Satış iptal edilemedi."}), 500
 
 
 @bp.route("/api/admin/otonom-mezat-kontrol", methods=["POST"])
@@ -1333,7 +1413,7 @@ def otonom_mezat_kontrol():
                     db.session.rollback()
                 except Exception:
                     pass
-                hatalar.append({"dukkan": d, "mesaj": str(hata)})
+                hatalar.append({"dukkan": d, "mesaj": "Otonom işlem hatası."})
 
         def _ad(kod):
             return (DUKKANLAR.get(kod) or {}).get("ad") or kod
@@ -1366,7 +1446,8 @@ def otonom_mezat_kontrol():
         }), (200 if not hatalar else 500)
     except Exception as hata:
         db.session.rollback()
-        return jsonify({"success": False, "mesaj": f"Otonom kontrol başarısız: {hata}"}), 500
+        print(f"[OTONOM KONTROL] {hata}", flush=True)
+        return jsonify({"success": False, "mesaj": "Otonom kontrol başarısız."}), 500
 
 
 @bp.route("/api/diger/kameradan-tara", methods=["POST"])
@@ -1512,12 +1593,12 @@ def diger_havuz_urunler():
         return jsonify(paket)
     except Exception as hata:
         db.session.rollback()
+        print(f"[HAVUZ] liste alinamadi: {hata}", flush=True)
         return jsonify({
             "success": False,
             "mesaj": "Havuz listesi alınamadı.",
             "on_teklifliler": [],
             "tum_urunler": [],
-            "hata": str(hata),
         }), 200
     finally:
         db.session.remove()
@@ -1621,10 +1702,34 @@ def diger_satis_kayitlari():
 @bp.route("/api/diger/musteri-sepeti", methods=["GET"])
 def diger_musteri_sepeti():
     from diger_canli_sahne import kumbara_gece_birlestir, musteri_sepeti_bul, satis_kayitlari
+    from moduller.cekirdek import saf_isim_temizle
+
+    yonetici = session.get("is_admin") is True and session.get("admin_2fa_ok") is True
+    try:
+        oturum_id = int(session.get("kullanici_id") or session.get("musteri_id") or 0)
+    except (TypeError, ValueError):
+        oturum_id = 0
+    istenen_isim = (request.args.get("isim") or "").strip()
+    if not yonetici:
+        if oturum_id <= 0:
+            return jsonify({
+                "success": False,
+                "oturum_gerekli": True,
+                "mesaj": "Sepet bilgisi için üye girişi gereklidir.",
+                "kayitlar": [],
+                "sepet": {"toplam_tutar": 0.0, "kargo_ucreti": 0.0, "kargo_destegi": 0.0, "net_odenecek": 0.0},
+            }), 401
+        oturum_kullanici = db.session.get(Kullanici, oturum_id)
+        if not oturum_kullanici or oturum_kullanici.silindi_mi:
+            return jsonify({"success": False, "oturum_gerekli": True, "mesaj": "Oturum geçersiz.", "kayitlar": []}), 401
+        kendi_adi = saf_isim_temizle(oturum_kullanici.ad_soyad or "").casefold()
+        if istenen_isim and saf_isim_temizle(istenen_isim).casefold() != kendi_adi:
+            return jsonify({"success": False, "mesaj": "Başka bir müşterinin sepet bilgisine erişemezsiniz."}), 403
+        istenen_isim = oturum_kullanici.ad_soyad or ""
 
     kaynak = kumbara_gece_birlestir(list(satis_kayitlari()) + _kumbara_capraz_kayitlari())
     tekil, sepet, sepetler = musteri_sepeti_bul(
-        kaynak, request.args.get("isim") or "", request.args.get("platform") or None,
+        kaynak, istenen_isim, request.args.get("platform") or None,
     )
     kayitlar = []
     for kayit in tekil:

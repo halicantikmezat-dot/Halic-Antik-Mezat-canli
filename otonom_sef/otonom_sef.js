@@ -28,7 +28,6 @@ const PLATFORMLAR = [
   { kod: "youtube", esles: /(^|\.)(youtube\.com|youtu\.be)$/i },
   { kod: "kick", esles: /(^|\.)kick\.com$/i },
   { kod: "twitch", esles: /(^|\.)twitch\.tv$/i },
-  { kod: "web", esles: /(^|\.)hamidocanli\.com$/i },
 ];
 
 const bagliSekmeler = new Map(); // tabId -> { ws, platform, url, sonYorumlar: Set }

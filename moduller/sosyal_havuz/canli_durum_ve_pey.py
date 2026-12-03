@@ -127,9 +127,24 @@ def _duyuru_hazir(kayit, kod):
     )
 
 
+def _stream_key_maskele(deger):
+    metin = str(deger or "").strip()
+    if not metin:
+        return ""
+    if len(metin) <= 8:
+        return "****"
+    return "****" + metin[-4:]
+
+
+def _maskeli_anahtar_mi(deger):
+    metin = str(deger or "").strip()
+    return metin.startswith("****")
+
+
 def _ayarlar_paketi():
     kayit = D.kopya()
     kod = str(kayit.get("aktif_dukkan") or "")
+    ham_anahtar = kayit.get("restream_stream_key") or ""
     return {
         "kanallar": M._kanallar(kayit),
         "webhook_url": kayit.get("webhook_url") or "",
@@ -138,7 +153,8 @@ def _ayarlar_paketi():
         "duyuru_hazir": _duyuru_hazir(kayit, kod or "gumus"),
         "taslaklar": kayit.get("taslaklar") or {},
         "restream_rtmp_url": kayit.get("restream_rtmp_url") or "",
-        "restream_stream_key": kayit.get("restream_stream_key") or "",
+        "restream_stream_key": _stream_key_maskele(ham_anahtar),
+        "restream_stream_key_tanimli": bool(str(ham_anahtar).strip()),
         "restream_video_id": kayit.get("restream_video_id") or "",
         "restream_audio_id": kayit.get("restream_audio_id") or "",
         "restream_imza": D.restream_imza(kayit),
@@ -709,7 +725,7 @@ def _restream_kopru_durdur():
     with D.RESTREAM_KILIT:
         D.RESTREAM_ISTEK = False
         D.RESTREAM_HEDEF = ""
-        D.RESTREAM_BASLIK = b""
+        D.RESTREAM_BASLIK = ""
         D.RESTREAM_MIME = ""
     YH.yayin_kapisi(False)
 
@@ -736,9 +752,10 @@ def _alanlari_isle(kayit, veri, kod):
     if "duyuru_metni" in veri:
         kayit["duyuru_metni"] = str(veri.get("duyuru_metni") or "").strip()[:2000]
     if "restream_rtmp_url" in veri or "restream_stream_key" in veri:
-        gelen_anahtar = (
-            veri.get("restream_stream_key") if "restream_stream_key" in veri else kayit.get("restream_stream_key")
-        )
+        if "restream_stream_key" in veri and not _maskeli_anahtar_mi(veri.get("restream_stream_key")):
+            gelen_anahtar = veri.get("restream_stream_key")
+        else:
+            gelen_anahtar = kayit.get("restream_stream_key")
         if "restream_rtmp_url" in veri and not str(veri.get("restream_rtmp_url") or "").strip():
             url = ""
             anahtar = D.restream_anahtar_temizle(gelen_anahtar)

@@ -227,6 +227,15 @@ def vds_durum_guncelle(durum_haritasi):
             }
 
 
+def _anahtar_maskele(deger):
+    metin = str(deger or "").strip()
+    if not metin:
+        return ""
+    if len(metin) <= 8:
+        return "****"
+    return "****" + metin[-4:]
+
+
 def liste():
     with _KILIT:
         yayin = _YAYIN
@@ -248,7 +257,8 @@ def liste():
                 "id": kayit["id"],
                 "ad": kayit["ad"],
                 "rtmp_url": kayit["rtmp_url"],
-                "stream_key": kayit["stream_key"],
+                "stream_key": _anahtar_maskele(kayit["stream_key"]),
+                "stream_key_tanimli": bool(str(kayit.get("stream_key") or "").strip()),
                 "dahil": bool(kayit.get("dahil")),
                 "durum": durum,
                 "hata": hata,
@@ -389,9 +399,11 @@ def hesabi_dahil_ad(ad, dahil):
 
 def _guncelle(kim, anahtar):
     kim = _kimlik(kim)
-    temiz = _anahtar_temizle(anahtar)
     if not kim:
         return {"success": False, "mesaj": "Hesap bulunamadı."}
+    if str(anahtar or "").strip().startswith("****"):
+        return {"success": True, "mesaj": "Mevcut yayın anahtarı korundu.", "hesaplar": liste()}
+    temiz = _anahtar_temizle(anahtar)
     if not temiz:
         return {"success": False, "mesaj": "Yayın anahtarı geçersiz (4–1500 karakter)."}
     with _KILIT:

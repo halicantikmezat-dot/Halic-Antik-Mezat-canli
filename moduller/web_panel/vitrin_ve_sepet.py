@@ -50,11 +50,32 @@ from moduller.web_panel.modeller import (
     Kullanici,
     OnTeklif,
     SepetItem,
+    SikayetOneri,
     Urun,
     UrunTakip,
     icerik_maddelerini_oku,
     kurumsal_bilgileri_oku,
 )
+
+
+def _yetkili_musteri_kim(hedef_id=0):
+    if session.get("is_admin") is True and session.get("admin_2fa_ok") is True:
+        return "admin", int(hedef_id or 0)
+    if _entegrasyon_tokeni_gecerli():
+        return "admin", int(hedef_id or 0)
+    try:
+        oturum_id = int(session.get("kullanici_id") or session.get("musteri_id") or 0)
+    except (TypeError, ValueError):
+        oturum_id = 0
+    if oturum_id <= 0:
+        return None, 0
+    try:
+        hedef = int(hedef_id or 0)
+    except (TypeError, ValueError):
+        hedef = 0
+    if hedef > 0 and hedef != oturum_id:
+        return "yasak", oturum_id
+    return "kullanici", oturum_id
 
 
 @app.route("/static/uploads/<path:filename>")
@@ -381,7 +402,7 @@ def kategoriler_listesi():
 @app.route("/sepete-ekle", methods=["POST"])
 def sepete_ekle():
     veri = request.json or {}
-    musteri_id = veri.get("musteri_id")
+    musteri_id = veri.get("musteri_id") or session.get("kullanici_id") or session.get("musteri_id")
     urun_id = veri.get("urun_id")
     if not musteri_id or not urun_id:
         return jsonify({"success": False, "mesaj": "Müşteri ve ürün bilgisi zorunludur."})
@@ -390,6 +411,13 @@ def sepete_ekle():
         urun_no = int(urun_id)
     except (ValueError, TypeError):
         return jsonify({"success": False, "mesaj": "Geçersiz müşteri veya ürün bilgisi."}), 400
+    kim, oturum_id = _yetkili_musteri_kim(musteri_no)
+    if kim is None:
+        return jsonify({"success": False, "oturum_gerekli": True, "mesaj": "Sepete eklemek için üye girişi yapmalısınız."}), 401
+    if kim == "yasak":
+        return jsonify({"success": False, "mesaj": "Başka bir müşterinin sepetine erişemezsiniz."}), 403
+    if kim == "kullanici":
+        musteri_no = oturum_id
     kullanici = db.session.get(Kullanici, musteri_no)
     urun = db.session.get(Urun, urun_no)
     if not kullanici or not urun:
@@ -416,15 +444,27 @@ def sepetten_cikar():
     musteri_id = veri.get("musteri_id")
     urun_id = veri.get("urun_id")
     sepet_id = veri.get("sepet_id")
+    try:
+        hedef_mid = int(musteri_id or 0)
+    except (ValueError, TypeError):
+        return jsonify({"success": False, "mesaj": "Geçersiz sepet bilgisi."}), 400
+    kim, oturum_id = _yetkili_musteri_kim(hedef_mid)
+    if kim is None:
+        return jsonify({"success": False, "oturum_gerekli": True, "mesaj": "Sepet işlemi için giriş yapmalısınız."}), 401
+    if kim == "yasak":
+        return jsonify({"success": False, "mesaj": "Başka bir müşterinin sepetine erişemezsiniz."}), 403
     item = None
     try:
         if sepet_id:
             item = db.session.get(SepetItem, int(sepet_id))
-        elif musteri_id and urun_id:
-            item = SepetItem.query.filter_by(musteri_id=int(musteri_id), urun_id=int(urun_id)).first()
+        elif (hedef_mid or oturum_id) and urun_id:
+            sorgu_mid = hedef_mid if kim == "admin" and hedef_mid > 0 else oturum_id
+            item = SepetItem.query.filter_by(musteri_id=sorgu_mid, urun_id=int(urun_id)).first()
     except (ValueError, TypeError):
         return jsonify({"success": False, "mesaj": "Geçersiz sepet bilgisi."}), 400
     if item:
+        if kim == "kullanici" and int(item.musteri_id) != oturum_id:
+            return jsonify({"success": False, "mesaj": "Başka bir müşterinin sepetine erişemezsiniz."}), 403
         db.session.delete(item)
         db.session.commit()
         return jsonify({"success": True, "mesaj": "Ürün sepetten çıkarıldı."})
@@ -433,9 +473,15 @@ def sepetten_cikar():
 
 @app.route("/sepet-getir/<int:musteri_id>", methods=["GET"])
 def sepet_getir(musteri_id):
-    kullanici = db.session.get(Kullanici, musteri_id) if musteri_id > 0 else None
+    kim, oturum_id = _yetkili_musteri_kim(musteri_id)
+    if kim is None:
+        return jsonify({"success": False, "oturum_gerekli": True, "mesaj": "Sepetinizi görmek için üye girişi yapmalısınız.", "urunler": []}), 401
+    if kim == "yasak":
+        return jsonify({"success": False, "mesaj": "Başka bir müşterinin sepetine erişemezsiniz.", "urunler": []}), 403
+    hedef_id = musteri_id if (kim == "admin" and musteri_id > 0) else oturum_id
+    kullanici = db.session.get(Kullanici, hedef_id) if hedef_id > 0 else None
     url_ad = request.args.get("ad", "").strip()
-    if not kullanici and url_ad:
+    if kim == "admin" and not kullanici and url_ad:
         saf_ad = saf_isim_temizle(url_ad)
         kullanici = Kullanici.query.filter(Kullanici.silindi_mi.is_(False), Kullanici.ad_soyad.ilike(saf_ad)).first()
     items = SepetItem.query.filter_by(musteri_id=kullanici.id).all() if kullanici else []
@@ -458,6 +504,7 @@ def sepet_getir(musteri_id):
             or_(Urun.durum == "Satıldı", Urun.durum == "satildi"),
             Urun.silindi_mi.is_(False),
             Urun.kazanan_id == kullanici.id,
+            or_(Urun.siparis_durumu.is_(None), Urun.siparis_durumu == "", Urun.siparis_durumu == "Odeme_Bekliyor"),
         ).all()
         for u in kazanilan_satilanlar:
             if u.id not in ekli_urun_idler:
@@ -480,6 +527,94 @@ def sepet_getir(musteri_id):
         "kargo_destek_yuzde": ozet["kargo_destek_yuzde"], "kargo_destek_etiket": ozet["kargo_destek_etiket"],
         "kargo_hak_edisi": ozet["kargo_hak_edisi"], "net_odenecek": ozet["net_odenecek"],
         "kargo_bilgi": ozet["kargo_destek_etiket"], "genel_toplam": ozet["net_odenecek"],
+        "sepet": ozet,
+    })
+
+
+@app.route("/siparis-gecmisi/<int:musteri_id>", methods=["GET"])
+def siparis_gecmisi(musteri_id):
+    kim, oturum_id = _yetkili_musteri_kim(musteri_id)
+    if kim is None:
+        return jsonify({"success": False, "oturum_gerekli": True, "mesaj": "Sipariş geçmişini görmek için üye girişi yapmalısınız.", "urunler": [], "siparisler": []}), 401
+    if kim == "yasak":
+        return jsonify({"success": False, "mesaj": "Başka bir müşterinin sipariş geçmişine erişemezsiniz.", "urunler": [], "siparisler": []}), 403
+    hedef_id = musteri_id if (kim == "admin" and musteri_id > 0) else oturum_id
+    kullanici = db.session.get(Kullanici, hedef_id) if hedef_id > 0 else None
+    if not kullanici or kullanici.silindi_mi:
+        return jsonify({"success": True, "urunler": [], "siparisler": [], "ara_toplam": 0.0, "toplam_harcama": 0.0})
+
+    siparisler = []
+    gorulen_urunler = set()
+    tamamlanan_db = Urun.query.filter(
+        Urun.kazanan_id == kullanici.id,
+        Urun.silindi_mi.is_(False),
+        or_(Urun.durum == "Satıldı", Urun.durum == "satildi"),
+        Urun.siparis_durumu.isnot(None),
+        Urun.siparis_durumu.notin_(("", "Odeme_Bekliyor", "Iptal")),
+    ).order_by(Urun.id.desc()).all()
+    for u in tamamlanan_db:
+        gorulen_urunler.add(u.id)
+        fiyat = float(u.guncel_fiyat if (u.guncel_fiyat and u.guncel_fiyat > 0) else (u.acilis_fiyati or 0))
+        siparisler.append({
+            "urun_id": u.id,
+            "lot": u.lot_no,
+            "ad": u.urun_adi,
+            "fiyat": fiyat,
+            "durum": u.siparis_durumu or "Odendi",
+            "siparis_no": f"LOT-{u.lot_no}-{u.id}",
+            "kargo_firmasi": u.kargo_firmasi or "",
+            "kargo_takip_no": u.kargo_takip_no or "",
+            "tarih": "-",
+        })
+
+    for pos_kayit in reversed(_pos_siparisleri_oku()):
+        try:
+            pos_mid = int(pos_kayit.get("musteri_id") or 0)
+        except (TypeError, ValueError):
+            pos_mid = 0
+        if pos_mid != kullanici.id:
+            continue
+        pos_tarih = pos_kayit.get("tarih") or "-"
+        pos_no = pos_kayit.get("siparis_no") or "-"
+        pos_durum = pos_kayit.get("durum") or "Havale Bekleniyor"
+        for kalem in (pos_kayit.get("urunler") or []):
+            if not isinstance(kalem, dict):
+                continue
+            try:
+                uid = int(kalem.get("urun_id") or 0)
+            except (TypeError, ValueError):
+                uid = 0
+            if uid > 0 and uid in gorulen_urunler:
+                for satir in siparisler:
+                    if satir.get("urun_id") == uid and satir.get("tarih") == "-":
+                        satir["tarih"] = pos_tarih
+                        satir["siparis_no"] = pos_no
+                continue
+            if uid > 0:
+                gorulen_urunler.add(uid)
+            try:
+                fiyat = float(kalem.get("fiyat") or 0)
+            except (TypeError, ValueError):
+                fiyat = 0.0
+            siparisler.append({
+                "urun_id": uid,
+                "lot": kalem.get("lot") or "-",
+                "ad": kalem.get("ad") or "Eser",
+                "fiyat": fiyat,
+                "durum": pos_durum,
+                "siparis_no": pos_no,
+                "kargo_firmasi": "",
+                "kargo_takip_no": "",
+                "tarih": pos_tarih,
+            })
+
+    toplam_harcama = round(sum(float(s.get("fiyat") or 0) for s in siparisler), 2)
+    return jsonify({
+        "success": True,
+        "urunler": siparisler,
+        "siparisler": siparisler,
+        "ara_toplam": toplam_harcama,
+        "toplam_harcama": toplam_harcama,
     })
 
 
@@ -487,23 +622,20 @@ def sepet_getir(musteri_id):
 def odeme_baslat():
     veri = request.json or {}
     musteri_id = veri.get("musteri_id")
-    ad = (veri.get("ad") or "").strip()
-    tel = (veri.get("tel") or "").strip()
-    adres = (veri.get("adres") or "").strip()
-    if not musteri_id and (not ad or not tel):
-        return jsonify({"success": False, "mesaj": "Ödemeyi tamamlamak için lütfen ad ve telefon bilgilerinizi giriniz."})
-    kullanici = None
-    if musteri_id:
-        try:
-            kullanici = db.session.get(Kullanici, int(musteri_id))
-        except (ValueError, TypeError):
-            return jsonify({"success": False, "mesaj": "Geçersiz müşteri bilgisi."}), 400
-    elif tel:
-        kullanici = Kullanici.query.filter_by(telefon=tel).first()
-    if not kullanici and ad and tel:
-        kullanici = Kullanici(ad_soyad=ad, telefon=tel, adres=adres, durum="onayli", onayli_mi=True, cihaz_kodu=get_device_fingerprint())
-        db.session.add(kullanici)
-        db.session.commit()
+    try:
+        hedef_mid = int(musteri_id or 0)
+    except (ValueError, TypeError):
+        return jsonify({"success": False, "mesaj": "Geçersiz müşteri bilgisi."}), 400
+    kim, oturum_id = _yetkili_musteri_kim(hedef_mid)
+    if kim is None:
+        return jsonify({"success": False, "oturum_gerekli": True, "mesaj": "Ödemeyi başlatmak için lütfen üye girişi yapınız."}), 401
+    if kim == "yasak":
+        return jsonify({"success": False, "mesaj": "Başka bir müşterinin ödemesini başlatamazsınız."}), 403
+    kullanici = db.session.get(Kullanici, hedef_mid if (kim == "admin" and hedef_mid > 0) else oturum_id)
+    if not kullanici or kullanici.silindi_mi:
+        return jsonify({"success": False, "mesaj": "Kullanıcı kaydı bulunamadı."}), 404
+    if kullanici_banli_mi(kullanici):
+        return jsonify({"success": False, "ban": True, "mesaj": BAN_MESAJI}), 403
     try:
         kurumsal = kurumsal_bilgileri_oku() or {}
     except Exception:
@@ -511,7 +643,7 @@ def odeme_baslat():
         kurumsal = {}
     return jsonify({
         "success": True,
-        "musteri_id": kullanici.id if kullanici else None,
+        "musteri_id": kullanici.id,
         "durum": "Odeme_Bekliyor",
         "odeme": "Havale/EFT",
         "mesaj": (
@@ -568,8 +700,15 @@ def _pos_yazan_kim():
 def pos_siparis_onayla():
     yazan = _pos_yazan_kim()
     if yazan is None:
-        return jsonify({"success": False, "mesaj": "Sipariş kaydı için geçerli üye oturumu veya yönetici girişi gerekir."}), 403
+        return jsonify({"success": False, "oturum_gerekli": True, "mesaj": "Sipariş kaydı için geçerli üye oturumu veya yönetici girişi gerekir."}), 401
     veri = request.get_json(silent=True) or {}
+    if yazan != "admin" and veri.get("musteri_id") not in (None, "", 0, "0"):
+        try:
+            hedef_mid = int(veri.get("musteri_id"))
+        except (TypeError, ValueError):
+            hedef_mid = -1
+        if hedef_mid != yazan:
+            return jsonify({"success": False, "mesaj": "Başka bir müşteri adına sipariş verilemez."}), 403
     ad = str(veri.get("ad") or veri.get("ad_soyad") or "").strip()
     telefon = str(veri.get("telefon") or veri.get("tel") or "").strip()
     adres = str(veri.get("adres") or "").strip()
@@ -633,19 +772,55 @@ def pos_siparis_onayla():
                 json.dump(liste, f, ensure_ascii=False, indent=2)
     except OSError:
         return jsonify({"success": False, "mesaj": "Sipariş kaydedilemedi."}), 500
+    try:
+        hedef_idler = sorted({uid for uid in idler if uid > 0})
+        if hedef_idler:
+            for urun_kaydi in Urun.query.filter(Urun.id.in_(hedef_idler)).all():
+                if not urun_kaydi.silindi_mi and (
+                    yazan == "admin" or urun_kaydi.kazanan_id in (None, siparis_musteri)
+                ):
+                    if urun_kaydi.kazanan_id is None and siparis_musteri > 0:
+                        urun_kaydi.kazanan_id = siparis_musteri
+                    if not urun_kaydi.kazanan_adi or urun_kaydi.kazanan_adi == "Yok":
+                        urun_kaydi.kazanan_adi = ad
+                    if (urun_kaydi.siparis_durumu or "Odeme_Bekliyor") in ("", "Odeme_Bekliyor"):
+                        urun_kaydi.siparis_durumu = "Havale_Bekleniyor"
+            if siparis_musteri > 0:
+                SepetItem.query.filter(
+                    SepetItem.musteri_id == siparis_musteri,
+                    SepetItem.urun_id.in_(hedef_idler),
+                ).delete(synchronize_session=False)
+        elif siparis_musteri > 0:
+            SepetItem.query.filter_by(musteri_id=siparis_musteri).delete(synchronize_session=False)
+        db.session.commit()
+    except Exception as hata:
+        db.session.rollback()
+        print(f"[POS] DB siparis guncelleme atlandi: {hata}", flush=True)
     return jsonify({"success": True, "siparis_no": siparis_no, "mesaj": "Siparişiniz alındı. Havale açıklamasına sipariş numaranızı yazınız."})
 
 
 @app.route("/urun-takip-et", methods=["POST"])
 def urun_takip_et():
     veri = request.json or {}
-    musteri_id = veri.get("musteri_id")
+    musteri_id = veri.get("musteri_id") or session.get("kullanici_id") or session.get("musteri_id")
     urun_id = veri.get("urun_id")
     if not musteri_id or not urun_id:
         return jsonify({"success": False, "mesaj": "Müşteri ve ürün bilgisi zorunludur."})
-    if UrunTakip.query.filter_by(musteri_id=int(musteri_id), urun_id=int(urun_id)).first():
+    try:
+        musteri_no = int(musteri_id)
+        urun_no = int(urun_id)
+    except (ValueError, TypeError):
+        return jsonify({"success": False, "mesaj": "Geçersiz müşteri veya ürün bilgisi."}), 400
+    kim, oturum_id = _yetkili_musteri_kim(musteri_no)
+    if kim is None:
+        return jsonify({"success": False, "oturum_gerekli": True, "mesaj": "Ürün takibi için üye girişi yapmalısınız."}), 401
+    if kim == "yasak":
+        return jsonify({"success": False, "mesaj": "Başka bir müşterinin takip listesine erişemezsiniz."}), 403
+    if kim == "kullanici":
+        musteri_no = oturum_id
+    if UrunTakip.query.filter_by(musteri_id=musteri_no, urun_id=urun_no).first():
         return jsonify({"success": True, "mesaj": "Bu ürün zaten takip listenizde."})
-    db.session.add(UrunTakip(musteri_id=int(musteri_id), urun_id=int(urun_id)))
+    db.session.add(UrunTakip(musteri_id=musteri_no, urun_id=urun_no))
     db.session.commit()
     return jsonify({"success": True, "mesaj": "⭐ Ürün takibe alındı. Sahneye çıktığında anlık bildirim alacaksınız."})
 
@@ -700,9 +875,15 @@ def elestiri_gonder():
     if len(mesaj) < 3:
         return jsonify({"success": False, "mesaj": "Eleştiri metni çok kısa."})
     try:
-        kullanici = db.session.get(Kullanici, int(veri.get("musteri_id") or 0))
-    except Exception:
-        kullanici = None
+        istenen_id = int(veri.get("musteri_id") or 0)
+    except (ValueError, TypeError):
+        istenen_id = 0
+    kim, oturum_id = _yetkili_musteri_kim(istenen_id)
+    if kim is None:
+        return jsonify({"success": False, "kayit_gerekli": True, "mesaj": "Görüş bildirmek için giriş yapmalısınız"}), 401
+    if kim == "yasak":
+        return jsonify({"success": False, "mesaj": "Yetkisiz kullanıcı kimliği."}), 403
+    kullanici = db.session.get(Kullanici, istenen_id if (kim == "admin" and istenen_id > 0) else oturum_id)
     if not kullanici or kullanici.silindi_mi or not bool(getattr(kullanici, "is_verified", False)):
         return jsonify({"success": False, "kayit_gerekli": True, "mesaj": "Görüş bildirmek için giriş yapmalısınız"})
     if kullanici_banli_mi(kullanici):
@@ -714,7 +895,7 @@ def elestiri_gonder():
     if hedef not in ("Ürün", "Satıcı", "Mezat"):
         hedef = "Mezat"
     dukkan = dukkan_dogrula(veri.get("dukkan", "gumus"))
-    musteri = (veri.get("musteri") or "Misafir").strip()[:100]
+    musteri = (kullanici.ad_soyad or veri.get("musteri") or "Misafir").strip()[:100]
     kayit = Elestiri(musteri_adi=musteri, hedef=hedef, mesaj=mesaj[:2000], durum="Yeni", ip_adresi=get_client_ip(), dukkan_kodu=dukkan)
     db.session.add(kayit)
     db.session.commit()
@@ -729,3 +910,58 @@ def elestiri_gonder():
         room="admin_room",
     )
     return jsonify({"success": True, "mesaj": "Eleştiriniz yönetici arşivine iletildi."})
+
+
+@app.route("/sikayet-gonder", methods=["POST"])
+def sikayet_gonder():
+    veri = request.json or {}
+    tur = str(veri.get("tur") or "Şikayet").strip()[:50] or "Şikayet"
+    konu = str(veri.get("konu") or "").strip()[:150]
+    mesaj = str(veri.get("mesaj") or "").strip()[:2000]
+    if not konu or len(mesaj) < 3:
+        return jsonify({"success": False, "mesaj": "Lütfen konu ve mesaj alanlarını eksiksiz doldurun."}), 400
+    try:
+        istenen_id = int(veri.get("kullanici_id") or veri.get("musteri_id") or 0)
+    except (ValueError, TypeError):
+        istenen_id = 0
+    kim, oturum_id = _yetkili_musteri_kim(istenen_id)
+    if kim is None:
+        return jsonify({"success": False, "kayit_gerekli": True, "mesaj": "Bildirim göndermek için giriş yapmalısınız."}), 401
+    if kim == "yasak":
+        return jsonify({"success": False, "mesaj": "Yetkisiz kullanıcı kimliği."}), 403
+    kullanici = db.session.get(Kullanici, istenen_id if (kim == "admin" and istenen_id > 0) else oturum_id)
+    if not kullanici or kullanici.silindi_mi or not bool(getattr(kullanici, "is_verified", False)):
+        return jsonify({"success": False, "kayit_gerekli": True, "mesaj": "Bildirim göndermek için giriş yapmalısınız."}), 401
+    if kullanici_banli_mi(kullanici):
+        return jsonify({"success": False, "ban": True, "mesaj": BAN_MESAJI}), 403
+    if metin_uygunsuz_mu(konu) or metin_uygunsuz_mu(mesaj):
+        kullaniciyi_otomatik_banla(kullanici)
+        return jsonify({"success": False, "ban": True, "mesaj": "Uygunsuz davranış sebebiyle otomatik engellendi"}), 403
+    musteri = (kullanici.ad_soyad or veri.get("kullanici") or "Misafir").strip()[:100]
+    kayit = SikayetOneri(
+        musteri_adi=musteri,
+        tur=tur,
+        konu=konu,
+        mesaj=mesaj,
+        durum="Yeni",
+        ip_adresi=get_client_ip(),
+    )
+    db.session.add(kayit)
+    db.session.commit()
+    tarih_yazi = kayit.tarih.strftime("%d.%m.%Y %H:%M") if getattr(kayit, "tarih", None) else "-"
+    socketio.emit(
+        "yeni_elestiri",
+        {
+            "id": kayit.id,
+            "kaynak": "sikayet",
+            "tarih": tarih_yazi,
+            "musteri_adi": kayit.musteri_adi,
+            "tur": kayit.tur,
+            "konu": kayit.konu,
+            "mesaj": kayit.mesaj,
+            "ip": kayit.ip_adresi or "-",
+            "durum": kayit.durum,
+        },
+        room="admin_room",
+    )
+    return jsonify({"success": True, "id": kayit.id, "mesaj": "Bildiriminiz mezat yönetimine iletildi."})

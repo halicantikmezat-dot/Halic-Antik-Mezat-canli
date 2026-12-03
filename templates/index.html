@@ -6288,6 +6288,21 @@
         playTone(300, 0.4, 'sawtooth', 0.5);
     });
 
+    socket.on("itiraz_duzeltildi", function(data) {
+        if (!data) return;
+        if (data.musteri_id && kullaniciId && Number(data.musteri_id) !== Number(kullaniciId)) return;
+        if (!data.musteri_id && data.musteri_adi && kullaniciAdi && String(data.musteri_adi).toLowerCase() !== String(kullaniciAdi).toLowerCase()) return;
+        showToast(`✅ ${data.mesaj || "İtirazınız incelendi ve düzeltildi."}`);
+        playTone(720, 0.3, 'sine', 0.35);
+    });
+
+    socket.on("musteri_bildirimi", function(data) {
+        if (!data) return;
+        if (data.musteri_id && kullaniciId && Number(data.musteri_id) !== Number(kullaniciId)) return;
+        showToast(`🔔 ${data.mesaj || "Ödeme / sipariş hatırlatması"}`);
+        playTone(660, 0.25, 'sine', 0.3);
+    });
+
     socket.on("yeni_urun_bildirimi", function(data) {
         if (data.dukkan === aktifDukkan) {
             showToast(`🔔 ${data.mesaj}`);
@@ -6745,8 +6760,7 @@
     }
 
     function canliDurumuGetirHafif() {
-        const sid = (socket && socket.id) ? ("&sid=" + encodeURIComponent(socket.id)) : "";
-        fetch(`/canli-durum?dukkan=${encodeURIComponent(aktifDukkan)}${sid}`).then(res => res.json()).then(data => {
+        fetch(`/canli-durum?dukkan=${encodeURIComponent(aktifDukkan)}`, { cache: "no-store" }).then(res => res.json()).then(data => {
             if (!data || (data.dukkan && data.dukkan !== aktifDukkan)) return;
             if (aktifDukkan === 'diger') digerSecere = data.secere || '';
             else digerSecere = '';
@@ -7119,6 +7133,18 @@
     }
 
     function kargoSepetiniGetir(isim) {
+        if (kullaniciId) {
+            return fetch("/sepet-getir/" + encodeURIComponent(kullaniciId), {
+                cache: "no-store",
+                credentials: "same-origin"
+            }).then(function (r) { return r.json(); }).then(function (veri) {
+                if (!veri || !veri.success) return { sepet: kumbaraYerel(0, 0), kayitlar: [] };
+                return {
+                    sepet: veri.sepet || kumbaraYerel(veri.toplam_tutar || veri.ara_toplam || 0, veri.kargo_destegi || 0),
+                    kayitlar: veri.urunler || []
+                };
+            }).catch(function () { return null; });
+        }
         const ad = String(isim || kullaniciAdi || "").trim();
         if (!ad) return Promise.resolve({ sepet: kumbaraYerel(0, 0), kayitlar: [] });
         return fetch("/api/diger/musteri-sepeti?isim=" + encodeURIComponent(ad), {
@@ -8208,7 +8234,7 @@
 
     function sepetVerileriniGetir() {
         const targetUrl = kullaniciId ? `/sepet-getir/${kullaniciId}` : `/sepet-getir/0?ad=${encodeURIComponent(kullaniciAdi)}`;
-        fetch(targetUrl).then(r => r.json()).then(res => {
+        fetch(targetUrl, { cache: "no-store", credentials: "same-origin" }).then(r => r.json()).then(res => {
             const listDiv = document.getElementById('sepetUrunlerListesi');
             if (!res.success || !res.urunler || res.urunler.length === 0) {
                 listDiv.innerHTML = '<p style="color:var(--text-muted); font-size:9px; padding:8px 0;">Sepetiniz boş.</p>';
@@ -8218,7 +8244,11 @@
                 document.getElementById('sepetKargo').innerText = formatFiyat(0);
                 document.getElementById('sepetGenelToplam').innerText = formatFiyat(0);
                 document.getElementById('sepetAdet').innerText = "0";
+                if (typeof kargoCubugunuYaz === "function") kargoCubugunuYaz(kumbaraYerel(0, 0));
                 return;
+            }
+            if (typeof kargoCubugunuYaz === "function") {
+                kargoCubugunuYaz(res.sepet || kumbaraYerel(res.toplam_tutar || res.ara_toplam || 0, res.kargo_destegi || 0));
             }
             document.getElementById('sepetAdet').innerText = res.urunler.length;
             const urunNet = res.toplam_tutar != null ? res.toplam_tutar : res.ara_toplam;
@@ -8245,22 +8275,25 @@
     }
     
     function gecmisVerileriniGetir() {
-        const targetUrl = kullaniciId ? `/sepet-getir/${kullaniciId}` : `/sepet-getir/0?ad=${encodeURIComponent(kullaniciAdi)}`;
-        fetch(targetUrl).then(r => r.json()).then(res => {
+        const targetUrl = kullaniciId ? `/siparis-gecmisi/${kullaniciId}` : `/siparis-gecmisi/0?ad=${encodeURIComponent(kullaniciAdi)}`;
+        fetch(targetUrl, { cache: "no-store", credentials: "same-origin" }).then(r => r.json()).then(res => {
             const listDiv = document.getElementById('gecmisUrunlerListesi');
-            if (!res.success || !res.urunler || res.urunler.length === 0) {
-                listDiv.innerHTML = '<p style="color:var(--text-muted); font-size:9px; padding:8px 0;">Satın alma geçmişiniz bulunmuyor.</p>';
+            const liste = (res && (res.siparisler || res.urunler)) || [];
+            if (!res || !res.success || liste.length === 0) {
+                listDiv.innerHTML = '<p style="color:var(--text-muted); font-size:9px; padding:8px 0;">Tamamlanmış sipariş geçmişiniz bulunmuyor.</p>';
                 document.getElementById('gecmisToplamHarcama').innerText = formatFiyat(0);
                 return;
             }
-            document.getElementById('gecmisToplamHarcama').innerText = formatFiyat(res.ara_toplam);
-            let html = '<table class="table-custom"><thead><tr><th>Lot</th><th>Ürün</th><th>Fiyat</th></tr></thead><tbody>';
-            res.urunler.forEach(item => {
-                html += `<tr><td>#${escapeHtml(item.lot)}</td><td>${escapeHtml(item.ad)}</td><td style="color:var(--accent-gold); font-weight:bold;">${formatFiyat(item.fiyat)}</td></tr>`;
+            const toplam = res.toplam_harcama != null ? res.toplam_harcama : (res.ara_toplam || 0);
+            document.getElementById('gecmisToplamHarcama').innerText = formatFiyat(toplam);
+            let html = '<table class="table-custom"><thead><tr><th>Lot / No</th><th>Ürün</th><th>Durum</th><th>Fiyat</th></tr></thead><tbody>';
+            liste.forEach(item => {
+                const takip = item.kargo_takip ? ` (${escapeHtml(item.kargo_takip)})` : '';
+                html += `<tr><td>#${escapeHtml(item.lot || item.siparis_no || '-')}</td><td>${escapeHtml(item.ad)}</td><td><small>${escapeHtml(item.durum || 'Onaylandı')}${takip}</small></td><td style="color:var(--accent-gold); font-weight:bold;">${formatFiyat(item.fiyat)}</td></tr>`;
             });
             html += '</tbody></table>';
             listDiv.innerHTML = html;
-        });
+        }).catch(() => {});
     }
 
     function onTeklifGonder() {
@@ -8536,15 +8569,17 @@
         let mesaj = document.getElementById('fb_mesaj').value.trim();
         if(!konu || !mesaj) return alert("Lütfen konu ve mesaj alanlarını doldurun!");
 
-        fetch('/api/chat/mesaj-gonder', {
+        fetch('/sikayet-gonder', {
             method: 'POST',
             headers: {'Content-Type': 'application/json'},
+            credentials: 'same-origin',
             body: JSON.stringify({ 
                 dukkan: aktifDukkan, 
                 kullanici_id: kullaniciId,
                 kullanici: kullaniciAdi || "Misafir", 
-                mesaj: `[${tur} - ${konu}]: ${mesaj}`,
-                platform: 'İtiraz/Görüş'
+                tur: tur,
+                konu: konu,
+                mesaj: mesaj
             })
         }).then(res => res.json()).then(d => {
             if (!d.success) {
@@ -8552,9 +8587,11 @@
                 else alert(d.mesaj || "Bildirim iletilemedi.");
                 return;
             }
-            alert("Bildiriminiz mezat yönetimine iletildi.");
+            document.getElementById('fb_konu').value = "";
+            document.getElementById('fb_mesaj').value = "";
+            alert(d.mesaj || "Bildiriminiz mezat yönetimine iletildi.");
             closeModal('feedbackModal');
-        });
+        }).catch(() => alert("Bildirim gönderilirken bağlantı hatası oluştu."));
     }
 
     function openFeedbackModal() { playUserClickSound(); document.getElementById('feedbackModal').style.display = 'flex'; }

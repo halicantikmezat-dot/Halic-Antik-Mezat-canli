@@ -451,6 +451,7 @@ def kuyruk_basa_koy(kart):
 _SATIS_KILIT = threading.Lock()
 _SATISLAR = []
 _SATIS_SIRA = 0
+_SATIS_SIRA_YUKLENDI = False
 _SATIS_TAVAN = 80
 _DEPO = None
 _DEPO_HAZIR = False
@@ -498,6 +499,27 @@ def _satis_herkese(kayit):
     }
 
 
+def kumbara_son_id_oku(min_id=None, max_id=None):
+    if not _depo_hazir():
+        return 0
+    try:
+        kosullar = []
+        param = {}
+        if min_id is not None:
+            kosullar.append("id >= :min_id")
+            param["min_id"] = int(min_id)
+        if max_id is not None:
+            kosullar.append("id < :max_id")
+            param["max_id"] = int(max_id)
+        where_sql = (" WHERE " + " AND ".join(kosullar)) if kosullar else ""
+        with _DEPO.engine.connect() as baglanti:
+            sonuc = baglanti.execute(text("SELECT COALESCE(MAX(id), 0) FROM kumbara_gece" + where_sql), param).scalar()
+            return int(sonuc or 0)
+    except Exception as hata:
+        print(f"[KUMBARA] son id okunamadi: {hata}", flush=True)
+        return 0
+
+
 def satis_kaydi_ekle(
     urun_id,
     lot_no,
@@ -508,7 +530,7 @@ def satis_kaydi_ekle(
     telefon="",
 ):
     """Aynı ürün kısa aralıkta ikinci kez düşerse yeni satır açmaz."""
-    global _SATIS_SIRA
+    global _SATIS_SIRA, _SATIS_SIRA_YUKLENDI
     try:
         kimlik = int(urun_id or 0)
     except (TypeError, ValueError):
@@ -527,6 +549,12 @@ def satis_kaydi_ekle(
     ad, rozet = kazanan_ayir(kazanan_adi, platform)
     simdi = time.time()
     with _SATIS_KILIT:
+        if not _SATIS_SIRA_YUKLENDI:
+            en_yuksek = kumbara_son_id_oku(max_id=9000000)
+            if en_yuksek > _SATIS_SIRA:
+                _SATIS_SIRA = en_yuksek
+            if _depo_hazir():
+                _SATIS_SIRA_YUKLENDI = True
         for eski in reversed(_SATISLAR):
             if simdi - eski["an"] > 25:
                 break
@@ -717,27 +745,40 @@ def kumbara_depo_yaz(kayit, kaynak):
         "an": an,
         "kaynak": str(kaynak or "")[:20],
     }
-    try:
-        with _DEPO.engine.begin() as baglanti:
-            baglanti.execute(
-                text(
-                    """
-                    INSERT INTO kumbara_gece (
-                        id, urun_id, lot_no, urun_adi, son_fiyat, kazanan_adi,
-                        kazanan_platform, telefon, saat, durum, donem, an, kaynak
-                    ) VALUES (
-                        :id, :urun_id, :lot_no, :urun_adi, :son_fiyat, :kazanan_adi,
-                        :kazanan_platform, :telefon, :saat, :durum, :donem, :an, :kaynak
-                    )
-                    """
-                ),
-                parametre,
-            )
-    except Exception as hata:
-        metin = str(hata).casefold()
-        if "unique" in metin or "integrity" in metin or "duplicate" in metin:
+    for deneme in range(2):
+        try:
+            with _DEPO.engine.begin() as baglanti:
+                baglanti.execute(
+                    text(
+                        """
+                        INSERT INTO kumbara_gece (
+                            id, urun_id, lot_no, urun_adi, son_fiyat, kazanan_adi,
+                            kazanan_platform, telefon, saat, durum, donem, an, kaynak
+                        ) VALUES (
+                            :id, :urun_id, :lot_no, :urun_adi, :son_fiyat, :kazanan_adi,
+                            :kazanan_platform, :telefon, :saat, :durum, :donem, :an, :kaynak
+                        )
+                        """
+                    ),
+                    parametre,
+                )
             return
-        print(f"[KUMBARA] depo yazilamadi: {hata}", flush=True)
+        except Exception as hata:
+            metin = str(hata).casefold()
+            if "unique" in metin or "integrity" in metin or "duplicate" in metin:
+                if deneme == 0:
+                    mevcut_tavan = kumbara_son_id_oku(
+                        min_id=(9000000 if parametre["kaynak"] == "capraz" else None),
+                        max_id=(None if parametre["kaynak"] == "capraz" else 9000000),
+                    )
+                    yeni_id = max(mevcut_tavan, 9000000 if parametre["kaynak"] == "capraz" else 0) + 1
+                    parametre["id"] = yeni_id
+                    if isinstance(kayit, dict):
+                        kayit["id"] = yeni_id
+                    continue
+                return
+            print(f"[KUMBARA] depo yazilamadi: {hata}", flush=True)
+            return
 
 
 def kumbara_depo_oku(donem):

@@ -45,26 +45,10 @@ _MIME = {
     ".mov": "video/quicktime",
     ".m4v": "video/mp4",
 }
-_DUKKAN_ADLARI = (
-    ("gumus", "Gümüş"),
-    ("antika", "Antika"),
-    ("toptan", "Toptan"),
-    ("kozmetik", "Kozmetik"),
-    ("bijuteri", "Bijuteri"),
-    ("hirdavat", "Hırdavat & Yapı"),
-    ("tasarim", "Tasarım"),
-    ("modelaraba", "Klasik Arabalar"),
-    ("karma", "Oyuncaklar"),
-    ("diger", "Diğer - Her Şey"),
-    ("porselen", "Porselen / Seramik"),
-    ("bakir", "Bakır / Pirinç / Madenler"),
-    ("elektronik", "Elektronik"),
-    ("plak", "Plak / Kaset"),
-    ("retro", "Hediyelik & Retro"),
-    ("evyasam", "Ev & Yaşam"),
-    ("tekstil", "Tekstil"),
-)
-_DUKKANLAR = {kod for kod, _ad in _DUKKAN_ADLARI}
+from moduller.cekirdek import DUKKANLAR as _CEKIRDEK_DUKKANLAR
+
+_DUKKAN_ADLARI = tuple((kod, str(bilgi.get("ad") or kod)) for kod, bilgi in _CEKIRDEK_DUKKANLAR.items())
+_DUKKANLAR = set(_CEKIRDEK_DUKKANLAR.keys())
 _MENU_BASLIGI = "🤝 Ürün Sat / Tedarikçi"
 _VARSAYILAN_SOZLESME = """TEDARİKÇİ VE SATIŞ ARACILIK SÖZLEŞMESİ
 1. Mülkiyet, Hukuka Uygunluk ve Kültür Varlıkları Beyanı: Tedarikçi, sisteme yüklediği her ürünün mutlak yasal sahibi veya satışa tam yetkili temsilcisi olduğunu; ürünün çalıntı, gasp edilmiş, hacizli, rehinli, kaçak veya 2863 sayılı Kültür ve Tabiat Varlıklarını Koruma Kanunu kapsamında alım-satımı yasaklanmış tarihi eser/kültür varlığı olmadığını peşinen beyan ve taahhüt eder. TCK m. 165 ve ilgili mevzuat kapsamında doğabilecek tüm cezai, idari ve hukuki sorumluluk münhasıran Tedarikçi'ye aittir.
@@ -801,11 +785,59 @@ def _vitrin_fotolarini_kopyala(satir):
     return adresler
 
 
+def _pazaryeri_tedarikci_esitle(ad_soyad, telefon, iban="", komisyon=20.0):
+    db = _db()
+    ad = _metin(ad_soyad, 120) or "Tedarikçi"
+    tel = _telefon_norm(telefon)
+    if not tel and not ad:
+        return None
+    try:
+        if not _kolon_kumesi(db, "tedarikci"):
+            return None
+        satir = None
+        if tel:
+            satir = db.session.execute(
+                text(
+                    "SELECT id FROM tedarikci WHERE telefon = :tel OR REPLACE(telefon, ' ', '') LIKE :son LIMIT 1"
+                ),
+                {"tel": tel, "son": f"%{tel[-10:]}"},
+            ).first()
+        if satir is None and ad:
+            satir = db.session.execute(
+                text("SELECT id FROM tedarikci WHERE LOWER(ad_soyad) = LOWER(:ad) LIMIT 1"),
+                {"ad": ad},
+            ).first()
+        if satir is not None:
+            return int(satir[0])
+        db.session.execute(
+            text(
+                "INSERT INTO tedarikci (ad_soyad, telefon, iban, komisyon_orani) "
+                "VALUES (:ad, :tel, :iban, :kom)"
+            ),
+            {"ad": ad, "tel": tel, "iban": _metin(iban, 34), "kom": float(komisyon or 20.0)},
+        )
+        db.session.flush()
+        yeni = db.session.execute(
+            text("SELECT id FROM tedarikci WHERE telefon = :tel ORDER BY id DESC LIMIT 1"),
+            {"tel": tel},
+        ).first()
+        return int(yeni[0]) if yeni is not None else None
+    except Exception as hata:
+        print(f"[TEDARIKCI] pazaryeri senkronu atlandi: {hata}", flush=True)
+        return None
+
+
 def _vitrine_ekle(satir):
     """Seçilen dükkanın vitrinine ve izleyici vitrin listesine aktif ürün yazar."""
     Urun = _urun_modeli()
     db = _db()
     kod = _vitrin_kaynak_kodu(satir)
+    ted_id = _pazaryeri_tedarikci_esitle(
+        satir.satici_ad_soyad,
+        satir.telefon,
+        satir.iban,
+        satir.komisyon_orani,
+    )
     var = Urun.query.filter_by(kaynak_tipi=kod).first()
     if var is not None:
         var.silindi_mi = False
@@ -814,6 +846,9 @@ def _vitrine_ekle(satir):
         var.urun_adi = _metin(satir.urun_adi, 200) or var.urun_adi
         var.acilis_fiyati = float(satir.taban_fiyat or 0)
         var.guncel_fiyat = float(satir.taban_fiyat or 0)
+        var.hemen_al_fiyati = float(satir.satis_fiyati or 0)
+        if ted_id is not None and not getattr(var, "tedarikci_id", None):
+            var.tedarikci_id = ted_id
         fotolar = _vitrin_fotolarini_kopyala(satir)
         if fotolar:
             var.fotograflar = fotolar
@@ -847,6 +882,7 @@ def _vitrine_ekle(satir):
         kaynak_tipi=kod,
         stok_adedi=1,
         silindi_mi=False,
+        tedarikci_id=ted_id,
     )
     db.session.add(urun)
     db.session.flush()

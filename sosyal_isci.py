@@ -455,11 +455,16 @@ def tarayici_dongu(platform, hedef):
 
 def _cozum(ad, ham):
     try:
-        import canli_yayin_havuzu as havuz
+        from moduller.sosyal_havuz import meta_ve_dinleyici as havuz
 
         return getattr(havuz, ad)(ham)
     except Exception:
-        return ""
+        try:
+            import canli_yayin_havuzu as havuz
+
+            return getattr(havuz, ad)(ham)
+        except Exception:
+            return ""
 
 
 def _youtube_api_anahtari():
@@ -708,9 +713,14 @@ def tiktok_dongu(hedef):
 
 
 def _ws():
-    import canli_yayin_havuzu as havuz
+    try:
+        from moduller.sosyal_havuz import meta_ve_dinleyici as havuz
 
-    return havuz
+        return havuz
+    except Exception:
+        import canli_yayin_havuzu as havuz
+
+        return havuz
 
 
 def twitch_dongu(hedef):

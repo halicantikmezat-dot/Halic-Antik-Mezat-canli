@@ -349,7 +349,7 @@ def _meta_dogrulama_yaniti():
     token = str(request.args.get("hub.verify_token") or "")
     challenge = str(request.args.get("hub.challenge") or "")
     beklenen = (os.environ.get("META_WEBHOOK_VERIFY_TOKEN") or os.environ.get("ENTEGRASYON_TOKEN") or "").strip()
-    if mode == "subscribe" and challenge and beklenen and token == beklenen:
+    if mode == "subscribe" and challenge and beklenen and _sabit_esit_metin(token, beklenen):
         return Response(challenge, mimetype="text/plain")
     return Response("forbidden", status=403, mimetype="text/plain")
 
@@ -622,6 +622,21 @@ def _dinleyici_anlik():
         }
 
 
+def _orkestrator_platform_durumu(ad):
+    ork = _orkestrator_al()
+    if ork is None:
+        return None
+    try:
+        kayit = ork._hedefleri_oku()
+        kart = ork._kart(ad, kayit)
+        durum = str((kart or {}).get("durum") or "kapali").strip().lower()
+        if durum in ("bagli", "baglaniyor", "kapali", "hata"):
+            return "kapali" if durum == "hata" else durum
+    except Exception:
+        pass
+    return None
+
+
 def _dinleyici_ozet(kayit=None):
     from moduller.sosyal_havuz.kalici_depo_ve_push import _push_sayisi
 
@@ -636,17 +651,27 @@ def _dinleyici_ozet(kayit=None):
     except Exception:
         kopru_ozet = {}
 
-    kopru_plat = kopru_ozet.get("platformlar") or {}
+    with D.DINLEYICI_KILIT:
+        ork_devir = dict(D.ORK_DEVIR)
 
     def _durum(ad):
-        deger = anlik.get(ad) or "kapali"
-        if deger == "bagli" or kopru_plat.get(ad):
-            return "bagli"
+        deger = str(anlik.get(ad) or "kapali").strip().lower()
+        if ad in ork_devir or deger in ("bagli", "baglaniyor"):
+            ork_durum = _orkestrator_platform_durumu(ad)
+            if ork_durum in ("bagli", "baglaniyor"):
+                return ork_durum
+            if ad in ork_devir:
+                return ork_durum or "kapali"
+        if deger == "bagli":
+            isci = D.DINLEYICI_IS.get(ad)
+            if isci is not None and getattr(isci, "is_alive", lambda: False)():
+                return "bagli"
+            return "kapali"
+        if deger == "baglaniyor":
+            return "baglaniyor"
         return "kapali"
 
-    meta_durum = _durum("meta")
-    if kopru_plat.get("instagram") or kopru_plat.get("facebook"):
-        meta_durum = "bagli"
+    meta_durum = "bagli" if str(anlik.get("meta") or "") == "bagli" else "kapali"
 
     return {
         "pytchat": D.PYTCHAT_VAR,
@@ -901,12 +926,15 @@ def _orkestrator_birak(sahip):
             print(f"[CANLI YAYIN] {ad} orkestrator: {hata}", flush=True)
 
 
-def _orkestrator_not(ad, metin, bagli=False):
+def _orkestrator_not(ad, metin, bagli=False, durum=None):
     _dinleyici_mesaj_yaz(ad, metin)
-    if not bagli:
+    hedef_durum = str(durum or ("bagli" if bagli else "kapali")).strip().lower()
+    if hedef_durum not in ("bagli", "baglaniyor", "kapali"):
+        hedef_durum = "bagli" if bagli else "kapali"
+    if hedef_durum == "kapali":
         return
     with D.DINLEYICI_KILIT:
-        D.DINLEYICI_DURUM[ad] = "bagli"
+        D.DINLEYICI_DURUM[ad] = hedef_durum
     _olcum_yayinla(zorla=True)
 
 
@@ -961,7 +989,8 @@ def _orkestratore_devret(kayit, nesil=None):
             _orkestrator_not(ad, "Orkestratör açılamadı")
             continue
         if durum in ("baglaniyor", "bagli"):
-            _orkestrator_not(ad, "Orkestratör dinliyor", bagli=True)
+            not_metni = "Orkestratör dinliyor" if durum == "bagli" else "Orkestratör bağlanıyor"
+            _orkestrator_not(ad, not_metni, bagli=(durum == "bagli"), durum=durum)
             if durum == "baglaniyor" or onceki == hedef:
                 yeni[ad] = hedef
         elif durum == "dolu":
@@ -1095,7 +1124,12 @@ def _kopru_yonet(veri, islem):
         if durum == "baglaniyor":
             with D.DINLEYICI_KILIT:
                 D.ORK_DEVIR["tiktok"] = kullanici
-        _orkestrator_not("tiktok", "Orkestratör dinliyor", bagli=durum in ("baglaniyor", "bagli"))
+        _orkestrator_not(
+            "tiktok",
+            "Orkestratör dinliyor" if durum == "bagli" else "Orkestratör bağlanıyor",
+            bagli=(durum == "bagli"),
+            durum=durum,
+        )
         return _paket("@" + kullanici + " TikTok orkestratörde dinleniyor.")
     if platform == "instagram":
         kayit = _profil_kaynak(hedef)

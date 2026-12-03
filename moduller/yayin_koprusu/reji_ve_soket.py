@@ -349,9 +349,13 @@ def _patron_sesini_isle(dukkan, ses_b64, uzanti, gizli=True, sid=None):
                 pass
 
 
+def _reji_yetkili_mi():
+    return session.get("is_admin") is True and session.get("admin_2fa_ok") is True
+
+
 def _reji_ses_komutunu_al(veri):
-    if not session.get("is_admin"):
-        _reji_admin_yaz(request.sid, "[Gizli Reji] Yönetici oturumu yok. Panele yeniden girin.")
+    if not _reji_yetkili_mi():
+        _reji_admin_yaz(request.sid, "[Gizli Reji] Yönetici 2FA oturumu gerekli. Panele yeniden girin.")
         return
     veri = veri or {}
     ses = str(veri.get("audio") or "")
@@ -690,11 +694,11 @@ def _eski_bellek_kayitlarini_sil():
         if isinstance(an, (int, float)) and an <= esik:
             _son_duzeltme_ani.pop(anahtar, None)
     try:
-        from moduller.sosyal_havuz.meta_ve_dinleyici import bellek_kovalarini_temizle
+        from moduller.sosyal_havuz.canli_durum_ve_pey import bellek_kovalarini_temizle
 
         bellek_kovalarini_temizle(600)
     except Exception as hata:
-        print(f"[BELLEK] yorum kovalari atlandi: {hata}", flush=True)
+        print(f"[BELLEK] yorum kovalari temizlenemedi: {hata}", flush=True)
 
 
 def _bellek_temizleme_dongusu():
@@ -722,6 +726,12 @@ def soketleri_bagla():
     @socketio.on("connect")
     def handle_connect():
         try:
+            try:
+                kid = int(session.get("kullanici_id") or 0)
+            except (TypeError, ValueError):
+                kid = 0
+            if kid > 0:
+                join_room(f"kullanici_{kid}")
             for kimlik in _izleyici_kimlikleri():
                 _kimligi_bagla(request.sid, kimlik)
             izleyici_sayisini_yayinla()
@@ -745,13 +755,13 @@ def soketleri_bagla():
 
     @socketio.on("join_admin")
     def handle_join_admin():
-        if session.get("is_admin"):
+        if _reji_yetkili_mi():
             join_room("admin_room")
 
     @socketio.on("yonetici_duzeltmesi")
     def yonetici_duzeltmesi(veri):
         try:
-            if not session.get("is_admin"):
+            if not _reji_yetkili_mi():
                 return
             veri = veri or {}
             metin = _patron_papaganini_sil(ses_metnini_temizle(veri.get("metin")))
@@ -784,7 +794,7 @@ def soketleri_bagla():
     @socketio.on("patron_yayin_metni")
     def patron_yayin_metni(veri):
         try:
-            if not session.get("is_admin"):
+            if not _reji_yetkili_mi():
                 return
             veri = veri or {}
             metin = ses_metnini_temizle(veri.get("metin"))
@@ -798,7 +808,7 @@ def soketleri_bagla():
     @socketio.on("moderator_ses_parcasi")
     def moderator_ses_parcasi(veri):
         try:
-            if not session.get("is_admin"):
+            if not _reji_yetkili_mi():
                 return
             veri = veri or {}
             parca = str(veri.get("parca") or "")
@@ -840,7 +850,7 @@ def soketleri_bagla():
             ses = str(veri.get("audio") or "")
             if not ses or len(ses) > 8000000:
                 return
-            if not session.get("is_admin"):
+            if not _reji_yetkili_mi():
                 return
             hedefler = diger_canli_kapi.hedeflerden_digeri_cikar(
                 _reji_hedef_listesi(veri.get("dukkan") or veri.get("room") or "gumus")
@@ -857,7 +867,7 @@ def soketleri_bagla():
     @socketio.on("admin_voice_chunk")
     def admin_voice_chunk(veri):
         try:
-            if not session.get("is_admin"):
+            if not _reji_yetkili_mi():
                 return
             veri = veri or {}
             parca = veri.get("parca") or veri.get("chunk") or veri.get("data") or ""
@@ -890,10 +900,12 @@ def soketleri_bagla():
     @socketio.on("admin_voice_end")
     def admin_voice_end(veri=None):
         try:
-            if not session.get("is_admin"):
+            if not _reji_yetkili_mi():
                 return
             veri = veri or {}
-            hedefler = _reji_hedef_listesi(veri.get("dukkan") or veri.get("room") or "gumus")
+            hedefler = diger_canli_kapi.hedeflerden_digeri_cikar(
+                _reji_hedef_listesi(veri.get("dukkan") or veri.get("room") or "gumus")
+            )
             for dukkan in hedefler:
                 _iki_odayi("play_admin_voice", {"bitti": True, "dukkan": dukkan}, dukkan)
         finally:
@@ -923,6 +935,12 @@ def soketleri_bagla():
                 kayit_no = None
             _sahne_izleyicisi_yaz(request.sid, dukkan, ad, kayit_no)
             join_room(dukkan)
+            try:
+                oturum_kid = int(session.get("kullanici_id") or 0)
+            except (TypeError, ValueError):
+                oturum_kid = 0
+            if oturum_kid > 0:
+                join_room(f"kullanici_{oturum_kid}")
             if dukkan == "diger" and not session.get("is_admin"):
                 if diger_canli_kapi.dokun(
                     request.sid, veri.get("oturum"), veri.get("nesil"), ad, kayit_no,
@@ -998,7 +1016,7 @@ def soketleri_bagla():
     @socketio.on("diger_spiker_anahtar")
     def diger_spiker_anahtar(veri):
         try:
-            if not session.get("is_admin"):
+            if not _reji_yetkili_mi():
                 return
             veri = veri or {}
             if str(veri.get("dukkan") or "").strip().lower() != "diger":
@@ -1014,7 +1032,7 @@ def soketleri_bagla():
     @socketio.on("diger_mikrofon_durum")
     def diger_mikrofon_durum(veri):
         try:
-            if not session.get("is_admin"):
+            if not _reji_yetkili_mi():
                 return
             veri = veri or {}
             if str(veri.get("dukkan") or "").strip().lower() != "diger":
@@ -1027,7 +1045,7 @@ def soketleri_bagla():
     @socketio.on("diger_reji_mikrofon_mute")
     def diger_reji_mikrofon_mute(veri):
         try:
-            if not session.get("is_admin"):
+            if not _reji_yetkili_mi():
                 return
             veri = veri or {}
             if str(veri.get("dukkan") or "").strip().lower() != "diger":
@@ -1137,7 +1155,7 @@ def soketleri_bagla():
             durum = (oda.get("durum") or {}).get("durum")
             if not oda.get("aktif_urun_id") or durum in ("bosta", "Satıldı", "Pas"):
                 return
-            if session.get("is_admin"):
+            if _reji_yetkili_mi():
                 metin = str(veri.get("metin") or "").strip()
             else:
                 urun = db.session.get(Urun, oda.get("aktif_urun_id"))
@@ -1149,7 +1167,7 @@ def soketleri_bagla():
 
     @socketio.on("admin_sesli_komut")
     def handle_admin_sesli_komut(data):
-        if not session.get("is_admin"):
+        if not _reji_yetkili_mi():
             return
         dukkan = (data or {}).get("dukkan", "gumus")
         metin = ((data or {}).get("metin") or "").strip()

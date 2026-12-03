@@ -98,45 +98,54 @@ stop_signal = False
 patron_konusuyor = False
 patron_dinleme_aktif = True
 
-DUKKAN_ISIMLERI = {
-    "gumus": "Gümüş",
-    "antika": "Antika",
-    "toptan": "Toptan",
-    "kozmetik": "Kozmetik",
-    "bijuteri": "Bijuteri",
-    "hirdavat": "Hırdavat",
-    "tasarim": "Tasarım",
-    "modelaraba": "Model Araba",
-    "karma": "Karma Satış",
-    "diger": "Serbest Mezat",
-    "porselen": "Porselen / Seramik",
-    "bakir": "Bakır / Pirinç / Madenler",
-    "elektronik": "Elektrik / Elektronik",
-    "plak": "Plak / Kaset",
-    "retro": "Hediyelik & Retro",
-    "evyasam": "Ev & Yaşam",
-    "tekstil": "Tekstil",
-}
+try:
+    from moduller.cekirdek import DUKKANLAR as _CEKIRDEK_DUKKANLAR
+except Exception:
+    _CEKIRDEK_DUKKANLAR = None
 
-DUKKAN_TABAN_ARTIS = {
-    "gumus": 50.0,
-    "antika": 100.0,
-    "toptan": 100.0,
-    "kozmetik": 20.0,
-    "bijuteri": 20.0,
-    "hirdavat": 50.0,
-    "tasarim": 100.0,
-    "modelaraba": 50.0,
-    "karma": 50.0,
-    "diger": 25.0,
-    "porselen": 50.0,
-    "bakir": 50.0,
-    "elektronik": 50.0,
-    "plak": 50.0,
-    "retro": 50.0,
-    "evyasam": 100.0,
-    "tekstil": 50.0,
-}
+if isinstance(_CEKIRDEK_DUKKANLAR, dict) and _CEKIRDEK_DUKKANLAR:
+    DUKKAN_ISIMLERI = {kod: str(bilgi.get("ad") or kod) for kod, bilgi in _CEKIRDEK_DUKKANLAR.items()}
+    DUKKAN_TABAN_ARTIS = {kod: float(bilgi.get("min_artis") or 50.0) for kod, bilgi in _CEKIRDEK_DUKKANLAR.items()}
+else:
+    DUKKAN_ISIMLERI = {
+        "gumus": "Gümüş",
+        "antika": "Antika",
+        "toptan": "Toptan",
+        "kozmetik": "Kozmetik",
+        "bijuteri": "Bijuteri",
+        "hirdavat": "Hırdavat & Yapı",
+        "tasarim": "Tasarım",
+        "modelaraba": "Klasik Arabalar",
+        "karma": "Oyuncaklar",
+        "diger": "Diğer - Her Şey",
+        "porselen": "Porselen / Seramik",
+        "bakir": "Bakır / Pirinç / Madenler",
+        "elektronik": "Elektronik",
+        "plak": "Plak / Kaset",
+        "retro": "Hediyelik & Retro",
+        "evyasam": "Ev & Yaşam",
+        "tekstil": "Tekstil",
+    }
+
+    DUKKAN_TABAN_ARTIS = {
+        "gumus": 50.0,
+        "antika": 100.0,
+        "toptan": 100.0,
+        "kozmetik": 20.0,
+        "bijuteri": 20.0,
+        "hirdavat": 50.0,
+        "tasarim": 100.0,
+        "modelaraba": 50.0,
+        "karma": 50.0,
+        "diger": 25.0,
+        "porselen": 50.0,
+        "bakir": 50.0,
+        "elektronik": 50.0,
+        "plak": 50.0,
+        "retro": 50.0,
+        "evyasam": 100.0,
+        "tekstil": 50.0,
+    }
 
 DUKKAN_HAFIZALARI = {}
 for kod in DUKKAN_ISIMLERI.keys():

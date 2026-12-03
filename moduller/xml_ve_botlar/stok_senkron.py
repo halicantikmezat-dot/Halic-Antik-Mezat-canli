@@ -352,6 +352,8 @@ def _xml_stok_veritabanina_uygula(url, harita):
                     video="", ses_dosyasi="", durum="Aktif", silindi_mi=False,
                     kaynak_tipi="xml", stok_adedi=yeni_stok, xml_kaynak_url=hedef_url,
                 )
+                if hasattr(yeni_urun, "eklenme_tarihi") and getattr(yeni_urun, "eklenme_tarihi", None) is None:
+                    yeni_urun.eklenme_tarihi = datetime.now(timezone.utc)
                 db.session.add(yeni_urun)
                 indeks.setdefault(anahtar, []).append(yeni_urun)
                 kaydet()
@@ -570,10 +572,12 @@ def xml_stok_senkron_calistir(yalniz_id=None, zorla=False):
                     try:
                         url = kaynak["url"]
                         kalan = _xml_kota_kalan_saniye(kaynak)
-                        if kalan:
+                        if kalan and not zorla:
                             kaynak["son_hata"] = "Kota aşıldı. Yeniden deneme için kalan süre: " + _xml_kota_bekleme_yazisi(kalan)
                             print("[XML] kota beklemesi, istek atılmadı: " + kaynak["son_hata"], flush=True)
                             continue
+                        if zorla and kalan:
+                            kaynak["kota_bitis"] = 0
                         _oturumu_birak()
                         ham = _xml_kaynagi_indir(url)
                         if not _xml_govde_urun_icerir(ham):
@@ -679,9 +683,10 @@ def xml_toptancilar_api():
             for kaynak in liste:
                 if kaynak.get("id") == kaynak_id:
                     kaynak["kar_orani"] = oran
+                    _XML_STOK_GOVDE_OZET.pop(kaynak.get("url"), None)
             _xml_toptanci_listesi_yaz(liste)
             db.session.commit()
-            return _xml_toptanci_yaniti(liste, f"Kâr oranı %{oran:g} kaydedildi. Fiyat, sonraki senkronda tedarikçi baz fiyatına bu oran eklenerek yenilenir.")
+            return _xml_toptanci_yaniti(liste, f"Kâr oranı %{oran:g} kaydedildi. Önbellek temizlendi; fiyat bir sonraki senkronda yenilenir.")
         if kaynak_id and "aktif" in veri and not veri.get("url") and not veri.get("senkron"):
             for kaynak in liste:
                 if kaynak.get("id") == kaynak_id:

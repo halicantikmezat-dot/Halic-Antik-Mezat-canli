@@ -87,6 +87,7 @@ _TUTAR_ONLAR = {
 _KUMBARA_CAPRAZ = []
 _KUMBARA_CAPRAZ_KILIT = BoundedSemaphore(1)
 _KUMBARA_CAPRAZ_SIRA = 9000000
+_KUMBARA_CAPRAZ_YUKLENDI = False
 _KUMBARA_CAPRAZ_TAVAN = 500
 
 
@@ -552,7 +553,7 @@ def _satis_olay_alanlari(urun, kazanan_adi, kazanan_id, fiyat, urun_adi=None, lo
 
 
 def _kumbara_capraz_kaydet(urun, kazanan_adi, fiyat, urun_adi=None, lot_no=None, platform=None):
-    global _KUMBARA_CAPRAZ_SIRA
+    global _KUMBARA_CAPRAZ_SIRA, _KUMBARA_CAPRAZ_YUKLENDI
     try:
         from diger_canli_sahne import _donem_tarihi, kazanan_ayir
     except Exception:
@@ -577,6 +578,16 @@ def _kumbara_capraz_kaydet(urun, kazanan_adi, fiyat, urun_adi=None, lot_no=None,
     simdi = time.time()
     ad_urun = urun_adi if urun_adi not in (None, "") else getattr(urun, "urun_adi", "")
     with _KUMBARA_CAPRAZ_KILIT:
+        if not _KUMBARA_CAPRAZ_YUKLENDI:
+            try:
+                from diger_canli_sahne import kumbara_son_id_oku
+
+                en_yuksek = kumbara_son_id_oku(min_id=9000000)
+                if en_yuksek > _KUMBARA_CAPRAZ_SIRA:
+                    _KUMBARA_CAPRAZ_SIRA = en_yuksek
+                _KUMBARA_CAPRAZ_YUKLENDI = True
+            except Exception:
+                pass
         for eski in reversed(_KUMBARA_CAPRAZ):
             if simdi - eski["an"] > 25:
                 break
@@ -1097,30 +1108,8 @@ def _sessizlik_anonsu(dukkan):
 
 
 def _sessizlik_dongusu():
-    time.sleep(8)
-    while True:
-        try:
-            simdi = time.time()
-            for dukkan, oda in list(odalar.items()):
-                if not oda.get("aktif_urun_id"):
-                    continue
-                durum = str((oda.get("durum") or {}).get("durum") or "")
-                if durum in ("Satıldı", "Pas", "bosta"):
-                    continue
-                son = float(oda.get("son_hareket") or 0)
-                if son <= 0:
-                    oda["son_hareket"] = simdi
-                    continue
-                if simdi - son < 25:
-                    continue
-                if simdi - float(oda.get("son_sessizlik") or 0) < 25:
-                    continue
-                oda["son_sessizlik"] = simdi
-                oda["son_hareket"] = simdi
-                socketio.start_background_task(_sessizlik_anonsu, dukkan)
-        except Exception as hata:
-            print(f"[SESSİZLİK] {hata}", flush=True)
-        time.sleep(5)
+    """Sessizlik anonsu devre dışıyken gereksiz arkaplan görevi üretmez."""
+    return
 
 
 def _otonom_urun_satildi(urun):
@@ -1523,8 +1512,13 @@ def _dukkan_otonom_dongusu_ic(dukkan):
                     else:
                         secim = _otonom_siradaki_sec(dukkan, son_biten_id)
                         if secim is None:
-                            socketio.sleep(3)
+                            if oda.get("otonom_bos_uyari") != "bekliyor":
+                                oda["otonom_bos_uyari"] = "bekliyor"
+                                _otonom_hatayi_bildir(dukkan, "Bekleyen satılmamış ürün yok; yeni ürün eklenene kadar bekleniyor.")
+                            _oturumu_birak()
+                            socketio.sleep(15)
                             continue
+                        oda.pop("otonom_bos_uyari", None)
                         secilen_urun, acilis_fiyati, kazanan, kazanan_id, yeniden_sahne = secim
                         if yeniden_sahne and not _otonom_secileni_yayinla(
                             dukkan, secilen_urun, acilis_fiyati, kazanan, kazanan_id

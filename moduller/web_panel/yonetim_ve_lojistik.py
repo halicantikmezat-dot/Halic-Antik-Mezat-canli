@@ -35,8 +35,80 @@ from moduller.web_panel.guvenlik import (
     BAN_MESAJI,
     bani_kaldir,
     kara_listeye_yaz,
+    kullanici_soketleri,
     kullanici_soketlerini_kes,
 )
+
+
+def _tc_maskele(deger):
+    metin = "".join(ch for ch in str(deger or "") if ch.isdigit())
+    if not metin:
+        return "-"
+    if len(metin) <= 4:
+        return "***"
+    return metin[:2] + ("*" * (len(metin) - 4)) + metin[-2:]
+
+
+def _iban_maskele(deger):
+    metin = str(deger or "").replace(" ", "").upper()
+    if not metin:
+        return "-"
+    if len(metin) <= 8:
+        return "****"
+    return metin[:4] + ("*" * (len(metin) - 8)) + metin[-4:]
+
+
+def _tedarikci_ve_katalog_senkronla(urun, silindi=False):
+    kaynak = str(getattr(urun, "kaynak_tipi", "") or "")
+    if not kaynak.startswith("tedarikci:"):
+        return
+    try:
+        t_id = int(kaynak.split(":", 1)[1])
+    except (TypeError, ValueError):
+        return
+    try:
+        from tedarikci_modeller import TedarikciUrunleri
+
+        satir = db.session.get(TedarikciUrunleri, t_id)
+        if satir is None:
+            return
+        if silindi:
+            if not bool(getattr(satir, "hakedis_odendi", False)):
+                satir.durum = "silindi"
+            oge_id = str(getattr(satir, "katalog_oge_id", "") or "")
+            if oge_id:
+                import katalog_havuzu as katalog
+
+                with katalog._KILIT:
+                    kayitlar = katalog._havuz()
+                    kalan = [k for k in kayitlar if str(k.get("id") or "") != oge_id]
+                    if len(kalan) != len(kayitlar):
+                        katalog._yaz(katalog._HAVUZ_YOL, kalan)
+                satir.katalog_oge_id = ""
+        else:
+            satir.urun_adi = str(urun.urun_adi or satir.urun_adi or "")[:200]
+            satir.taban_fiyat = float(urun.acilis_fiyati or 0)
+            satir.satis_fiyati = float(urun.hemen_al_fiyati or 0)
+            satir.hedef_kategori = str(urun.dukkan_kodu or satir.hedef_kategori or "")[:120]
+            oge_id = str(getattr(satir, "katalog_oge_id", "") or "")
+            if oge_id:
+                import katalog_havuzu as katalog
+
+                with katalog._KILIT:
+                    kayitlar = katalog._havuz()
+                    degisti = False
+                    for kayit in kayitlar:
+                        if str(kayit.get("id") or "") == oge_id:
+                            kayit["ad"] = satir.urun_adi
+                            kayit["baslangic_fiyati"] = float(satir.taban_fiyat or 0)
+                            kayit["hemen_al_fiyati"] = float(satir.satis_fiyati or 0)
+                            kayit["dukkan"] = satir.hedef_kategori
+                            degisti = True
+                            break
+                    if degisti:
+                        katalog._yaz(katalog._HAVUZ_YOL, kayitlar)
+    except Exception as hata:
+        print(f"[SENKRON] tedarikci/katalog guncelleme atlandi: {hata}", flush=True)
 from moduller.web_panel.modeller import (
     Ayar,
     Elestiri,
@@ -138,7 +210,8 @@ def admin_yedek_indir():
         ad = "halic_antik_yedek_" + datetime.now().strftime("%Y%m%d_%H%M") + ".json"
         return send_file(io.BytesIO(ham), as_attachment=True, download_name=ad, mimetype="application/json")
     except Exception as hata:
-        return jsonify({"success": False, "mesaj": "Yedek oluşturulamadı: " + str(hata)}), 500
+        print(f"[ADMIN] yedek hatasi: {hata}", flush=True)
+        return jsonify({"success": False, "mesaj": "Yedek oluşturulamadı."}), 500
 
 
 @app.route("/admin/uyeler", methods=["GET"])
@@ -185,7 +258,8 @@ def admin_uye_kaydet():
         return jsonify({"success": True, "mesaj": "Üye kaydedildi.", "uye": _uye_satiri(kullanici)})
     except Exception as hata:
         db.session.rollback()
-        return jsonify({"success": False, "mesaj": str(hata)}), 500
+        print(f"[ADMIN] uye kaydet hatasi: {hata}", flush=True)
+        return jsonify({"success": False, "mesaj": "Üye kaydedilemedi."}), 500
     finally:
         db.session.remove()
 
@@ -230,7 +304,8 @@ def admin_icerik_madde_kaydet():
         return jsonify({"success": True, "madde": icerik_maddesi_sozlugu(satir)})
     except Exception as hata:
         db.session.rollback()
-        return jsonify({"success": False, "mesaj": str(hata)}), 500
+        print(f"[ADMIN] icerik kaydet hatasi: {hata}", flush=True)
+        return jsonify({"success": False, "mesaj": "İçerik maddesi kaydedilemedi."}), 500
     finally:
         db.session.remove()
 
@@ -257,7 +332,8 @@ def admin_icerik_madde_sil():
         return jsonify({"success": True})
     except Exception as hata:
         db.session.rollback()
-        return jsonify({"success": False, "mesaj": str(hata)}), 500
+        print(f"[ADMIN] icerik sil hatasi: {hata}", flush=True)
+        return jsonify({"success": False, "mesaj": "İçerik maddesi silinemedi."}), 500
     finally:
         db.session.remove()
 
@@ -287,7 +363,8 @@ def admin_icerik_madde_sirala():
         return jsonify({"success": True, "maddeler": [icerik_maddesi_sozlugu(s) for s in satirlar]})
     except Exception as hata:
         db.session.rollback()
-        return jsonify({"success": False, "mesaj": str(hata)}), 500
+        print(f"[ADMIN] icerik sirala hatasi: {hata}", flush=True)
+        return jsonify({"success": False, "mesaj": "Sıralama güncellenemedi."}), 500
     finally:
         db.session.remove()
 
@@ -336,7 +413,8 @@ def admin_urun_ara_api():
         urunler = sorgu.order_by(Urun.lot_no.asc()).limit(50).all()
         return jsonify({"success": True, "dukkan": dukkan, "urunler": [u.to_dict(hafif=False) for u in urunler]})
     except Exception as e:
-        return jsonify({"success": False, "urunler": [], "hata": str(e)}), 200
+        print(f"[VITRIN_API] katalog listeleme hatasi: {e}", flush=True)
+        return jsonify({"success": False, "urunler": [], "hata": "Ürünler yüklenemedi."}), 200
     finally:
         db.session.remove()
 
@@ -451,7 +529,7 @@ def durum_getir():
     except Exception as e:
         db.session.rollback()
         print("DURUM_GETIR_HATA:", e)
-        return jsonify({"error": str(e), "urunler": []}), 200
+        return jsonify({"error": "Durum yüklenemedi.", "urunler": []}), 200
     finally:
         db.session.remove()
 
@@ -481,7 +559,8 @@ def admin_sozlesme_ekle():
         return jsonify({"success": True, "mesaj": "Sözleşme başarıyla kaydedildi.", "sozlesme_no": yeni_no, "id": yeni_sozlesme.id})
     except Exception as e:
         db.session.rollback()
-        return jsonify({"success": False, "mesaj": str(e)}), 500
+        print(f"[SOZLESME] ekleme hatasi: {e}", flush=True)
+        return jsonify({"success": False, "mesaj": "Sözleşme kaydedilemedi."}), 500
 
 
 @app.route("/admin/sozlesmeler-listele", methods=["GET"])
@@ -493,7 +572,7 @@ def admin_sozlesmeler_listele():
             "success": True,
             "sozlesmeler": [
                 {
-                    "id": s.id, "no": s.sozlesme_no, "ad": s.teslim_eden_ad, "tc": s.teslim_eden_tc,
+                    "id": s.id, "no": s.sozlesme_no, "ad": s.teslim_eden_ad, "tc": _tc_maskele(s.teslim_eden_tc),
                     "tel": s.teslim_eden_tel, "urun": s.urun_adi, "deger": s.tahmini_deger,
                     "komisyon": s.komisyon_orani,
                     "tarih": s.olusturma_tarihi.strftime("%d.%m.%Y %H:%M") if s.olusturma_tarihi else "-",
@@ -502,7 +581,8 @@ def admin_sozlesmeler_listele():
             ],
         })
     except Exception as e:
-        return jsonify({"success": False, "sozlesmeler": [], "hata": str(e)})
+        print(f"[SOZLESME] listeleme hatasi: {e}", flush=True)
+        return jsonify({"success": False, "sozlesmeler": [], "hata": "Sözleşmeler listelenemedi."})
 
 
 @app.route("/admin/sozlesme-detay/<int:sozlesme_id>", methods=["GET"])
@@ -514,8 +594,8 @@ def admin_sozlesme_detay(sozlesme_id):
     return jsonify({
         "success": True,
         "sozlesme": {
-            "id": s.id, "no": s.sozlesme_no, "ad": s.teslim_eden_ad, "tc": s.teslim_eden_tc,
-            "tel": s.teslim_eden_tel, "iban": s.teslim_eden_iban, "adres": s.teslim_eden_adres,
+            "id": s.id, "no": s.sozlesme_no, "ad": s.teslim_eden_ad, "tc": _tc_maskele(s.teslim_eden_tc),
+            "tel": s.teslim_eden_tel, "iban": _iban_maskele(s.teslim_eden_iban), "adres": s.teslim_eden_adres,
             "urun": s.urun_adi, "kategori": s.kategori, "ekspertiz_notu": s.ekspertiz_notu,
             "deger": s.tahmini_deger, "komisyon": s.komisyon_orani,
             "tarih": s.olusturma_tarihi.strftime("%d.%m.%Y") if s.olusturma_tarihi else "-",
@@ -545,7 +625,8 @@ def on_teklif_sil():
         return jsonify({"success": False, "mesaj": "Ön teklif bulunamadı."}), 404
     except Exception as e:
         db.session.rollback()
-        return jsonify({"success": False, "mesaj": str(e)}), 500
+        print(f"[ON_TEKLIF] silme hatasi: {e}", flush=True)
+        return jsonify({"success": False, "mesaj": "Ön teklif silinemedi."}), 500
 
 
 @app.route("/on-teklif-guncelle", methods=["POST"])
@@ -573,7 +654,8 @@ def on_teklif_guncelle():
         return jsonify({"success": False, "mesaj": "Ön teklif bulunamadı."}), 404
     except Exception as e:
         db.session.rollback()
-        return jsonify({"success": False, "mesaj": str(e)}), 500
+        print(f"[ON_TEKLIF] guncelleme hatasi: {e}", flush=True)
+        return jsonify({"success": False, "mesaj": "Ön teklif güncellenemedi."}), 500
 
 
 _GELIVER_FIRMA_KODLARI = {
@@ -801,7 +883,8 @@ def musteri_dosya_sil():
         return jsonify({"success": True, "mesaj": "Müşterinin tüm dosyası sıfırlandı ve ürünler havuza alındı."})
     except Exception as e:
         db.session.rollback()
-        return jsonify({"success": False, "error": str(e)}), 500
+        print(f"[ADMIN] musteri dosya sifirlama hatasi: {e}", flush=True)
+        return jsonify({"success": False, "error": "İşlem tamamlanamadı."}), 500
 
 
 @app.route("/api/cloudinary-imza", methods=["POST"])
@@ -866,7 +949,8 @@ def urun_ekle():
         return jsonify({"success": True, "dukkan": dukkan, "lot_no": lot_no})
     except Exception as e:
         db.session.rollback()
-        return jsonify({"success": False, "mesaj": str(e)}), 500
+        print(f"[URUN] ekleme hatasi: {e}", flush=True)
+        return jsonify({"success": False, "mesaj": "Ürün eklenemedi."}), 500
 
 
 @app.route("/urun-guncelle", methods=["POST"])
@@ -897,6 +981,7 @@ def urun_guncelle():
                 oda["durum"]["pey"] = urun.acilis_fiyati
                 urun.guncel_fiyat = urun.acilis_fiyati
         db.session.add(urun)
+        _tedarikci_ve_katalog_senkronla(urun, silindi=False)
         db.session.commit()
         if oda["aktif_urun_id"] == urun.id and eski_dukkan == yeni_dukkan:
             from moduller.yayin_koprusu.mezat_motoru import sahneyi_herkese_yayinla
@@ -905,7 +990,8 @@ def urun_guncelle():
         return jsonify({"success": True, "mesaj": "Ürün başarıyla güncellendi."})
     except Exception as e:
         db.session.rollback()
-        return jsonify({"success": False, "mesaj": str(e)}), 500
+        print(f"[URUN] guncelleme hatasi: {e}", flush=True)
+        return jsonify({"success": False, "mesaj": "Ürün güncellenemedi."}), 500
 
 
 @app.route("/urun-sil", methods=["POST"])
@@ -920,6 +1006,7 @@ def urun_sil():
         if odalar[dukkan]["aktif_urun_id"] == urun.id:
             odalar[dukkan]["aktif_urun_id"] = None
             odalar[dukkan]["durum"].update({"durum": "Bekliyor", "sure_bitis": 0, "pey": 0, "kazanan": "Yok", "kazanan_id": None})
+        _tedarikci_ve_katalog_senkronla(urun, silindi=True)
         db.session.commit()
         return jsonify({"success": True, "mesaj": "Ürün çöp kutusuna taşındı."})
     return jsonify({"success": False, "mesaj": "Ürün bulunamadı."})
@@ -1022,6 +1109,7 @@ def cop_kutusundan_kalici_sil():
                 if odalar[dukkan]["aktif_urun_id"] == urun.id:
                     odalar[dukkan]["aktif_urun_id"] = None
                     odalar[dukkan]["durum"].update({"durum": "Bekliyor", "sure_bitis": 0, "pey": 0, "kazanan": "Yok", "kazanan_id": None})
+                _tedarikci_ve_katalog_senkronla(urun, silindi=True)
                 db.session.delete(urun)
                 db.session.commit()
                 return jsonify({"success": True, "mesaj": "Ürün kalıcı olarak silindi."})
@@ -1037,7 +1125,8 @@ def cop_kutusundan_kalici_sil():
                 return jsonify({"success": True, "mesaj": "Müşteri kalıcı olarak silindi."})
     except Exception as e:
         db.session.rollback()
-        return jsonify({"success": False, "mesaj": str(e)}), 500
+        print(f"[COP] kalici silme hatasi: {e}", flush=True)
+        return jsonify({"success": False, "mesaj": "Kayıt silinemedi."}), 500
     return jsonify({"success": False, "mesaj": "Kayıt bulunamadı."})
 
 
@@ -1056,13 +1145,15 @@ def cop_kutusunu_kalici_bosalt():
             if dukkan in odalar and odalar[dukkan].get("aktif_urun_id") == urun.id:
                 odalar[dukkan]["aktif_urun_id"] = None
                 odalar[dukkan]["durum"].update({"durum": "Bekliyor", "sure_bitis": 0, "pey": 0, "kazanan": "Yok", "kazanan_id": None})
+            _tedarikci_ve_katalog_senkronla(urun, silindi=True)
             db.session.delete(urun)
             adet += 1
         db.session.commit()
         return jsonify({"success": True, "silinen": adet, "mesaj": f"Çöp kutusundaki {adet} ürün kalıcı olarak silindi."})
     except Exception as hata:
         db.session.rollback()
-        return jsonify({"success": False, "mesaj": f"Çöp kutusu boşaltılamadı: {hata}"}), 500
+        print(f"[COP] bosaltma hatasi: {hata}", flush=True)
+        return jsonify({"success": False, "mesaj": "Çöp kutusu boşaltılamadı."}), 500
 
 
 MUZIK_VARSAYILAN_VIDEO = "j12l7mQANFU"
@@ -1422,7 +1513,8 @@ def _studyo_gorsel_analiz(mime, ham_bayt):
         except Exception:
             ham = _tamamla(None)
     except Exception as e:
-        return {}, "Görsel analizi tamamlanamadı: " + str(e)
+        print(f"[STUDYO] gorsel analiz hatasi: {e}", flush=True)
+        return {}, "Görsel analizi tamamlanamadı."
     return _studyo_alanlari(_studyo_json_ayikla(ham)), ""
 
 
@@ -1448,7 +1540,8 @@ def studyo_analiz():
             return jsonify({"success": False, "mesaj": hata})
         return jsonify({"success": True, "analiz": analiz})
     except Exception as e:
-        return jsonify({"success": False, "mesaj": str(e)})
+        print(f"[STUDYO] analiz istegi hatasi: {e}", flush=True)
+        return jsonify({"success": False, "mesaj": "Görsel analizi yapılamadı."})
 
 
 @app.route("/api/studyo/transfer", methods=["POST"])
@@ -1554,7 +1647,8 @@ def studyo_transfer():
         return jsonify({"success": True, "lot_no": lot_no, "dukkan": dukkan, "id": yeni_urun.id})
     except Exception as e:
         db.session.rollback()
-        return jsonify({"success": False, "mesaj": str(e)}), 500
+        print(f"[STUDYO] transfer hatasi: {e}", flush=True)
+        return jsonify({"success": False, "mesaj": "Ürün stüdyodan aktarılamadı."}), 500
 
 
 def _rapor_yolu():
@@ -1588,7 +1682,8 @@ def excel_indir():
         output.seek(0)
         return send_file(output, as_attachment=True, download_name=f"mezat_raporu_{suan_utc().strftime('%Y%m%d_%H%M%S')}.xlsx", mimetype="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
     except Exception as e:
-        return str(e), 500
+        print(f"[EXCEL] rapor hatasi: {e}", flush=True)
+        return "Excel raporu oluşturulamadı.", 500
 
 
 @app.route("/admin/bizimhesap-aktarim-excel", methods=["GET"])
@@ -1779,4 +1874,132 @@ def itiraz_duzelt_bildir():
         return jsonify({"success": False, "mesaj": "Kayıt bulunamadı."})
     kayit.durum = "Düzeltildi"
     db.session.commit()
-    return jsonify({"success": True})
+    musteri_adi = saf_isim_temizle(getattr(kayit, "musteri_adi", "") or "")
+    kullanici = None
+    if musteri_adi:
+        kullanici = Kullanici.query.filter(
+            Kullanici.silindi_mi.is_(False),
+            func.lower(Kullanici.ad_soyad) == musteri_adi.lower(),
+        ).first()
+    bildirim = {
+        "id": kayit.id,
+        "kaynak": kaynak,
+        "musteri_id": kullanici.id if kullanici else None,
+        "musteri_adi": musteri_adi or (getattr(kayit, "musteri_adi", "") or ""),
+        "mesaj": "İtirazınız incelendi ve yönetici tarafından düzeltildi.",
+    }
+    bildirildi = False
+    if kullanici is not None:
+        socketio.emit("itiraz_duzeltildi", bildirim, room=f"kullanici_{kullanici.id}")
+        bildirildi = True
+        if not kullanici_soketleri.get(kullanici.id):
+            hedef_dukkan = str(getattr(kayit, "dukkan_kodu", "") or "").strip()
+            if hedef_dukkan:
+                socketio.emit("itiraz_duzeltildi", bildirim, room=hedef_dukkan)
+    else:
+        hedef_dukkan = str(getattr(kayit, "dukkan_kodu", "") or "").strip()
+        if hedef_dukkan:
+            socketio.emit("itiraz_duzeltildi", bildirim, room=hedef_dukkan)
+            bildirildi = True
+    return jsonify({"success": True, "bildirildi": bildirildi})
+
+
+@app.route("/admin/sms-gonder", methods=["POST"])
+@admin_required
+def admin_sms_gonder():
+    import smtplib
+    from email.mime.text import MIMEText
+
+    veri = request.json or {}
+    musteri_adi = saf_isim_temizle(veri.get("musteri_adi") or veri.get("musteri") or "")
+    urunler_metni = str(veri.get("urunler_metni") or veri.get("urunler") or "").strip()[:500]
+    try:
+        tutar = round(float(veri.get("tutar") or 0), 2)
+    except (TypeError, ValueError):
+        tutar = 0.0
+    try:
+        musteri_id = int(veri.get("musteri_id") or 0)
+    except (TypeError, ValueError):
+        musteri_id = 0
+    kullanici = db.session.get(Kullanici, musteri_id) if musteri_id > 0 else None
+    if kullanici is None and musteri_adi:
+        kullanici = Kullanici.query.filter(
+            Kullanici.silindi_mi.is_(False),
+            func.lower(Kullanici.ad_soyad) == musteri_adi.lower(),
+        ).first()
+    if kullanici is None:
+        return jsonify({"success": False, "mesaj": "Müşteri kaydı bulunamadı."}), 404
+
+    mesaj_metni = (
+        f"Sayın {kullanici.ad_soyad}, mezat borç bakiyeniz {tutar:g} TL"
+        + (f" ({urunler_metni})" if urunler_metni else "")
+        + ". Ödeme ve kargo adımlarınızı sepetinizden tamamlayabilirsiniz."
+    )
+    kanallar = []
+
+    # 1) Aktif canlı oturum bildirimi (Socket.IO)
+    aktif_soketler = kullanici_soketleri.get(kullanici.id) or set()
+    socketio.emit(
+        "musteri_bildirimi",
+        {
+            "musteri_id": kullanici.id,
+            "musteri_adi": kullanici.ad_soyad,
+            "tutar": tutar,
+            "urunler": urunler_metni,
+            "mesaj": mesaj_metni,
+        },
+        room=f"kullanici_{kullanici.id}",
+    )
+    if aktif_soketler:
+        kanallar.append("Canlı Bildirim")
+
+    # 2) Harici SMS webhook varsa gerçek gönderim
+    sms_webhook = (os.environ.get("SMS_WEBHOOK_URL") or "").strip()
+    if sms_webhook and kullanici.telefon:
+        try:
+            r = requests.post(
+                sms_webhook,
+                json={"telefon": kullanici.telefon, "ad": kullanici.ad_soyad, "mesaj": mesaj_metni, "tutar": tutar},
+                timeout=6,
+            )
+            if 200 <= r.status_code < 300:
+                kanallar.append("SMS")
+        except Exception as hata:
+            print(f"[BILDIRIM] SMS webhook hatasi: {hata}", flush=True)
+
+    # 3) E-posta (SMTP tanımlıysa)
+    smtp_host = (os.environ.get("SMTP_HOST") or "").strip()
+    smtp_port = int(os.environ.get("SMTP_PORT") or 587)
+    smtp_user = (os.environ.get("SMTP_USER") or "").strip()
+    smtp_pass = (os.environ.get("SMTP_PASS") or "").strip()
+    if smtp_host and kullanici.email:
+        try:
+            msg = MIMEText(mesaj_metni, "plain", "utf-8")
+            msg["Subject"] = "HAMİDOCANLI Mezat Ödeme Hatırlatması"
+            msg["From"] = smtp_user or "no-reply@hamidocanli.com"
+            msg["To"] = kullanici.email
+            with smtplib.SMTP(smtp_host, smtp_port, timeout=6) as s:
+                s.ehlo()
+                try:
+                    s.starttls()
+                except Exception:
+                    pass
+                if smtp_user and smtp_pass:
+                    s.login(smtp_user, smtp_pass)
+                s.send_message(msg)
+            kanallar.append("E-posta")
+        except Exception as hata:
+            print(f"[BILDIRIM] SMTP hatasi: {hata}", flush=True)
+
+    print(f"[BILDIRIM] {kullanici.ad_soyad} -> kanallar={kanallar or ['Oda Kuyruğu']}", flush=True)
+    if not kanallar:
+        return jsonify({
+            "success": True,
+            "kanallar": [],
+            "mesaj": f"{kullanici.ad_soyad} şu an çevrimdışı ve harici SMS/SMTP tanımlı değil; bildirim kullanıcı odasına yayınlandı.",
+        })
+    return jsonify({
+        "success": True,
+        "kanallar": kanallar,
+        "mesaj": f"Bildirim gönderildi ({', '.join(kanallar)}): {kullanici.ad_soyad}",
+    })

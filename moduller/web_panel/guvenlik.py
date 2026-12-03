@@ -1,5 +1,6 @@
 """Güvenlik, kimlik doğrulama, OTP, kara liste, otomatik ban ve yönetici 2FA/giriş kapıları."""
 
+import hmac
 import os
 import random
 import re
@@ -166,7 +167,7 @@ def bani_kaldir(kullanici):
         for kolon in ("banli", "askida", "aski", "askiya_alindi"):
             if not _kullanici_kolonu_var_mi(kolon):
                 continue
-            db.session.execute(text(f"UPDATE kullanici SET {kolon} = 0 WHERE id = :i"), {"i": kayit.id})
+            db.session.execute(text(f"UPDATE kullanici SET {kolon} = FALSE WHERE id = :i"), {"i": kayit.id})
         kara_listeden_sil(kayit)
 
 
@@ -353,10 +354,9 @@ def _smtp_is_kilidi():
 
 
 def otp_eposta_gonder(alici, kod):
-    print(f"[TEST-OTP] {kod}", flush=True)
     host = os.environ.get("SMTP_HOST", "").strip()
     if not host or not alici:
-        print("[OTP] SMTP_HOST tanımlı değil; kod yalnızca test çıktısına yazıldı.", flush=True)
+        print("[OTP] SMTP_HOST tanımlı değil; e-posta gönderilemedi.", flush=True)
         return False
     try:
         import smtplib
@@ -556,16 +556,28 @@ def kayit_ol():
 @app.route("/profil-guncelle", methods=["POST"])
 def profil_guncelle():
     veri = request.json or {}
-    ad = (veri.get("ad") or "").strip()
-    tel = (veri.get("tel") or "").strip()
+    yonetici = session.get("is_admin") is True and session.get("admin_2fa_ok") is True
+    try:
+        oturum_id = int(session.get("kullanici_id") or session.get("musteri_id") or 0)
+    except (TypeError, ValueError):
+        oturum_id = 0
+    try:
+        hedef_id = int(veri.get("musteri_id") or veri.get("id") or oturum_id or 0)
+    except (TypeError, ValueError):
+        hedef_id = 0
+    if not yonetici:
+        if oturum_id <= 0:
+            return jsonify({"success": False, "oturum_gerekli": True, "mesaj": "Profil güncelleme için üye girişi gereklidir."}), 401
+        if hedef_id > 0 and hedef_id != oturum_id:
+            return jsonify({"success": False, "mesaj": "Başka bir müşterinin profilini güncelleyemezsiniz."}), 403
+        hedef_id = oturum_id
+    ad = (veri.get("ad") or veri.get("ad_soyad") or "").strip()
+    tel = (veri.get("tel") or veri.get("telefon") or "").strip()
     mail = (veri.get("mail") or veri.get("email") or "").strip()
     adres = (veri.get("adres") or "").strip()
     if not ad or not tel:
         return jsonify({"success": False, "mesaj": "Ad ve telefon zorunludur."})
-    try:
-        kullanici = db.session.get(Kullanici, int(veri.get("musteri_id") or 0))
-    except (TypeError, ValueError):
-        kullanici = None
+    kullanici = db.session.get(Kullanici, hedef_id) if hedef_id > 0 else None
     if not kullanici or kullanici.silindi_mi:
         return jsonify({"success": False, "mesaj": "Profil bulunamadı."})
     if gecici_posta_mi(mail):
@@ -593,10 +605,22 @@ def profil_guncelle():
 @app.route("/hesap_sifirla", methods=["POST"])
 def profil_sil():
     veri = request.json or {}
+    yonetici = session.get("is_admin") is True and session.get("admin_2fa_ok") is True
     try:
-        kullanici = db.session.get(Kullanici, int(veri.get("musteri_id") or 0))
+        oturum_id = int(session.get("kullanici_id") or session.get("musteri_id") or 0)
     except (TypeError, ValueError):
-        kullanici = None
+        oturum_id = 0
+    try:
+        hedef_id = int(veri.get("musteri_id") or veri.get("id") or oturum_id or 0)
+    except (TypeError, ValueError):
+        hedef_id = 0
+    if not yonetici:
+        if oturum_id <= 0:
+            return jsonify({"success": False, "oturum_gerekli": True, "mesaj": "Hesap sıfırlama için üye girişi gereklidir."}), 401
+        if hedef_id > 0 and hedef_id != oturum_id:
+            return jsonify({"success": False, "mesaj": "Başka bir müşterinin hesabını silemezsiniz."}), 403
+        hedef_id = oturum_id
+    kullanici = db.session.get(Kullanici, hedef_id) if hedef_id > 0 else None
     if kullanici:
         kullanici.silindi_mi = True
         kullanici.silinme_tarihi = suan_utc()
@@ -648,7 +672,7 @@ def dogrulama_tamamla():
         if bitis < suan_utc():
             return jsonify({"success": False, "mesaj": "Doğrulama kodunun süresi doldu. Yeniden kayıt olun."})
     beklenen = getattr(kullanici, "otp_code", None) or kullanici.dogrulama_kodu or ""
-    if not beklenen or kod != beklenen:
+    if not beklenen or not kod or not hmac.compare_digest(str(kod), str(beklenen)):
         return jsonify({"success": False, "mesaj": "Doğrulama kodu hatalı."})
     kullanici.is_verified = True
     kullanici.onayli_mi = True

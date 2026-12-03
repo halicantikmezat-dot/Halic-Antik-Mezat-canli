@@ -305,7 +305,7 @@ def aktif():
 
 @bp.route("/admin/campaign/save", methods=["POST"])
 def kaydet():
-    from app import admin_required
+    from moduller.cekirdek import admin_required
 
     @admin_required
     def _ic():
