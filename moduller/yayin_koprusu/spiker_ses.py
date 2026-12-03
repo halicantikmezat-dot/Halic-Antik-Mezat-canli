@@ -6,18 +6,21 @@ import threading
 import time
 import uuid
 
-from flask import Response, jsonify, request
+from flask import Response, jsonify, request, session
 
 import diger_canli_kapi as diger_kapi
 from moduller.cekirdek import (
     Config,
     KOK,
+    _entegrasyon_tokeni_gecerli,
     _oturumu_birak,
+    _rate_limit_kontrol,
     admin_required,
     anasayfa_onbellek_sil,
     app,
     db,
     dukkan_dogrula,
+    get_client_ip,
     odalar,
     socketio,
 )
@@ -109,7 +112,7 @@ def _mp3_kaydet(veri, nesil):
         (os.path.join(SESLER_DIR, f) for f in os.listdir(SESLER_DIR) if f.endswith(".mp3")),
         key=os.path.getmtime,
     )
-    for eski in eskiler[:-40]:
+    for eski in eskiler[:-200]:
         try:
             os.remove(eski)
         except OSError:
@@ -309,8 +312,24 @@ def _tts_uret(metin):
     return None, ""
 
 
+def _tts_yetkili_mi():
+    if session.get("is_admin") is True and session.get("admin_2fa_ok") is True:
+        return True
+    if _entegrasyon_tokeni_gecerli():
+        return True
+    try:
+        oturum_kid = int(session.get("kullanici_id") or session.get("musteri_id") or 0)
+    except (TypeError, ValueError):
+        oturum_kid = 0
+    return oturum_kid > 0
+
+
 @app.route("/api/tts", methods=["POST"])
 def api_tts():
+    if not _tts_yetkili_mi():
+        return jsonify({"success": False, "mesaj": "Yetkisiz erişim. Ses üretimi için oturum gereklidir."}), 401
+    if not _rate_limit_kontrol("tts:" + get_client_ip(), 10, 60):
+        return jsonify({"success": False, "mesaj": "Çok fazla ses isteği. Lütfen kısa süre sonra tekrar deneyin."}), 429
     govde = request.get_json(silent=True) or {}
     ham = govde.get("text") or govde.get("metin") or request.form.get("text") or request.form.get("metin") or ""
     temiz = ses_metnini_temizle(ham)

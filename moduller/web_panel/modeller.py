@@ -269,17 +269,29 @@ def icerik_maddesi_sozlugu(satir):
 
 
 _icerik_kilit = threading.Lock()
+_ICERIK_TABLO_HAZIR = False
+_ICERIK_RAM_TTL = 30.0
+_icerik_ram_cache = {}
+
+
+def icerik_maddeleri_onbellek_sil():
+    with _icerik_kilit:
+        _icerik_ram_cache.clear()
 
 
 def icerik_maddelerini_hazirla():
+    global _ICERIK_TABLO_HAZIR
     with _icerik_kilit:
-        IcerikMaddesi.__table__.create(bind=db.engine, checkfirst=True)
+        if not _ICERIK_TABLO_HAZIR:
+            IcerikMaddesi.__table__.create(bind=db.engine, checkfirst=True)
+            _ICERIK_TABLO_HAZIR = True
         if IcerikMaddesi.query.count() == 0:
             for sira, (baslik, metin) in enumerate(_VARSAYILAN_REHBER, start=1):
                 db.session.add(IcerikMaddesi(tur="rehber", sira=sira, baslik=baslik, metin=metin))
             for sira, (baslik, metin) in enumerate(_VARSAYILAN_KURALLAR, start=1):
                 db.session.add(IcerikMaddesi(tur="kural", sira=sira, baslik=baslik, metin=metin))
             db.session.commit()
+            _icerik_ram_cache.clear()
             return
         rehber = (
             IcerikMaddesi.query.filter_by(tur="rehber")
@@ -294,17 +306,27 @@ def icerik_maddelerini_hazirla():
         for sira, (baslik, metin) in enumerate(_VARSAYILAN_REHBER, start=1):
             db.session.add(IcerikMaddesi(tur="rehber", sira=sira, baslik=baslik, metin=metin))
         db.session.commit()
+        _icerik_ram_cache.clear()
 
 
 def icerik_maddelerini_oku(tur):
+    simdi = time.monotonic()
+    with _icerik_kilit:
+        onbellek = _icerik_ram_cache.get(tur)
+        if onbellek and (simdi - onbellek["ts"]) < _ICERIK_RAM_TTL:
+            return [dict(m) for m in onbellek["veri"]]
     try:
-        icerik_maddelerini_hazirla()
+        if not _ICERIK_TABLO_HAZIR:
+            icerik_maddelerini_hazirla()
         satirlar = (
             IcerikMaddesi.query.filter_by(tur=tur)
             .order_by(IcerikMaddesi.sira.asc(), IcerikMaddesi.id.asc())
             .all()
         )
-        return [icerik_maddesi_sozlugu(satir) for satir in satirlar]
+        sonuc = [icerik_maddesi_sozlugu(satir) for satir in satirlar]
+        with _icerik_kilit:
+            _icerik_ram_cache[tur] = {"ts": time.monotonic(), "veri": sonuc}
+        return [dict(m) for m in sonuc]
     except Exception:
         db.session.rollback()
         yedek = _VARSAYILAN_REHBER if tur == "rehber" else _VARSAYILAN_KURALLAR
@@ -381,6 +403,8 @@ def urunu_kazanana_sepete_ekle(urun_id, kazanan_adi, kazanan_id=None):
                 urun_adi=urun.urun_adi,
                 lot_no=urun.lot_no,
                 satis_fiyati=satis_tutari,
+                dukkan_kodu=urun.dukkan_kodu or "diger",
+                urun_id=urun.id,
             )
 
 
@@ -410,6 +434,9 @@ _KURUMSAL_VARSAYILAN = {
 }
 _KURUMSAL_KILIT = threading.Lock()
 _KURUMSAL_ANAHTAR = "kurumsal_bilgiler"
+_KURUMSAL_TABLO_HAZIR = False
+_KURUMSAL_RAM_TTL = 30.0
+_KURUMSAL_RAM_CACHE = {"ts": 0.0, "veri": None}
 
 
 def _kurumsal_bilgi_dosyasi():
@@ -442,13 +469,24 @@ def _kurumsal_json_oku():
 
 
 def kurumsal_bilgileri_oku():
+    global _KURUMSAL_TABLO_HAZIR
     with _KURUMSAL_KILIT:
+        if (
+            _KURUMSAL_RAM_CACHE["veri"] is not None
+            and (time.monotonic() - _KURUMSAL_RAM_CACHE["ts"]) < _KURUMSAL_RAM_TTL
+        ):
+            return dict(_KURUMSAL_RAM_CACHE["veri"])
         try:
-            Ayar.__table__.create(bind=db.engine, checkfirst=True)
+            if not _KURUMSAL_TABLO_HAZIR:
+                Ayar.__table__.create(bind=db.engine, checkfirst=True)
+                _KURUMSAL_TABLO_HAZIR = True
             satir = Ayar.query.filter_by(anahtar=_KURUMSAL_ANAHTAR).first()
             if satir and str(satir.deger or "").strip():
                 try:
-                    return _kurumsal_kaydi_normallestir(json.loads(satir.deger))
+                    sonuc = _kurumsal_kaydi_normallestir(json.loads(satir.deger))
+                    _KURUMSAL_RAM_CACHE["veri"] = dict(sonuc)
+                    _KURUMSAL_RAM_CACHE["ts"] = time.monotonic()
+                    return sonuc
                 except ValueError:
                     pass
             tasinan = _kurumsal_json_oku()
@@ -458,6 +496,8 @@ def kurumsal_bilgileri_oku():
             else:
                 satir.deger = metin
             db.session.commit()
+            _KURUMSAL_RAM_CACHE["veri"] = dict(tasinan)
+            _KURUMSAL_RAM_CACHE["ts"] = time.monotonic()
             return tasinan
         except Exception as hata:
             db.session.rollback()
@@ -496,16 +536,21 @@ def _iban_denetim_yaz(onceki, sonraki):
 
 
 def kurumsal_bilgileri_yaz(kayit):
+    global _KURUMSAL_TABLO_HAZIR
     temiz = _kurumsal_kaydi_normallestir(kayit)
     metin = json.dumps(temiz, ensure_ascii=False)
     with _KURUMSAL_KILIT:
-        Ayar.__table__.create(bind=db.engine, checkfirst=True)
+        if not _KURUMSAL_TABLO_HAZIR:
+            Ayar.__table__.create(bind=db.engine, checkfirst=True)
+            _KURUMSAL_TABLO_HAZIR = True
         satir = Ayar.query.filter_by(anahtar=_KURUMSAL_ANAHTAR).first()
         if satir is None:
             db.session.add(Ayar(anahtar=_KURUMSAL_ANAHTAR, deger=metin))
         else:
             satir.deger = metin
         db.session.commit()
+        _KURUMSAL_RAM_CACHE["veri"] = dict(temiz)
+        _KURUMSAL_RAM_CACHE["ts"] = time.monotonic()
 
 
 def _kullanici_kolonu_var_mi(kolon):

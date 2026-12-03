@@ -461,8 +461,11 @@ def _vds_ingest_sunucusu_baslat(kaynak_rtmp=VDS_RTMP_KAYNAK, port=VDS_INGEST_POR
             return
 
         def _yetkili(self):
+            istemci_ip = str((self.client_address or ("",))[0]).strip().lower()
+            if istemci_ip.startswith("::ffff:"):
+                istemci_ip = istemci_ip[7:]
             if not beklenen_token:
-                return True
+                return istemci_ip in ("127.0.0.1", "::1", "localhost")
             gelen = (self.headers.get("X-Vds-Token") or "").strip()
             return len(gelen) == len(beklenen_token) and hmac.compare_digest(gelen, beklenen_token)
 

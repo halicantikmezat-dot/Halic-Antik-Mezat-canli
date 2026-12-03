@@ -117,7 +117,7 @@
     } else {
         canliYayinDurumunuAl();
     }
-    setInterval(canliYayinDurumunuAl, 10000);
+    setInterval(canliYayinDurumunuAl, 45000);
     document.addEventListener('visibilitychange', function () {
         if (document.visibilityState === 'visible') canliYayinDurumunuAl();
     });

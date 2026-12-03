@@ -4,7 +4,25 @@ import requests
 from datetime import datetime
 from config import Config
 
-def _bizimhesap_siparis_aktar_govde(alici_ad, telefon, email, adres, urun_adi, lot_no, satis_fiyati):
+def _belge_no(dukkan_kodu="", lot_no=0, urun_id=None):
+    dukkan = str(dukkan_kodu or "diger").strip().lower() or "diger"
+    lot = str(lot_no if lot_no not in (None, "") else 0).strip()
+    if urun_id not in (None, ""):
+        return f"HLCMZT-{dukkan}-{lot}-{urun_id}"
+    return f"HLCMZT-{dukkan}-{lot}"
+
+
+def _bizimhesap_siparis_aktar_govde(
+    alici_ad,
+    telefon,
+    email,
+    adres,
+    urun_adi,
+    lot_no,
+    satis_fiyati,
+    dukkan_kodu="",
+    urun_id=None,
+):
     """
     HAMİDOCANLI'ta satılan ürünü BizimHesap ön muhasebe sistemine aktarır.
     
@@ -21,6 +39,7 @@ def _bizimhesap_siparis_aktar_govde(alici_ad, telefon, email, adres, urun_adi, l
 
     tarih_tr = datetime.now().strftime("%d.%m.%Y %H:%M")
     fiyat_float = float(satis_fiyati) if satis_fiyati else 0.0
+    belge_no = _belge_no(dukkan_kodu, lot_no, urun_id)
 
     # Resmi sipariş/fatura metodu: https://apidocs.bizimhesap.com/addinvoice
     taban = os.environ.get("BIZIMHESAP_API_URL") or getattr(
@@ -33,17 +52,18 @@ def _bizimhesap_siparis_aktar_govde(alici_ad, telefon, email, adres, urun_adi, l
         url = taban + "/addinvoice"
 
     firm_id = os.environ.get("BIZIMHESAP_FIRM_ID") or token
-    birim = round(fiyat_float, 2)
-    vergi = round(birim * 0.20, 2)
-    net = birim
-    dip_toplam = round(net + vergi, 2)
+    # Satış fiyatı KDV (%20) dahildir: toplam değişmeden net + KDV olarak ayrıştırılır.
+    dip_toplam = round(fiyat_float, 2)
+    net = round(dip_toplam / 1.20, 2)
+    vergi = round(dip_toplam - net, 2)
+    birim = net
     simdi_iso = datetime.now().strftime("%Y-%m-%dT%H:%M:%S")
 
     json_payload = {
         "firmId": firm_id,
-        "invoiceNo": f"LOT-{lot_no}",
+        "invoiceNo": belge_no,
         "invoiceType": 3,
-        "note": f"HAMİDOCANLI satışı - Lot #{lot_no}",
+        "note": f"HAMİDOCANLI satışı - {belge_no}",
         "dates": {
             "invoiceDate": simdi_iso,
             "dueDate": simdi_iso,
@@ -66,7 +86,7 @@ def _bizimhesap_siparis_aktar_govde(alici_ad, telefon, email, adres, urun_adi, l
         },
         "details": [
             {
-                "productId": f"LOT-{lot_no}",
+                "productId": belge_no,
                 "productName": urun_adi,
                 "note": f"Lot #{lot_no}",
                 "taxRate": "20.00",
@@ -106,11 +126,16 @@ def _bizimhesap_siparis_aktar_govde(alici_ad, telefon, email, adres, urun_adi, l
     # 3. YEDEKLEME: İletişim başarısız olsa bile yerel sipariş kuyruğuna kaydet
     kayit_satiri = {
         "tarih": tarih_tr,
+        "belge_no": belge_no,
+        "dukkan_kodu": str(dukkan_kodu or "diger"),
+        "urun_id": urun_id,
         "lot_no": lot_no,
         "urun_adi": urun_adi,
         "alici": temiz_ad,
         "telefon": temiz_tel,
-        "tutar": fiyat_float,
+        "tutar": dip_toplam,
+        "net_tutar": net,
+        "kdv_tutar": vergi,
         "bizimhesap_durum": "Aktarıldı" if aktarim_basarili else "Kuyrukta (Bekliyor)"
     }
 
@@ -140,9 +165,29 @@ def _bizimhesap_siparis_aktar_govde(alici_ad, telefon, email, adres, urun_adi, l
     return aktarim_basarili
 
 
-def bizimhesap_siparis_aktar(alici_ad, telefon, email, adres, urun_adi, lot_no, satis_fiyati):
+def bizimhesap_siparis_aktar(
+    alici_ad,
+    telefon,
+    email,
+    adres,
+    urun_adi,
+    lot_no,
+    satis_fiyati,
+    dukkan_kodu="",
+    urun_id=None,
+):
     """Satış commit'ini beklemez. Aktarım hatası mezat sayacını durdurmaz."""
-    argumanlar = (alici_ad, telefon, email, adres, urun_adi, lot_no, satis_fiyati)
+    argumanlar = (
+        alici_ad,
+        telefon,
+        email,
+        adres,
+        urun_adi,
+        lot_no,
+        satis_fiyati,
+        dukkan_kodu,
+        urun_id,
+    )
     try:
         import gevent
         gevent.get_hub().threadpool.spawn(_bizimhesap_siparis_aktar_govde, *argumanlar)

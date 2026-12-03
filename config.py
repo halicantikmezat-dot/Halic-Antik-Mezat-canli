@@ -90,6 +90,8 @@ class Config:
 
     SECRET_KEY = os.environ.get('SECRET_KEY') or 'halic_hamid_antik_mezat_gizli_anahtar_1453'
     MEZAT_API_KEY = os.environ.get("MEZAT_API_KEY", "")
+    SESSION_COOKIE_HTTPONLY = True
+    SESSION_COOKIE_SAMESITE = "Lax"
 
     # Azure Speech. Anahtar yalnızca ortamdan okunur.
     AZURE_SPEECH_KEY = _env("AZURE_SPEECH_KEY", "AZURE_KEY", "SPEECH_KEY")

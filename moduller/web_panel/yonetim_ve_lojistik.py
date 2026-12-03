@@ -155,6 +155,7 @@ from moduller.web_panel.modeller import (
     _KURUMSAL_VARSAYILAN,
     _iban_denetim_yaz,
     _urun_kolon_adlari,
+    icerik_maddeleri_onbellek_sil,
     icerik_maddelerini_hazirla,
     icerik_maddelerini_oku,
     icerik_maddesi_sozlugu,
@@ -330,6 +331,7 @@ def admin_icerik_madde_kaydet():
         satir.baslik = baslik[:200]
         satir.metin = metin
         db.session.commit()
+        icerik_maddeleri_onbellek_sil()
         return jsonify({"success": True, "madde": icerik_maddesi_sozlugu(satir)})
     except Exception as hata:
         db.session.rollback()
@@ -358,6 +360,7 @@ def admin_icerik_madde_sil():
         for sira, kayit in enumerate(kalan, start=1):
             kayit.sira = sira
         db.session.commit()
+        icerik_maddeleri_onbellek_sil()
         return jsonify({"success": True})
     except Exception as hata:
         db.session.rollback()
@@ -389,6 +392,7 @@ def admin_icerik_madde_sirala():
         for sira, satir in enumerate(satirlar, start=1):
             satir.sira = sira
         db.session.commit()
+        icerik_maddeleri_onbellek_sil()
         return jsonify({"success": True, "maddeler": [icerik_maddesi_sozlugu(s) for s in satirlar]})
     except Exception as hata:
         db.session.rollback()
@@ -746,6 +750,127 @@ def _geliver_teklif_id(yanit, firma_kodu):
     return ""
 
 
+_TR_ILLER = (
+    ("01", "Adana"), ("02", "Adıyaman"), ("03", "Afyonkarahisar"), ("04", "Ağrı"),
+    ("05", "Amasya"), ("06", "Ankara"), ("07", "Antalya"), ("08", "Artvin"),
+    ("09", "Aydın"), ("10", "Balıkesir"), ("11", "Bilecik"), ("12", "Bingöl"),
+    ("13", "Bitlis"), ("14", "Bolu"), ("15", "Burdur"), ("16", "Bursa"),
+    ("17", "Çanakkale"), ("18", "Çankırı"), ("19", "Çorum"), ("20", "Denizli"),
+    ("21", "Diyarbakır"), ("22", "Edirne"), ("23", "Elazığ"), ("24", "Erzincan"),
+    ("25", "Erzurum"), ("26", "Eskişehir"), ("27", "Gaziantep"), ("28", "Giresun"),
+    ("29", "Gümüşhane"), ("30", "Hakkari"), ("31", "Hatay"), ("32", "Isparta"),
+    ("33", "Mersin"), ("34", "İstanbul"), ("35", "İzmir"), ("36", "Kars"),
+    ("37", "Kastamonu"), ("38", "Kayseri"), ("39", "Kırklareli"), ("40", "Kırşehir"),
+    ("41", "Kocaeli"), ("42", "Konya"), ("43", "Kütahya"), ("44", "Malatya"),
+    ("45", "Manisa"), ("46", "Kahramanmaraş"), ("47", "Mardin"), ("48", "Muğla"),
+    ("49", "Muş"), ("50", "Nevşehir"), ("51", "Niğde"), ("52", "Ordu"),
+    ("53", "Rize"), ("54", "Sakarya"), ("55", "Samsun"), ("56", "Siirt"),
+    ("57", "Sinop"), ("58", "Sivas"), ("59", "Tekirdağ"), ("60", "Tokat"),
+    ("61", "Trabzon"), ("62", "Tunceli"), ("63", "Şanlıurfa"), ("64", "Uşak"),
+    ("65", "Van"), ("66", "Yozgat"), ("67", "Zonguldak"), ("68", "Aksaray"),
+    ("69", "Bayburt"), ("70", "Karaman"), ("71", "Kırıkkale"), ("72", "Batman"),
+    ("73", "Şırnak"), ("74", "Bartın"), ("75", "Ardahan"), ("76", "Iğdır"),
+    ("77", "Yalova"), ("78", "Karabük"), ("79", "Kilis"), ("80", "Osmaniye"),
+    ("81", "Düzce"),
+)
+
+
+def _tr_norm(metin):
+    return (
+        (metin or "")
+        .replace("İ", "i")
+        .replace("I", "i")
+        .replace("ı", "i")
+        .replace("Ş", "s")
+        .replace("ş", "s")
+        .replace("Ğ", "g")
+        .replace("ğ", "g")
+        .replace("Ü", "u")
+        .replace("ü", "u")
+        .replace("Ö", "o")
+        .replace("ö", "o")
+        .replace("Ç", "c")
+        .replace("ç", "c")
+        .lower()
+        .strip()
+    )
+
+
+_TR_IL_HARITA = {_tr_norm(ad): (plaka, ad) for plaka, ad in _TR_ILLER}
+_TR_IL_HARITA.update({"afyon": ("03", "Afyonkarahisar"), "icel": ("33", "Mersin"), "maras": ("46", "Kahramanmaraş"), "urfa": ("63", "Şanlıurfa"), "antep": ("27", "Gaziantep")})
+
+
+def _adresten_il_ilce_coz(adres, fallback_il="İstanbul", fallback_plaka="34", fallback_ilce="Merkez"):
+    ham = (adres or "").strip()
+    if not ham:
+        return fallback_il, fallback_plaka, fallback_ilce
+    parcalar = [p.strip() for p in re.split(r"[/,\-\n|]+", ham) if p.strip()]
+    bulunan_il = None
+    bulunan_plaka = None
+    bulunan_idx = -1
+    for i in range(len(parcalar) - 1, -1, -1):
+        norm = _tr_norm(parcalar[i])
+        if norm in _TR_IL_HARITA:
+            bulunan_plaka, bulunan_il = _TR_IL_HARITA[norm]
+            bulunan_idx = i
+            break
+        for kelime in reversed(norm.split()):
+            if kelime in _TR_IL_HARITA:
+                bulunan_plaka, bulunan_il = _TR_IL_HARITA[kelime]
+                bulunan_idx = i
+                break
+        if bulunan_il:
+            break
+    if not bulunan_il:
+        return fallback_il, fallback_plaka, fallback_ilce
+    ilce = fallback_ilce
+    if bulunan_idx > 0:
+        aday = parcalar[bulunan_idx - 1].strip()
+        if aday and _tr_norm(aday) != _tr_norm(bulunan_il) and not aday.isdigit():
+            kelimeler = aday.split()
+            if len(kelimeler) > 2 or any(ch.isdigit() or ch in ".:;" for ch in aday):
+                son_kelime = kelimeler[-1].strip(".,;:")
+                if son_kelime and not son_kelime.isdigit():
+                    aday = son_kelime
+            if aday and len(aday) <= 40:
+                ilce = aday[:40]
+    return bulunan_il, bulunan_plaka, ilce
+
+
+def _urun_belge_no(urun):
+    dukkan = (getattr(urun, "dukkan_kodu", None) or "diger").strip().lower()
+    lot_no = getattr(urun, "lot_no", None) or 0
+    uid = getattr(urun, "id", None) or 0
+    return f"HLCMZT-{dukkan}-{lot_no}-{uid}"
+
+
+def _urun_satis_tarihi(urun):
+    satis_dt = getattr(urun, "satis_tarihi", None)
+    if isinstance(satis_dt, datetime):
+        return satis_dt
+    try:
+        son_teklif = Teklif.query.filter_by(urun_id=urun.id).order_by(Teklif.id.desc()).first()
+        if son_teklif and getattr(son_teklif, "tarih", None):
+            return son_teklif.tarih
+    except Exception:
+        pass
+    try:
+        kolonlar = _urun_kolon_adlari()
+        if "satis_tarihi" in kolonlar:
+            deger = db.session.execute(text("SELECT satis_tarihi FROM urun WHERE id = :uid"), {"uid": urun.id}).scalar()
+            if isinstance(deger, datetime):
+                return deger
+            if isinstance(deger, str) and deger.strip():
+                for fmt in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%dT%H:%M:%S", "%Y-%m-%d"):
+                    try:
+                        return datetime.strptime(deger.strip()[:19], fmt)
+                    except ValueError:
+                        continue
+    except Exception:
+        pass
+    return datetime.now()
+
+
 def _geliver_gonderi_olustur(urun, firma):
     token = (os.environ.get("GELIVER_API_TOKEN") or "").strip()
     if not token:
@@ -765,16 +890,26 @@ def _geliver_gonderi_olustur(urun, firma):
     if not telefon:
         return None, "Alıcının telefonu kayıtlı değil. Takip numarasını elle girin."
     adres = (alici.adres if alici and alici.adres else "") or "Adres belirtilmedi"
+    il_adi, il_kodu, ilce_adi = _adresten_il_ilce_coz(adres)
     email = (alici.email if alici and alici.email else "") or "alici@hamidocanli.com"
     firma_kodu = _GELIVER_FIRMA_KODLARI.get((firma or "").strip().lower(), "YURTICI_STANDART")
     basliklar = {"Authorization": "Bearer " + token, "Content-Type": "application/json"}
     govde = {
         "senderAddressID": gonderen,
-        "recipientAddress": {"name": ad[:80], "email": email[:120], "phone": telefon, "address1": adres[:240], "countryCode": "TR", "cityName": "İstanbul", "cityCode": "34", "districtName": "Merkez"},
+        "recipientAddress": {
+            "name": ad[:80],
+            "email": email[:120],
+            "phone": telefon,
+            "address1": adres[:240],
+            "countryCode": "TR",
+            "cityName": il_adi,
+            "cityCode": il_kodu,
+            "districtName": ilce_adi,
+        },
         "length": "10", "width": "10", "height": "10", "distanceUnit": "cm", "weight": "1", "massUnit": "kg",
         "providerServiceCode": firma_kodu,
         "items": [{"title": (urun.urun_adi or "Mezat ürünü")[:120], "quantity": 1}],
-        "order": {"orderNumber": "LOT-%s" % (urun.lot_no or urun.id), "sourceIdentifier": "https://hamidocanli.com", "totalAmount": str(int(float(urun.guncel_fiyat or urun.acilis_fiyati or 0))), "totalAmountCurrency": "TRY"},
+        "order": {"orderNumber": _urun_belge_no(urun), "sourceIdentifier": "https://hamidocanli.com", "totalAmount": str(int(float(urun.guncel_fiyat or urun.acilis_fiyati or 0))), "totalAmountCurrency": "TRY"},
     }
     try:
         yanit = requests.post("https://api.geliver.io/api/v1/shipments", json=govde, headers=basliklar, timeout=25)
@@ -1743,28 +1878,34 @@ def bizimhesap_aktarim_excel():
         writer.writerow([datetime.now().strftime("%d.%m.%Y"), "LOT-ORNEK", "Örnek Alıcı", "05555555555", "Mezat Antika Lot", "1", "100.00", "20", "HAMİDOCANLI Satışı"])
     else:
         for item in satirlar:
-            writer.writerow([item.get("tarih", datetime.now().strftime("%d.%m.%Y")), f"LOT-{item.get('lot_no', '0')}", item.get("alici", "Misafir"), item.get("telefon", "05555555555"), item.get("urun_adi", "Mezat Ürünü"), "1", f"{item.get('tutar', 0):.2f}", "20", f"Lot #{item.get('lot_no', '')} Mezat Satışı"])
+            belge_no = item.get("belge_no") or f"LOT-{item.get('lot_no', '0')}"
+            writer.writerow([item.get("tarih", datetime.now().strftime("%d.%m.%Y")), belge_no, item.get("alici", "Misafir"), item.get("telefon", "05555555555"), item.get("urun_adi", "Mezat Ürünü"), "1", f"{item.get('tutar', 0):.2f}", "20", f"Lot #{item.get('lot_no', '')} Mezat Satışı"])
     return Response(output.getvalue().encode("utf-8-sig"), mimetype="text/csv", headers={"Content-Disposition": "attachment; filename=bizimhesap_satis_aktarim.csv"})
 
 
 @app.route("/api/bizimhesap/siparisler.xml", methods=["GET"])
 @admin_required
 def bizimhesap_otomatik_xml():
+    from xml.sax.saxutils import escape as xml_escape
+
     with app.app_context():
         satilanlar = Urun.query.filter(or_(Urun.durum == "Satıldı", Urun.durum == "satildi"), Urun.silindi_mi.is_(False)).order_by(Urun.id.desc()).limit(100).all()
         xml_lines = ['<?xml version="1.0" encoding="utf-8"?>', "<orders>"]
         for u in satilanlar:
             alici = db.session.get(Kullanici, u.kazanan_id) if u.kazanan_id else None
-            alici_ad = alici.ad_soyad if alici else (u.kazanan_adi or "Misafir Alıcı")
-            alici_tel = alici.telefon if alici else "05555555555"
-            alici_adres = alici.adres if alici else "Adres Bilgisi Alınacak"
-            alici_mail = alici.email if alici else "info@hamidocanli.com"
+            alici_ad = xml_escape(str(alici.ad_soyad if alici and alici.ad_soyad else (u.kazanan_adi or "Misafir Alıcı")))
+            alici_tel = xml_escape(str(alici.telefon if alici and alici.telefon else "05555555555"))
+            alici_adres = xml_escape(str(alici.adres if alici and alici.adres else "Adres Bilgisi Alınacak"))
+            alici_mail = xml_escape(str(alici.email if alici and alici.email else "info@hamidocanli.com"))
+            urun_adi_xml = xml_escape(str(u.urun_adi or "Mezat Ürünü"))
+            belge_no = xml_escape(_urun_belge_no(u))
+            siparis_tarihi = _urun_satis_tarihi(u).strftime("%Y-%m-%d %H:%M:%S")
             fiyat = float(u.guncel_fiyat or u.acilis_fiyati or 0.0)
             xml_lines.append(
                 f"""  <order>
     <id>{u.id}</id>
-    <order_number>HLCMZT-{u.lot_no}-{u.id}</order_number>
-    <date>{datetime.now().strftime('%Y-%m-%d %H:%M:%S')}</date>
+    <order_number>{belge_no}</order_number>
+    <date>{siparis_tarihi}</date>
     <customer>
       <name>{alici_ad}</name>
       <phone>{alici_tel}</phone>
@@ -1773,8 +1914,8 @@ def bizimhesap_otomatik_xml():
     </customer>
     <items>
       <item>
-        <code>LOT-{u.lot_no}</code>
-        <name>{u.urun_adi}</name>
+        <code>{belge_no}</code>
+        <name>{urun_adi_xml}</name>
         <quantity>1</quantity>
         <price>{fiyat:.2f}</price>
         <tax_rate>20</tax_rate>
@@ -1835,18 +1976,21 @@ def wc_orders():
         for urun in satilanlar:
             alici = db.session.get(Kullanici, urun.kazanan_id) if urun.kazanan_id else None
             alici_ad = alici.ad_soyad if alici else (urun.kazanan_adi or "Misafir")
+            alici_adres = alici.adres if alici and alici.adres else "Balat / İstanbul"
+            il_adi, _, _ = _adresten_il_ilce_coz(alici_adres)
             fiyat = float(urun.guncel_fiyat or urun.acilis_fiyati or 0.0)
+            belge_no = _urun_belge_no(urun)
             orders_data.append({
-                "id": urun.id, "number": f"HLCMZT-{urun.lot_no}-{urun.id}", "status": "completed",
-                "date_created": datetime.now().isoformat(), "total": str(fiyat),
+                "id": urun.id, "number": belge_no, "status": "completed",
+                "date_created": _urun_satis_tarihi(urun).isoformat(), "total": str(fiyat),
                 "billing": {
                     "first_name": alici_ad, "last_name": "Alıcısı",
                     "email": alici.email if alici else "info@hamidocanli.com",
                     "phone": alici.telefon if alici else "05555555555",
-                    "address_1": alici.adres if alici else "Balat / İstanbul",
-                    "city": "İstanbul", "country": "TR",
+                    "address_1": alici_adres,
+                    "city": il_adi, "country": "TR",
                 },
-                "line_items": [{"id": urun.id, "name": urun.urun_adi, "product_id": urun.id, "quantity": 1, "subtotal": str(fiyat), "total": str(fiyat), "sku": f"LOT-{urun.lot_no}"}],
+                "line_items": [{"id": urun.id, "name": urun.urun_adi, "product_id": urun.id, "quantity": 1, "subtotal": str(fiyat), "total": str(fiyat), "sku": belge_no}],
             })
         return jsonify(orders_data), 200
 

@@ -93,6 +93,31 @@ def kanonik_alan_yonlendir():
     return redirect("https://hamidocanli.com" + yol, code=301)
 
 
+_ONBELLEK_SILME_HARIC = frozenset({
+    "/api/chat/mesaj-gonder",
+    "/api/fanus/tepki",
+    "/api/diger/izleyici-ayril",
+    "/api/tts",
+})
+
+_STATIC_V = (os.environ.get("RENDER_GIT_COMMIT") or "").strip()[:8] or str(int(time.time()))
+
+
+@app.context_processor
+def _statik_surum_enjekte():
+    return {"static_v": _STATIC_V}
+
+
+def _onbellek_temizlenmeli_mi(yol):
+    if yol in _ONBELLEK_SILME_HARIC:
+        return False
+    if yol == "/api/canli-yayin/kontrol":
+        veri = request.get_json(silent=True) or {}
+        if str(veri.get("islem") or "").strip().lower() == "restream_parca":
+            return False
+    return True
+
+
 @app.after_request
 def ek_guvenlik_ve_cors_ekle(response):
     response.headers["ngrok-skip-browser-warning"] = "true"
@@ -108,24 +133,38 @@ def ek_guvenlik_ve_cors_ekle(response):
     if yol.startswith("/socket.io"):
         return response
     if request.method in ("POST", "PUT", "PATCH", "DELETE") and 200 <= response.status_code < 400:
-        anasayfa_onbellek_sil()
+        if _onbellek_temizlenmeli_mi(yol):
+            anasayfa_onbellek_sil()
     _yaniti_gzip_sikistir(response)
     return response
 
 
+_GZIP_MIMELER = frozenset({
+    "text/html",
+    "application/json",
+    "text/css",
+    "application/javascript",
+    "text/javascript",
+    "image/svg+xml",
+})
+
+
 def _yaniti_gzip_sikistir(response):
-    """1 KB üstü HTML ve JSON. Sıkıştırılmış veya akan yanıt olduğu gibi kalır."""
-    if getattr(response, "direct_passthrough", False):
-        return response
+    """1 KB üstü HTML, JSON, CSS, JS ve SVG. Medya/akan yanıt olduğu gibi kalır."""
     if response.headers.get("Content-Encoding"):
         return response
     if response.status_code < 200 or response.status_code >= 300:
         return response
     mime = (response.mimetype or "").split(";", 1)[0].strip().lower()
-    if mime not in ("text/html", "application/json"):
+    if mime not in _GZIP_MIMELER:
         return response
     if "gzip" not in (request.headers.get("Accept-Encoding") or "").lower():
         return response
+    if getattr(response, "direct_passthrough", False):
+        if mime in ("text/css", "application/javascript", "text/javascript", "image/svg+xml"):
+            response.direct_passthrough = False
+        else:
+            return response
     try:
         ham = response.get_data()
     except Exception:
@@ -215,6 +254,8 @@ def admin_sifre_hash_yaz(yeni_hash):
 
 
 app.config["SECRET_KEY"] = (os.environ.get("SECRET_KEY") or "").strip() or secrets.token_hex(32)
+app.config["SESSION_COOKIE_HTTPONLY"] = True
+app.config["SESSION_COOKIE_SAMESITE"] = "Lax"
 app.config["SQLALCHEMY_DATABASE_URI"] = db_url
 app.config["SQLALCHEMY_TRACK_MODIFICATIONS"] = False
 app.config["SQLALCHEMY_ENGINE_OPTIONS"] = Config.SQLALCHEMY_ENGINE_OPTIONS

@@ -1041,7 +1041,7 @@
         canliKameraSesiniAc();
         yuzerCanliEtkilesim();
         yuzerCanliSor();
-        if (!yuzerCanliZamanlayici) yuzerCanliZamanlayici = setInterval(yuzerCanliSor, 3000);
+        if (!yuzerCanliZamanlayici) yuzerCanliZamanlayici = setInterval(yuzerCanliSor, 10000);
     }
 
     function yuzerCanliSahneyeBirak() {

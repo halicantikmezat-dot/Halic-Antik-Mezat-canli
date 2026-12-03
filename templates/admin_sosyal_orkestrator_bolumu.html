@@ -184,7 +184,30 @@
         clearTimeout(kayitSayac[kod]);
         hedefiSakla(kod);
     });
-    yukle();
-    setInterval(yukle, 2000);
+    var orkZamanlayici = null;
+    var orkPanel = document.getElementById("canliYayinKarti");
+    function orkPanelAcikMi() {
+        if (document.hidden) return false;
+        if (orkPanel && orkPanel.tagName === "DETAILS") return !!orkPanel.open;
+        return kutu.offsetParent !== null;
+    }
+    function orkPollingSenkron() {
+        if (orkPanelAcikMi()) {
+            yukle();
+            if (!orkZamanlayici) {
+                orkZamanlayici = setInterval(function () {
+                    if (orkPanelAcikMi()) yukle();
+                }, 4000);
+            }
+        } else if (orkZamanlayici) {
+            clearInterval(orkZamanlayici);
+            orkZamanlayici = null;
+        }
+    }
+    if (orkPanel && orkPanel.tagName === "DETAILS") {
+        orkPanel.addEventListener("toggle", orkPollingSenkron);
+    }
+    document.addEventListener("visibilitychange", orkPollingSenkron);
+    orkPollingSenkron();
 })();
 </script>

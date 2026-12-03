@@ -927,40 +927,64 @@ def pos_siparis_onayla():
     if not urunler:
         return jsonify({"success": False, "mesaj": "Sepetiniz boş. Sipariş kaydedilemedi."}), 400
     from diger_canli_sahne import kargo_hak_edisi_var, komisyon_oranlarini_oku, kumbara_hesapla
+    from moduller.xml_ve_botlar.stok_senkron import stok_satis_sonrasi_dus, stok_satisa_uygun_mu
 
-    fiyatlar = []
-    idler = []
-    for kalem in urunler:
-        if not isinstance(kalem, dict):
-            continue
-        try:
-            uid = int(kalem.get("urun_id") or 0)
-        except (TypeError, ValueError):
-            uid = 0
-        if uid > 0:
-            urun_kaydi = db.session.get(Urun, uid)
-            if urun_kaydi is not None and not urun_kaydi.silindi_mi:
-                fiyatlar.append(float(urun_kaydi.guncel_fiyat if (urun_kaydi.guncel_fiyat and urun_kaydi.guncel_fiyat > 0) else (urun_kaydi.acilis_fiyati or 0)))
-                idler.append(uid)
-                continue
-        try:
-            fiyatlar.append(float(kalem.get("fiyat") or 0))
-        except (TypeError, ValueError):
-            fiyatlar.append(0.0)
-        idler.append(0)
     try:
         siparis_musteri = int(veri.get("musteri_id") or 0)
     except (TypeError, ValueError):
         siparis_musteri = 0
     if not isinstance(yazan, str):
         siparis_musteri = yazan
+
+    fiyatlar = []
+    idler = []
+    temiz_urunler = []
+    vitrin_dusulecek_idler = set()
+    for kalem in urunler:
+        if not isinstance(kalem, dict):
+            return jsonify({"success": False, "mesaj": "Geçersiz sepet satırı."}), 400
+        try:
+            uid = int(kalem.get("urun_id") or 0)
+        except (TypeError, ValueError):
+            uid = 0
+        if uid <= 0:
+            return jsonify({"success": False, "mesaj": "Geçersiz ürün kimliği (urun_id <= 0) içeren sipariş onaylanamaz."}), 400
+        urun_kaydi = db.session.get(Urun, uid)
+        if urun_kaydi is None or urun_kaydi.silindi_mi:
+            return jsonify({"success": False, "mesaj": f"Sepetteki ürün (#{uid}) bulunamadı veya kaldırılmış."}), 400
+        zaten_kazanmis = (
+            (urun_kaydi.durum or "") in ("Satıldı", "satildi")
+            and (yazan == "admin" or (siparis_musteri > 0 and urun_kaydi.kazanan_id == siparis_musteri))
+        )
+        if not zaten_kazanmis:
+            uygun, stok_mesaj = stok_satisa_uygun_mu(urun_kaydi)
+            if not uygun:
+                return jsonify({"success": False, "mesaj": stok_mesaj}), 400
+            vitrin_dusulecek_idler.add(uid)
+        gercek_fiyat = float(
+            urun_kaydi.guncel_fiyat
+            if (urun_kaydi.guncel_fiyat and urun_kaydi.guncel_fiyat > 0)
+            else (urun_kaydi.acilis_fiyati or 0)
+        )
+        fiyatlar.append(gercek_fiyat)
+        idler.append(uid)
+        temiz_kalem = dict(kalem)
+        temiz_kalem["urun_id"] = uid
+        temiz_kalem["fiyat"] = gercek_fiyat
+        temiz_kalem.setdefault("lot", urun_kaydi.lot_no)
+        temiz_kalem.setdefault("ad", urun_kaydi.urun_adi)
+        temiz_urunler.append(temiz_kalem)
+
+    if not idler:
+        return jsonify({"success": False, "mesaj": "Sepetinizde geçerli ürün yok."}), 400
+
     kargo_ozet = kumbara_hesapla(sum(fiyatlar), komisyon_oranlari=komisyon_oranlarini_oku(idler), hak_edis=kargo_hak_edisi_var(siparis_musteri))
     siparis_no = "SIP-" + datetime.now().strftime("%Y%m%d") + "-" + uuid.uuid4().hex[:6].upper()
     kayit = {
         "siparis_no": siparis_no,
         "tarih": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
         "musteri_id": veri.get("musteri_id") if yazan == "admin" else yazan,
-        "ad": ad, "telefon": telefon, "adres": adres, "urunler": urunler,
+        "ad": ad, "telefon": telefon, "adres": adres, "urunler": temiz_urunler,
         "ara_toplam": kargo_ozet["toplam_tutar"], "kdv_tutari": kdv_tutari,
         "kargo_ucreti": kargo_ozet["kargo_ucreti"], "kargo_destegi": kargo_ozet["kargo_destegi"],
         "kargo_destek_yuzde": kargo_ozet["kargo_destek_yuzde"],
@@ -999,6 +1023,8 @@ def pos_siparis_onayla():
                         urun_kaydi.kazanan_adi = ad
                     if (urun_kaydi.siparis_durumu or "Odeme_Bekliyor") in ("", "Odeme_Bekliyor"):
                         urun_kaydi.siparis_durumu = "Havale_Bekleniyor"
+                    if urun_kaydi.id in vitrin_dusulecek_idler and (urun_kaydi.durum or "") not in ("Satıldı", "satildi"):
+                        stok_satis_sonrasi_dus(urun_kaydi)
             if siparis_musteri > 0:
                 SepetItem.query.filter(
                     SepetItem.musteri_id == siparis_musteri,

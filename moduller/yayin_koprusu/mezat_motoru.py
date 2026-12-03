@@ -1547,11 +1547,15 @@ def _dukkan_otonom_dongusu_ic(dukkan):
                         _otonom_sayaci_baslat(dukkan, secilen_urun)
                         son_biten_id = secilen_urun.id
 
+                    son_lider_ts = time.monotonic()
                     while oda.get("otonom_aktif") and oda.get("aktif_urun_id") and oda.get("sayac_aktif"):
                         if dukkan_kalici_durum is not None:
-                            if not dukkan_kalici_durum.lider_ol(dukkan):
-                                liderlik_dustu = True
-                                break
+                            simdi_mon = time.monotonic()
+                            if (simdi_mon - son_lider_ts) >= 12.0:
+                                son_lider_ts = simdi_mon
+                                if not dukkan_kalici_durum.lider_ol(dukkan):
+                                    liderlik_dustu = True
+                                    break
                             if not dukkan_kalici_durum.otonom_mu(dukkan):
                                 oda["otonom_aktif"] = False
                                 oda["sayac_aktif"] = False
