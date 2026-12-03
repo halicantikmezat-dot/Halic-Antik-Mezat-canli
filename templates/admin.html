@@ -523,7 +523,7 @@
         <h2>🏛️ HAMİDOCANLI MEZAT - YÖNETİCİ PANELİ</h2>
         <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
             <span style="font-size: 13px; margin-right: 5px;">🟢 İzleyici: <b id="izleyiciSayisi">0</b> Kişi</span>
-            <select id="adminUstDukkanSecici" onchange="dukkanSec(this.value)" title="17 Dükkan Seçici" style="width:auto; min-width:190px; margin:0; padding:6px 10px; font-size:12px; font-weight:700; border-radius:6px; background:#1e293b; color:#f8fafc; border:1px solid #334155;"></select>
+            <select id="adminUstDukkanSecici" onchange="dukkanSec(this.value)" title="17 Dükkan Seçici" style="width:auto; min-width:190px; margin:0; padding:6px 10px; font-size:12px; font-weight:700; border-radius:6px; background:#1e293b; color:#f8fafc; border:1px solid #334155;">{% for kod, d in (dukkanlar or {}).items() %}<option value="{{ kod }}" {% if kod == secili_dukkan %}selected{% endif %}>{{ d.ad }}</option>{% endfor %}</select>
             <button onclick="tumunuOtonomAyarla(true)" class="btn btn-yellow btn-sm" title="17 salonun tamamında otonom satışı başlatır">⚡ 17 Salonu Başlat</button>
             <button onclick="tumunuOtonomAyarla(false)" class="btn btn-red btn-sm" title="17 salonun otonom mezatını, sahnesini ve sayacını durdurur">🛑 17 Salonu Durdur</button>
             <button onclick="sozlesmeModalAc()" class="btn btn-sm" style="background:#0d9488; color:#fff;">📜 Ürün Alım Sözleşmesi</button>
@@ -550,7 +550,7 @@
     {% include 'admin_kampanya_bolumu.html' ignore missing %}
 
     <!-- 17 DÜKKAN SEÇİM BARI -->
-    <div class="shop-selector-bar" id="shopBar"></div>
+    <div class="shop-selector-bar" id="shopBar">{% for kod, d in (dukkanlar or {}).items() %}<div class="shop-tab {{ 'active' if kod == secili_dukkan else '' }}" id="tab_{{ kod }}" onclick="dukkanSec('{{ kod }}')"><span class="dot"></span> {{ d.ad }}</div>{% endfor %}<div class="shop-tab" id="tab_yeni_urunler" onclick="yeniUrunlerSekmesiniAc()">🔥 Yeni Ürünler</div></div>
     <details id="canliYayinKarti" class="card">
         <summary class="card-title" style="cursor:pointer; margin:0;">📡 Canlı Yayın &amp; Sosyal Havuz</summary>
         <div style="margin-top:12px; display:flex; flex-direction:column; gap:8px;">
@@ -868,6 +868,7 @@
                 <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
                     <select id="rejiHedefDukkan" aria-label="Hedef dükkan" title="Gizli reji ve patron yayınının gideceği dükkan" style="background:#0f141c; color:#fef08a; border:1px solid #d4af37; border-radius:6px; padding:6px 8px; font-size:12px; font-weight:800; max-width:220px;">
                         <option value="tumu">Tüm Dükkanlar (Toplu Yayın)</option>
+                        {% for kod, d in (dukkanlar or {}).items() %}<option value="{{ kod }}">{{ d.ad }}</option>{% endfor %}
                     </select>
                     <button id="btnBasKonus" class="btn-bas-konus" title="Basılı tutulan ses izleyiciye gitmez, bırakınca gizli reji emri olur">
                         🎙️ Bas-Konuş (Gizli Reji)
@@ -1941,8 +1942,9 @@
         anonsuCal(data);
     });
 
-    let seciliDukkan = 'diger';
-    let dukkanlar = {};
+    const SUNUCU_DUKKANLAR = {{ (dukkanlar or {}) | tojson }};
+    let seciliDukkan = {{ (secili_dukkan or 'diger') | tojson }};
+    let dukkanlar = Object.assign({}, SUNUCU_DUKKANLAR);
     let otonomDurumlari = {};
 
     let tumOnTeklifler = [];
@@ -1963,58 +1965,57 @@
     let mediaRecorder = null;
     let audioChunks = [];
 
-    async function dukkanlariYukleAdmin() {
-        try {
-            const res = await fetch('/api/dukkanlar');
-            const data = await res.json();
-            dukkanlar = data.dukkanlar || {};
+    function dukkanArayuzunuCiz(kaynak) {
+        const hedefKaynak = (kaynak && Object.keys(kaynak).length) ? kaynak : SUNUCU_DUKKANLAR;
+        if (!hedefKaynak || !Object.keys(hedefKaynak).length) return;
+        dukkanlar = hedefKaynak;
 
-            const shopBar = document.getElementById('shopBar');
+        const ustSecici = document.getElementById('adminUstDukkanSecici');
+        if (ustSecici) {
+            ustSecici.innerHTML = '';
+            for (const [kod, d] of Object.entries(dukkanlar)) {
+                const opt = document.createElement('option');
+                opt.value = kod;
+                opt.textContent = (d && d.ad) ? d.ad : kod;
+                ustSecici.appendChild(opt);
+            }
+            if (seciliDukkan && [...ustSecici.options].some(o => o.value === seciliDukkan)) {
+                ustSecici.value = seciliDukkan;
+            }
+        }
+
+        const rejiSecim = document.getElementById('rejiHedefDukkan');
+        if (rejiSecim) {
+            const onceki = rejiSecim.value || 'tumu';
+            rejiSecim.innerHTML = '<option value="tumu">Tüm Dükkanlar (Toplu Yayın)</option>';
+            for (const [kod, d] of Object.entries(dukkanlar)) {
+                const opt = document.createElement('option');
+                opt.value = kod;
+                opt.textContent = (d && d.ad) ? d.ad : kod;
+                rejiSecim.appendChild(opt);
+            }
+            if (rejiBekleyenHedef && [...rejiSecim.options].some(function (o) { return o.value === rejiBekleyenHedef; })) {
+                rejiSecim.value = rejiBekleyenHedef;
+                rejiBekleyenHedef = null;
+            } else {
+                rejiSecim.value = [...rejiSecim.options].some(function (o) { return o.value === onceki; }) ? onceki : 'tumu';
+            }
+            if (!rejiSecim.dataset.spikerBagli) {
+                rejiSecim.dataset.spikerBagli = "1";
+                rejiSecim.addEventListener("change", function () {
+                    if (typeof digerSpikerDugmesiniCiz === "function") digerSpikerDugmesiniCiz();
+                });
+            }
+        }
+
+        const shopBar = document.getElementById('shopBar');
+        if (shopBar) {
             shopBar.innerHTML = '';
-
-            const ustSecici = document.getElementById('adminUstDukkanSecici');
-            if (ustSecici) {
-                ustSecici.innerHTML = '';
-                for (const [kod, d] of Object.entries(dukkanlar)) {
-                    const opt = document.createElement('option');
-                    opt.value = kod;
-                    opt.textContent = d.ad || kod;
-                    ustSecici.appendChild(opt);
-                }
-                if (seciliDukkan && [...ustSecici.options].some(o => o.value === seciliDukkan)) {
-                    ustSecici.value = seciliDukkan;
-                }
-            }
-
-            const rejiSecim = document.getElementById('rejiHedefDukkan');
-            if (rejiSecim) {
-                const onceki = rejiSecim.value || 'tumu';
-                rejiSecim.innerHTML = '<option value="tumu">Tüm Dükkanlar (Toplu Yayın)</option>';
-                for (const [kod, d] of Object.entries(dukkanlar)) {
-                    const opt = document.createElement('option');
-                    opt.value = kod;
-                    opt.textContent = d.ad || kod;
-                    rejiSecim.appendChild(opt);
-                }
-                if (rejiBekleyenHedef && [...rejiSecim.options].some(function (o) { return o.value === rejiBekleyenHedef; })) {
-                    rejiSecim.value = rejiBekleyenHedef;
-                    rejiBekleyenHedef = null;
-                } else {
-                    rejiSecim.value = [...rejiSecim.options].some(function (o) { return o.value === onceki; }) ? onceki : 'tumu';
-                }
-                if (!rejiSecim.dataset.spikerBagli) {
-                    rejiSecim.dataset.spikerBagli = "1";
-                    rejiSecim.addEventListener("change", function () {
-                        if (typeof digerSpikerDugmesiniCiz === "function") digerSpikerDugmesiniCiz();
-                    });
-                }
-            }
-
             for (const [kod, d] of Object.entries(dukkanlar)) {
                 const btn = document.createElement('div');
                 btn.className = `shop-tab ${kod === seciliDukkan ? 'active' : ''}`;
                 btn.id = `tab_${kod}`;
-                btn.innerHTML = `<span class="dot"></span> ${d.ad}`;
+                btn.innerHTML = `<span class="dot"></span> ${(d && d.ad) ? d.ad : kod}`;
                 btn.onclick = () => dukkanSec(kod);
                 shopBar.appendChild(btn);
             }
@@ -2024,11 +2025,29 @@
             yeniSekme.innerHTML = '🔥 Yeni Ürünler';
             yeniSekme.onclick = () => yeniUrunlerSekmesiniAc();
             shopBar.appendChild(yeniSekme);
-            dukkanSec(seciliDukkan);
-        } catch (e) {
-            console.error("Dükkanlar yüklenemedi:", e);
         }
     }
+
+    async function dukkanlariYukleAdmin() {
+        dukkanArayuzunuCiz(dukkanlar);
+        try {
+            const res = await fetch('/api/dukkanlar');
+            if (res.ok) {
+                const data = await res.json();
+                const gelen = (data && data.dukkanlar && typeof data.dukkanlar === 'object') ? data.dukkanlar : {};
+                if (Object.keys(gelen).length > 0) {
+                    dukkanArayuzunuCiz(gelen);
+                }
+            }
+        } catch (e) {
+            console.error("Dükkanlar yüklenemedi, sunucu listesi kullanılıyor:", e);
+        }
+        dukkanSec(seciliDukkan);
+    }
+
+    document.addEventListener('DOMContentLoaded', function () {
+        dukkanArayuzunuCiz(dukkanlar);
+    });
 
     function dukkanSec(kod) {
         playClickSound();

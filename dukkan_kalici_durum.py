@@ -10,6 +10,9 @@ _db = None
 _redis = None
 _kilit_sure = 45
 INSTANCE_UUID = uuid.uuid4().hex[:8]
+_BELLEK_CACHE = {}
+_BELLEK_TS = 0.0
+_BELLEK_TTL = 2.0
 
 
 def bagla(db):
@@ -59,24 +62,10 @@ def _kolon_adlari():
 
 
 def semayi_hazirla():
-    """Tablo yoksa kurar, sonradan eklenen kolonları eksikse tamamlar."""
-    _oturum().execute(
-        text(
-            """
-            CREATE TABLE IF NOT EXISTS dukkan_durum (
-                dukkan_kodu VARCHAR(30) PRIMARY KEY,
-                otonom_aktif BOOLEAN NOT NULL DEFAULT FALSE,
-                canli_durum BOOLEAN NOT NULL DEFAULT FALSE,
-                son_hata TEXT,
-                lider_pid VARCHAR(40),
-                lider_nabiz FLOAT,
-                guncelleme VARCHAR(40)
-            )
-            """
-        )
-    )
-    _oturum().commit()
-    varolan = _kolon_adlari()
+    """Tablo yoksa kurar, sonradan eklenen kolonları eksikse tamamlar.
+
+    Tablo ve tüm kolonlar zaten mevcutsa sıfır DDL ile döner (PostgreSQL kilidi almaz).
+    """
     ekler = {
         "otonom_aktif": "BOOLEAN NOT NULL DEFAULT FALSE",
         "canli_durum": "BOOLEAN NOT NULL DEFAULT FALSE",
@@ -85,11 +74,45 @@ def semayi_hazirla():
         "lider_nabiz": "FLOAT",
         "guncelleme": "VARCHAR(40)",
     }
-    for ad, tip in ekler.items():
-        if ad in varolan:
-            continue
-        _oturum().execute(text(f"ALTER TABLE dukkan_durum ADD COLUMN {ad} {tip}"))
-    _oturum().commit()
+    try:
+        varolan = _kolon_adlari()
+    except Exception:
+        try:
+            _oturum().rollback()
+        except Exception:
+            pass
+        varolan = set()
+    if varolan and all(ad in varolan for ad in ekler):
+        return
+    try:
+        _oturum().execute(
+            text(
+                """
+                CREATE TABLE IF NOT EXISTS dukkan_durum (
+                    dukkan_kodu VARCHAR(30) PRIMARY KEY,
+                    otonom_aktif BOOLEAN NOT NULL DEFAULT FALSE,
+                    canli_durum BOOLEAN NOT NULL DEFAULT FALSE,
+                    son_hata TEXT,
+                    lider_pid VARCHAR(40),
+                    lider_nabiz FLOAT,
+                    guncelleme VARCHAR(40)
+                )
+                """
+            )
+        )
+        _oturum().commit()
+        varolan = _kolon_adlari()
+        for ad, tip in ekler.items():
+            if ad in varolan:
+                continue
+            _oturum().execute(text(f"ALTER TABLE dukkan_durum ADD COLUMN {ad} {tip}"))
+        _oturum().commit()
+    except Exception as hata:
+        try:
+            _oturum().rollback()
+        except Exception:
+            pass
+        print(f"[DUKKAN DURUM] sema hazirlama atlandi: {hata}", flush=True)
 
 
 def _bool(deger):
@@ -166,8 +189,50 @@ def _db_oku(dukkan):
     }
 
 
+def tumunu_oku(zorla=False):
+    """Tüm dükkan durumlarını tek SQL sorgusuyla okur ve kısa süreli RAM önbelleğine alır."""
+    global _BELLEK_TS
+    simdi = time.monotonic()
+    if not zorla and _BELLEK_CACHE and (simdi - _BELLEK_TS) < _BELLEK_TTL:
+        return dict(_BELLEK_CACHE)
+    try:
+        satirlar = _oturum().execute(
+            text(
+                "SELECT dukkan_kodu, otonom_aktif, canli_durum, son_hata, lider_pid, lider_nabiz "
+                "FROM dukkan_durum"
+            )
+        ).mappings().all()
+    except Exception as hata:
+        try:
+            _oturum().rollback()
+        except Exception:
+            pass
+        print(f"[DUKKAN DURUM] toplu okuma atlandi: {hata}", flush=True)
+        return dict(_BELLEK_CACHE)
+    sonuc = {}
+    for satir in satirlar:
+        kod = str(satir.get("dukkan_kodu") or "").strip()
+        if not kod:
+            continue
+        sonuc[kod] = {
+            "otonom_aktif": _bool(satir.get("otonom_aktif")),
+            "canli_durum": _bool(satir.get("canli_durum")),
+            "son_hata": satir.get("son_hata") or "",
+            "lider_pid": satir.get("lider_pid") or "",
+            "lider_nabiz": float(satir.get("lider_nabiz") or 0),
+        }
+    _BELLEK_CACHE.clear()
+    _BELLEK_CACHE.update(sonuc)
+    _BELLEK_TS = simdi
+    return dict(sonuc)
+
+
 def oku(dukkan):
-    """Önce Redis, yoksa veritabanı. İkisi de aynı alanları taşır."""
+    """Önce kısa RAM önbelleği, sonra Redis, yoksa veritabanı."""
+    if _BELLEK_CACHE and (time.monotonic() - _BELLEK_TS) < _BELLEK_TTL:
+        if dukkan in _BELLEK_CACHE:
+            return dict(_BELLEK_CACHE[dukkan])
+        return _bos()
     onbellek = _redis_oku(dukkan)
     if onbellek is not None:
         return onbellek
@@ -178,6 +243,7 @@ def oku(dukkan):
 
 def kaydet(dukkan, otonom_aktif=None, canli_durum=None, son_hata=None):
     """Verilen alanları günceller, gönderilmeyenleri yerinde bırakır."""
+    global _BELLEK_TS
     mevcut = _db_oku(dukkan)
     if otonom_aktif is not None:
         mevcut["otonom_aktif"] = bool(otonom_aktif)
@@ -210,6 +276,8 @@ def kaydet(dukkan, otonom_aktif=None, canli_durum=None, son_hata=None):
         },
     )
     _oturum().commit()
+    _BELLEK_CACHE[dukkan] = dict(mevcut)
+    _BELLEK_TS = time.monotonic()
     _redis_yaz(dukkan, mevcut)
     return mevcut
 
@@ -220,6 +288,37 @@ def otonom_mu(dukkan):
 
 def canli_mi(dukkan):
     return bool(oku(dukkan).get("canli_durum"))
+
+
+def acilista_toplu_yukle(kodlar):
+    """Açılışta tüm dükkanların otonom bayrağını tek sorguda okur, canlılık bayrağını tek UPDATE ile sıfırlar."""
+    global _BELLEK_TS
+    mevcut = tumunu_oku(zorla=True)
+    otonom_harita = {}
+    for kod in kodlar:
+        kayit = dict(mevcut.get(kod) or _bos())
+        otonom = bool(kayit.get("otonom_aktif"))
+        kayit["canli_durum"] = False
+        kayit["son_hata"] = ""
+        otonom_harita[kod] = otonom
+        _BELLEK_CACHE[kod] = kayit
+        _redis_yaz(kod, kayit)
+    _BELLEK_TS = time.monotonic()
+    try:
+        _oturum().execute(
+            text(
+                "UPDATE dukkan_durum SET canli_durum = FALSE, son_hata = '' "
+                "WHERE canli_durum = TRUE OR COALESCE(son_hata, '') <> ''"
+            )
+        )
+        _oturum().commit()
+    except Exception as hata:
+        try:
+            _oturum().rollback()
+        except Exception:
+            pass
+        print(f"[DUKKAN DURUM] acilis toplu sifirlama atlandi: {hata}", flush=True)
+    return otonom_harita
 
 
 def acilista_yukle(dukkan):

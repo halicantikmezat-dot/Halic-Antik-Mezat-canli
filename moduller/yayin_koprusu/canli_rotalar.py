@@ -135,13 +135,29 @@ def _tiktok_kopru_tetikle(yol, govde):
 @bp.route("/api/dukkanlar", methods=["GET"])
 def api_dukkanlar():
     cikti = {}
-    for kod, bilgi in DUKKANLAR.items():
-        cikti[kod] = {
-            **bilgi,
-            "canli": dukkan_canli_mi(kod),
-            "otonom_aktif": dukkan_otonom_mu(kod),
-        }
-    return jsonify({"success": True, "dukkanlar": cikti})
+    try:
+        if dukkan_kalici_durum is not None:
+            try:
+                dukkan_kalici_durum.tumunu_oku()
+            except Exception:
+                pass
+        for kod, bilgi in DUKKANLAR.items():
+            try:
+                canli = dukkan_canli_mi(kod)
+            except Exception:
+                canli = bool((odalar.get(kod) or {}).get("aktif_urun_id"))
+            try:
+                otonom = dukkan_otonom_mu(kod)
+            except Exception:
+                otonom = bool((odalar.get(kod) or {}).get("otonom_aktif"))
+            cikti[kod] = {
+                **bilgi,
+                "canli": canli,
+                "otonom_aktif": otonom,
+            }
+        return jsonify({"success": True, "dukkanlar": cikti})
+    finally:
+        _oturumu_birak()
 
 
 @bp.route("/canli-durum", methods=["GET"])

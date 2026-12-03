@@ -352,9 +352,13 @@ try:
     import dukkan_kalici_durum
 
     with app.app_context():
-        dukkan_kalici_durum.bagla(db)
-        for _kod in DUKKANLAR:
-            odalar[_kod]["otonom_aktif"] = dukkan_kalici_durum.acilista_yukle(_kod)
+        try:
+            dukkan_kalici_durum.bagla(db)
+            _otonom_harita = dukkan_kalici_durum.acilista_toplu_yukle(list(DUKKANLAR.keys()))
+            for _kod in DUKKANLAR:
+                odalar[_kod]["otonom_aktif"] = bool(_otonom_harita.get(_kod, False))
+        finally:
+            db.session.remove()
     print("[BOOT] dukkan durumlari veritabanindan yuklendi", flush=True)
 except Exception as _dukkan_durum_hata:
     dukkan_kalici_durum = None

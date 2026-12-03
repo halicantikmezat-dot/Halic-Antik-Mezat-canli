@@ -855,9 +855,9 @@ def _xml_soketle_indir(url, sinir):
         if parca.query:
             yol = yol + "?" + parca.query
         port = parca.port or (443 if parca.scheme == "https" else 80)
-        sock = bagla((parca.hostname, port), 5)
+        sock = bagla((parca.hostname, port), 10)
         try:
-            sock.settimeout(5)
+            sock.settimeout(25)
         except Exception:
             pass
         try:
@@ -933,7 +933,7 @@ def _xml_kaynagi_indir(url):
 
     def _requests_ile():
         yanit = requests.get(
-            str(url), verify=False, timeout=5, allow_redirects=True,
+            str(url), verify=False, timeout=(10, 25), allow_redirects=True,
             headers={
                 "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
                 "Accept": "application/xml,text/xml,application/octet-stream,*/*;q=0.8",
@@ -1087,7 +1087,7 @@ def toplu_urun_yukle():
             kaynak = dosya.filename
             _xml_besleme["link"] = ""
         elif url:
-            ham = _xml_kaynagi_indir(url)
+            ham = _havuzda_calistir(lambda: _xml_kaynagi_indir(url), 60)
             urunler = _xml_kaynagini_ayikla(ham, ".xml")
             kaynak = url
             _xml_besleme["link"] = url

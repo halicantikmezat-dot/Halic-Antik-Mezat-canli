@@ -34,6 +34,22 @@ def _arkaplan_agir_baslangic():
     except Exception as hata:
         print(f"[BOOT] pazaryeri tablo hazirlama atlandi: {hata}", flush=True)
     try:
+        with app.app_context():
+            try:
+                import tedarikci_havuzu as _th
+
+                _th._sema_emin_ol()
+            except Exception as hata:
+                print(f"[BOOT] tedarikci sema hazirlama atlandi: {hata}", flush=True)
+            try:
+                web_panel.vitrin_ve_sepet._pos_tabloyu_hazirla()
+            except Exception as hata:
+                print(f"[BOOT] pos tablo hazirlama atlandi: {hata}", flush=True)
+            finally:
+                db.session.remove()
+    except Exception as hata:
+        print(f"[BOOT] arkaplan sema hazirlama atlandi: {hata}", flush=True)
+    try:
         yayin_koprusu.arkaplan_gorevlerini_baslat()
     except Exception as hata:
         print(f"[BOOT] yayin koprusu arkaplan atlandi: {hata}", flush=True)

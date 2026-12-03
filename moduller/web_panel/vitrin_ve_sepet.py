@@ -693,6 +693,7 @@ def odeme_baslat():
 
 
 _POS_KILIT = threading.Lock()
+_POS_TABLO_KILIT = threading.Lock()
 _POS_TABLO_HAZIR = False
 
 
@@ -708,33 +709,61 @@ def _pos_tabloyu_hazirla():
     global _POS_TABLO_HAZIR
     if _POS_TABLO_HAZIR:
         return
-    kimlik = "id INTEGER PRIMARY KEY AUTOINCREMENT" if IS_SQLITE else "id SERIAL PRIMARY KEY"
-    db.session.execute(
-        text(
-            f"""
-            CREATE TABLE IF NOT EXISTS pos_siparisler (
-                {kimlik},
-                siparis_no VARCHAR(64) UNIQUE NOT NULL,
-                tarih VARCHAR(32) NOT NULL,
-                musteri_id INTEGER,
-                ad VARCHAR(160) NOT NULL,
-                telefon VARCHAR(40) NOT NULL,
-                adres TEXT NOT NULL,
-                urunler_json TEXT NOT NULL,
-                ara_toplam DOUBLE PRECISION NOT NULL DEFAULT 0,
-                kdv_tutari DOUBLE PRECISION NOT NULL DEFAULT 0,
-                kargo_ucreti DOUBLE PRECISION NOT NULL DEFAULT 0,
-                kargo_destegi DOUBLE PRECISION NOT NULL DEFAULT 0,
-                kargo_destek_yuzde INTEGER NOT NULL DEFAULT 0,
-                genel_toplam DOUBLE PRECISION NOT NULL DEFAULT 0,
-                odeme VARCHAR(40) NOT NULL DEFAULT 'Havale/EFT',
-                durum VARCHAR(64) NOT NULL DEFAULT 'Havale Bekleniyor'
+    with _POS_TABLO_KILIT:
+        if _POS_TABLO_HAZIR:
+            return
+        try:
+            if IS_SQLITE:
+                var = db.session.execute(
+                    text("SELECT name FROM sqlite_master WHERE type='table' AND name='pos_siparisler'")
+                ).first()
+                if var is not None:
+                    _POS_TABLO_HAZIR = True
+                    return
+            else:
+                var = db.session.execute(text("SELECT to_regclass('public.pos_siparisler')")).scalar()
+                if var is not None:
+                    _POS_TABLO_HAZIR = True
+                    return
+        except Exception:
+            try:
+                db.session.rollback()
+            except Exception:
+                pass
+        kimlik = "id INTEGER PRIMARY KEY AUTOINCREMENT" if IS_SQLITE else "id SERIAL PRIMARY KEY"
+        try:
+            db.session.execute(
+                text(
+                    f"""
+                    CREATE TABLE IF NOT EXISTS pos_siparisler (
+                        {kimlik},
+                        siparis_no VARCHAR(64) UNIQUE NOT NULL,
+                        tarih VARCHAR(32) NOT NULL,
+                        musteri_id INTEGER,
+                        ad VARCHAR(160) NOT NULL,
+                        telefon VARCHAR(40) NOT NULL,
+                        adres TEXT NOT NULL,
+                        urunler_json TEXT NOT NULL,
+                        ara_toplam DOUBLE PRECISION NOT NULL DEFAULT 0,
+                        kdv_tutari DOUBLE PRECISION NOT NULL DEFAULT 0,
+                        kargo_ucreti DOUBLE PRECISION NOT NULL DEFAULT 0,
+                        kargo_destegi DOUBLE PRECISION NOT NULL DEFAULT 0,
+                        kargo_destek_yuzde INTEGER NOT NULL DEFAULT 0,
+                        genel_toplam DOUBLE PRECISION NOT NULL DEFAULT 0,
+                        odeme VARCHAR(40) NOT NULL DEFAULT 'Havale/EFT',
+                        durum VARCHAR(64) NOT NULL DEFAULT 'Havale Bekleniyor'
+                    )
+                    """
+                )
             )
-            """
-        )
-    )
-    db.session.commit()
-    _POS_TABLO_HAZIR = True
+            db.session.commit()
+            _POS_TABLO_HAZIR = True
+        except Exception as hata:
+            try:
+                db.session.rollback()
+            except Exception:
+                pass
+            print(f"[POS] tablo hazirlama atlandi: {hata}", flush=True)
 
 
 def _pos_siparis_db_kaydet(kayit):

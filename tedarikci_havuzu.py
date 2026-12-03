@@ -514,17 +514,69 @@ def _sema_emin_ol():
         if _SEMA_HAZIR:
             return
         db = _db()
-        TedarikciAyarlari.__table__.create(db.engine, checkfirst=True)
-        TedarikciUrunleri.__table__.create(db.engine, checkfirst=True)
-        TedarikciHesaplari.__table__.create(db.engine, checkfirst=True)
-        boolean = "BOOLEAN DEFAULT 0" if _sqlite_mi(db) else "BOOLEAN DEFAULT FALSE"
-        _kolon_ekle(db, "tedarikci_urunleri", "hakedis_odendi", boolean)
-        _kolon_ekle(db, "tedarikci_urunleri", "hakedis_odeme_zamani", "TIMESTAMP")
-        _kolon_ekle(db, "tedarikci_urunleri", "katalog_oge_id", "VARCHAR(64) DEFAULT ''")
-        _kolon_ekle(db, "tedarikci_hesaplari", "tc_kimlik_no", "VARCHAR(11) DEFAULT ''")
-        _kolon_ekle(db, "tedarikci_hesaplari", "iban", "VARCHAR(34) DEFAULT ''")
-        _kolon_ekle(db, "tedarikci_hesaplari", "sehir", "VARCHAR(60) DEFAULT ''")
-        _SEMA_HAZIR = True
+        gerekli_urun = {"hakedis_odendi", "hakedis_odeme_zamani", "katalog_oge_id"}
+        gerekli_hesap = {"tc_kimlik_no", "iban", "sehir"}
+        try:
+            if _sqlite_mi(db):
+                ayar_kol = _kolon_kumesi(db, "tedarikci_ayarlari")
+                urun_kol = _kolon_kumesi(db, "tedarikci_urunleri")
+                hesap_kol = _kolon_kumesi(db, "tedarikci_hesaplari")
+            else:
+                satirlar = db.session.execute(
+                    text(
+                        "SELECT table_name, column_name FROM information_schema.columns "
+                        "WHERE table_name IN ('tedarikci_ayarlari', 'tedarikci_urunleri', 'tedarikci_hesaplari')"
+                    )
+                ).fetchall()
+                harita = {"tedarikci_ayarlari": set(), "tedarikci_urunleri": set(), "tedarikci_hesaplari": set()}
+                for tbl, kol in satirlar:
+                    t_ad = str(tbl or "").lower()
+                    if t_ad in harita:
+                        harita[t_ad].add(str(kol or "").lower())
+                ayar_kol = harita["tedarikci_ayarlari"]
+                urun_kol = harita["tedarikci_urunleri"]
+                hesap_kol = harita["tedarikci_hesaplari"]
+            if (
+                ayar_kol
+                and gerekli_urun.issubset(urun_kol)
+                and gerekli_hesap.issubset(hesap_kol)
+            ):
+                _SEMA_HAZIR = True
+                return
+        except Exception:
+            try:
+                db.session.rollback()
+            except Exception:
+                pass
+            ayar_kol, urun_kol, hesap_kol = set(), set(), set()
+
+        try:
+            if not ayar_kol:
+                TedarikciAyarlari.__table__.create(db.engine, checkfirst=True)
+            if not urun_kol:
+                TedarikciUrunleri.__table__.create(db.engine, checkfirst=True)
+            if not hesap_kol:
+                TedarikciHesaplari.__table__.create(db.engine, checkfirst=True)
+            boolean = "BOOLEAN DEFAULT 0" if _sqlite_mi(db) else "BOOLEAN DEFAULT FALSE"
+            if "hakedis_odendi" not in urun_kol:
+                _kolon_ekle(db, "tedarikci_urunleri", "hakedis_odendi", boolean)
+            if "hakedis_odeme_zamani" not in urun_kol:
+                _kolon_ekle(db, "tedarikci_urunleri", "hakedis_odeme_zamani", "TIMESTAMP")
+            if "katalog_oge_id" not in urun_kol:
+                _kolon_ekle(db, "tedarikci_urunleri", "katalog_oge_id", "VARCHAR(64) DEFAULT ''")
+            if "tc_kimlik_no" not in hesap_kol:
+                _kolon_ekle(db, "tedarikci_hesaplari", "tc_kimlik_no", "VARCHAR(11) DEFAULT ''")
+            if "iban" not in hesap_kol:
+                _kolon_ekle(db, "tedarikci_hesaplari", "iban", "VARCHAR(34) DEFAULT ''")
+            if "sehir" not in hesap_kol:
+                _kolon_ekle(db, "tedarikci_hesaplari", "sehir", "VARCHAR(60) DEFAULT ''")
+            _SEMA_HAZIR = True
+        except Exception as hata:
+            try:
+                db.session.rollback()
+            except Exception:
+                pass
+            print(f"[TEDARIKCI] sema hazirlama atlandi: {hata}", flush=True)
 
 
 def _ayar_satiri():
