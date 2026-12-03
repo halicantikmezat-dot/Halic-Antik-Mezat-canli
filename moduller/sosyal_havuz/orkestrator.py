@@ -16,7 +16,8 @@ from flask import Blueprint, jsonify, request
 bp = Blueprint("sosyal_orkestrator", __name__)
 
 KOK = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-KLASOR = os.path.join(KOK, "instance", "sosyal_orkestrator")
+_YEREL_KLASOR = os.path.join(KOK, "instance", "sosyal_orkestrator")
+KLASOR = "/var/data/sosyal_orkestrator" if os.path.isdir("/var/data") else _YEREL_KLASOR
 HEDEF_DOSYA = os.path.join(KLASOR, "hedefler.json")
 LIDER_PORT = 47321
 ILK_BEKLEME = 8

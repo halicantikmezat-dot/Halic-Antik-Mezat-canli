@@ -6,10 +6,14 @@
   `-tls_verify 0` ile eksiksiz aktarılır.
 """
 
+import base64
 import hmac
+import json
 import os
 import subprocess
+import threading
 import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import requests
 from flask import Blueprint, jsonify, request, session
@@ -22,6 +26,14 @@ vds_bp = Blueprint("vds_aktarici", __name__)
 VDS_IP = os.environ.get("VDS_IP", "94.102.2.52")
 VDS_RTMP_KAYNAK = os.environ.get("VDS_RTMP_KAYNAK", "rtmp://127.0.0.1:1935/live/yayin")
 VDS_GLOBAL_RTMP = os.environ.get("VDS_GLOBAL_RTMP", f"rtmp://{VDS_IP}:1935/live/yayin")
+VDS_INGEST_PORT = int(os.environ.get("VDS_INGEST_PORT", "8090") or 8090)
+VDS_INGEST_HTTP_URL = (
+    os.environ.get("VDS_INGEST_HTTP_URL") or f"http://{VDS_IP}:{VDS_INGEST_PORT}/ingest/parca"
+).strip()
+VDS_INGEST_DURDUR_URL = (
+    os.environ.get("VDS_INGEST_DURDUR_URL") or f"http://{VDS_IP}:{VDS_INGEST_PORT}/ingest/durdur"
+).strip()
+_VDS_HTTP_OTURUM = requests.Session()
 
 
 def _vds_yetkili_mi():
@@ -185,6 +197,114 @@ def vds_durum_post():
     return jsonify({"success": True})
 
 
+def _vds_istek_basliklari():
+    token = (
+        os.environ.get("VDS_SYNC_TOKEN")
+        or os.environ.get("ENTEGRASYON_TOKEN")
+        or os.environ.get("MEZAT_API_KEY")
+        or ""
+    ).strip()
+    baslik = {"Content-Type": "application/json"}
+    if token:
+        baslik["X-Vds-Token"] = token
+    return baslik
+
+
+def vds_parca_ilet(parca_b64, baslik=False, mime="", hedefler=None):
+    """Tarayıcı MediaRecorder parçasını Render'da FFmpeg açmadan doğrudan VDS (94.102.2.52) alıcısına iletir."""
+    hedef_listesi = list(hedefler) if hedefler is not None else _tum_aktif_vds_hedefleri()
+    if not hedef_listesi:
+        return {
+            "success": True,
+            "canli": False,
+            "hedef_sayisi": 0,
+            "mesaj": "Yayına dahil edilmiş sosyal medya hedefi yok.",
+        }
+    if not parca_b64:
+        return {
+            "success": False,
+            "canli": False,
+            "hedef_sayisi": len(hedef_listesi),
+            "mesaj": "Boş medya parçası.",
+        }
+    paket = {
+        "parca": str(parca_b64),
+        "baslik": bool(baslik),
+        "mime": str(mime or ""),
+        "hedefler": [
+            {
+                "id": h.get("id"),
+                "ad": h.get("ad"),
+                "hedef_url": _hedef_adresi(h),
+                "tls_verify": bool(h.get("tls_verify", True)),
+            }
+            for h in hedef_listesi
+            if _hedef_adresi(h)
+        ],
+    }
+    try:
+        yanit = _VDS_HTTP_OTURUM.post(
+            VDS_INGEST_HTTP_URL,
+            json=paket,
+            headers=_vds_istek_basliklari(),
+            timeout=(2.5, 4.0),
+        )
+        if yanit.status_code == 200:
+            try:
+                veri = yanit.json()
+            except ValueError:
+                veri = {}
+            if isinstance(veri.get("hedefler"), dict) and veri["hedefler"]:
+                YH.vds_durum_guncelle(veri["hedefler"])
+            else:
+                YH.vds_durum_guncelle(
+                    {
+                        str(h.get("id")): {"durum": "yayinda", "hata": ""}
+                        for h in hedef_listesi
+                        if h.get("id")
+                    }
+                )
+            return {
+                "success": True,
+                "canli": True,
+                "hedef_sayisi": len(hedef_listesi),
+                "mesaj": veri.get("mesaj")
+                or f"VDS ({VDS_IP}) üzerinden {len(hedef_listesi)} hedefe canlı yayın aktarılıyor.",
+            }
+        hata_metin = f"VDS alıcısı HTTP {yanit.status_code} döndürdü."
+    except requests.exceptions.RequestException as hata:
+        hata_metin = f"VDS medya alıcısına ({VDS_IP}:{VDS_INGEST_PORT}) erişilemedi: {type(hata).__name__}"
+    except Exception as hata:
+        hata_metin = f"VDS aktarım hatası: {hata}"
+
+    YH.vds_durum_guncelle(
+        {
+            str(h.get("id")): {"durum": "hata", "hata": hata_metin}
+            for h in hedef_listesi
+            if h.get("id")
+        }
+    )
+    return {
+        "success": False,
+        "canli": False,
+        "hedef_sayisi": len(hedef_listesi),
+        "mesaj": hata_metin,
+    }
+
+
+def vds_yayini_durdur():
+    """VDS üzerindeki tarayıcı medya alıcısına durdurma sinyali yollar (non-blocking en iyi çaba)."""
+    try:
+        _VDS_HTTP_OTURUM.post(
+            VDS_INGEST_DURDUR_URL,
+            json={"durdur": True},
+            headers=_vds_istek_basliklari(),
+            timeout=(1.5, 2.0),
+        )
+    except Exception:
+        pass
+
+
 def ffmpeg_komutu_olustur(hedef, kaynak_rtmp=VDS_RTMP_KAYNAK):
     """Tek hedef için VDS üzerinde çalıştırılacak FFmpeg komut satırını üretir.
 
@@ -268,5 +388,154 @@ def vds_dagitim_dongusu():
         time.sleep(5)
 
 
+def _vds_ingest_sunucusu_baslat(kaynak_rtmp=VDS_RTMP_KAYNAK, port=VDS_INGEST_PORT):
+    """Yalnızca VDS üzerinde çalışır: tarayıcıdan gelen WebM/MP4 parçalarını yerel RTMP'ye basar."""
+    kilit = threading.Lock()
+    durum = {"proc": None, "mime": "", "son_hata": ""}
+
+    def _kapat():
+        proc = durum.get("proc")
+        durum["proc"] = None
+        if proc is not None:
+            try:
+                if proc.stdin:
+                    proc.stdin.close()
+            except Exception:
+                pass
+            try:
+                proc.terminate()
+            except Exception:
+                pass
+
+    def _baslat(mime):
+        _kapat()
+        bicim = "mp4" if "mp4" in str(mime or "").lower() else "matroska"
+        cmd = [
+            "ffmpeg",
+            "-hide_banner",
+            "-loglevel",
+            "warning",
+            "-fflags",
+            "+genpts+nobuffer+igndts",
+            "-flags",
+            "low_delay",
+            "-use_wallclock_as_timestamps",
+            "1",
+            "-f",
+            bicim,
+            "-i",
+            "pipe:0",
+            "-c:v",
+            "libx264",
+            "-preset",
+            "veryfast",
+            "-tune",
+            "zerolatency",
+            "-pix_fmt",
+            "yuv420p",
+            "-c:a",
+            "aac",
+            "-ar",
+            "44100",
+            "-b:a",
+            "128k",
+            "-f",
+            "flv",
+            "-flvflags",
+            "no_duration_filesize",
+            kaynak_rtmp,
+        ]
+        durum["proc"] = subprocess.Popen(cmd, stdin=subprocess.PIPE)
+        durum["mime"] = mime or ""
+        durum["son_hata"] = ""
+
+    beklenen_token = (
+        os.environ.get("VDS_SYNC_TOKEN")
+        or os.environ.get("ENTEGRASYON_TOKEN")
+        or os.environ.get("MEZAT_API_KEY")
+        or ""
+    ).strip()
+
+    class _Isleyici(BaseHTTPRequestHandler):
+        def log_message(self, *_args):
+            return
+
+        def _yetkili(self):
+            if not beklenen_token:
+                return True
+            gelen = (self.headers.get("X-Vds-Token") or "").strip()
+            return len(gelen) == len(beklenen_token) and hmac.compare_digest(gelen, beklenen_token)
+
+        def _json_don(self, kod, veri):
+            govde = json.dumps(veri, ensure_ascii=False).encode("utf-8")
+            self.send_response(kod)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Length", str(len(govde)))
+            self.end_headers()
+            self.wfile.write(govde)
+
+        def do_POST(self):
+            if not self._yetkili():
+                self._json_don(403, {"success": False, "mesaj": "Yetkisiz."})
+                return
+            uzunluk = int(self.headers.get("Content-Length") or 0)
+            ham = self.rfile.read(min(uzunluk, 8 * 1024 * 1024)) if uzunluk > 0 else b"{}"
+            try:
+                veri = json.loads(ham.decode("utf-8", "replace"))
+            except ValueError:
+                veri = {}
+            if self.path.rstrip("/") == "/ingest/durdur":
+                with kilit:
+                    _kapat()
+                self._json_don(200, {"success": True, "mesaj": "VDS alıcısı durduruldu."})
+                return
+            if self.path.rstrip("/") != "/ingest/parca":
+                self._json_don(404, {"success": False, "mesaj": "Bulunamadı."})
+                return
+            parca_b64 = str(veri.get("parca") or "")
+            if not parca_b64:
+                self._json_don(400, {"success": False, "mesaj": "Boş parça."})
+                return
+            try:
+                bayt = base64.b64decode(parca_b64)
+            except Exception:
+                self._json_don(400, {"success": False, "mesaj": "Geçersiz base64."})
+                return
+            mime = str(veri.get("mime") or "")
+            baslik = bool(veri.get("baslik"))
+            hedefler = veri.get("hedefler") if isinstance(veri.get("hedefler"), list) else []
+            with kilit:
+                proc = durum.get("proc")
+                if baslik or proc is None or proc.poll() is not None:
+                    try:
+                        _baslat(mime)
+                        proc = durum.get("proc")
+                    except Exception as hata:
+                        durum["son_hata"] = str(hata)
+                        self._json_don(500, {"success": False, "mesaj": f"FFmpeg başlatılamadı: {hata}"})
+                        return
+                try:
+                    proc.stdin.write(bayt)
+                    proc.stdin.flush()
+                except Exception as hata:
+                    durum["son_hata"] = str(hata)
+                    _kapat()
+                    self._json_don(500, {"success": False, "mesaj": f"FFmpeg akışı kesildi: {hata}"})
+                    return
+            harita = {
+                str(h.get("id")): {"durum": "yayinda", "hata": ""}
+                for h in hedefler
+                if isinstance(h, dict) and h.get("id")
+            }
+            self._json_don(200, {"success": True, "canli": True, "hedefler": harita})
+
+    sunucu = ThreadingHTTPServer(("0.0.0.0", int(port)), _Isleyici)
+    t = threading.Thread(target=sunucu.serve_forever, daemon=True)
+    t.start()
+    print(f"[VDS-INGEST] HTTP medya alıcısı 0.0.0.0:{port} üzerinde hazır -> {kaynak_rtmp}", flush=True)
+    return sunucu
+
+
 if __name__ == "__main__":
+    _vds_ingest_sunucusu_baslat()
     vds_dagitim_dongusu()

@@ -1197,6 +1197,9 @@ _YT_KIMLIK = re.compile(r"^[A-Za-z0-9_-]{6,128}$")
 
 
 def _muzik_istasyon_dosyasi():
+    if os.path.isdir("/var/data"):
+        os.makedirs("/var/data", exist_ok=True)
+        return "/var/data/muzik_istasyonlari.json"
     os.makedirs(os.path.join(basedir, "instance"), exist_ok=True)
     return os.path.join(basedir, "instance", "muzik_istasyonlari.json")
 
@@ -1302,6 +1305,9 @@ _YENI_VIDEO_UZANTILARI = (".mp4", ".webm", ".ogg", ".mov", ".m4v", ".m3u8")
 
 
 def _yeni_urun_haric_dosyasi():
+    if os.path.isdir("/var/data"):
+        os.makedirs("/var/data", exist_ok=True)
+        return "/var/data/yeni_urun_haric.json"
     os.makedirs(os.path.join(basedir, "instance"), exist_ok=True)
     return os.path.join(basedir, "instance", "yeni_urun_haric.json")
 

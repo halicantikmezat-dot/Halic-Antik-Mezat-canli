@@ -13,7 +13,9 @@ import secrets
 import threading
 
 _KOK = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-_DOSYA = os.path.join(_KOK, "instance", "sosyal_yayin_havuzu.json")
+_YEREL_DOSYA = os.path.join(_KOK, "instance", "sosyal_yayin_havuzu.json")
+_KALICI_DOSYA = "/var/data/sosyal_yayin_havuzu.json"
+_DOSYA = _KALICI_DOSYA if os.path.isdir("/var/data") else _YEREL_DOSYA
 _KILIT = threading.RLock()
 _YAYIN = False
 _UST_SINIR = 100
@@ -200,14 +202,23 @@ def api(islem, veri):
     if islem == "sosyal_havuz_liste":
         return {"success": True, "hesaplar": liste()}
     if islem == "sosyal_havuz_ekle":
-        return _ekle(veri.get("ad"), veri.get("rtmp_url"), veri.get("stream_key"))
+        anahtar = veri.get("yayin_anahtari") if "yayin_anahtari" in veri else veri.get("stream_key")
+        return _ekle(veri.get("ad"), veri.get("rtmp_url"), anahtar)
     if islem == "sosyal_havuz_guncelle":
-        return _guncelle(veri.get("id"), veri.get("stream_key"))
+        anahtar = veri.get("yayin_anahtari") if "yayin_anahtari" in veri else veri.get("stream_key")
+        return _guncelle(veri.get("id"), anahtar, veri.get("rtmp_url"))
+    if islem == "sosyal_havuz_anahtar_goster":
+        return _anahtar_goster(veri.get("id"))
     if islem == "sosyal_havuz_sil":
         return _sil(veri.get("id"))
     if islem == "sosyal_havuz_dahil":
         return _dahil(veri.get("id"), veri.get("dahil"))
     return {"success": False, "mesaj": "Geçersiz havuz işlemi."}
+
+
+def vds_durum_temizle():
+    with _KILIT:
+        _VDS_SLOT_DURUMLAR.clear()
 
 
 def vds_durum_guncelle(durum_haritasi):
@@ -252,13 +263,19 @@ def liste():
                 hata = vds_kayit.get("hata") or "" if durum == "hata" else ""
             elif yayin:
                 durum = "bekliyor"
+        ham_key = str(kayit.get("stream_key") or "").strip()
+        son6 = ham_key[-6:] if len(ham_key) >= 6 else ham_key
+        uzunluk = len(ham_key)
         cikti.append(
             {
                 "id": kayit["id"],
                 "ad": kayit["ad"],
                 "rtmp_url": kayit["rtmp_url"],
-                "stream_key": _anahtar_maskele(kayit["stream_key"]),
-                "stream_key_tanimli": bool(str(kayit.get("stream_key") or "").strip()),
+                "stream_key": "",
+                "stream_key_tanimli": bool(ham_key),
+                "stream_key_son6": son6,
+                "stream_key_uzunluk": uzunluk,
+                "stream_key_ozet": f"...{son6} ({uzunluk} karakter)" if ham_key else "Anahtar tanımlı değil",
                 "dahil": bool(kayit.get("dahil")),
                 "durum": durum,
                 "hata": hata,
@@ -397,27 +414,82 @@ def hesabi_dahil_ad(ad, dahil):
     return {"success": True, "mesaj": "Yayın seçimi kaydedildi.", "hesaplar": liste()}
 
 
-def _guncelle(kim, anahtar):
+def _anahtar_goster(kim):
     kim = _kimlik(kim)
     if not kim:
         return {"success": False, "mesaj": "Hesap bulunamadı."}
-    if str(anahtar or "").strip().startswith("****"):
-        return {"success": True, "mesaj": "Mevcut yayın anahtarı korundu.", "hesaplar": liste()}
-    temiz = _anahtar_temizle(anahtar)
-    if not temiz:
-        return {"success": False, "mesaj": "Yayın anahtarı geçersiz (4–1500 karakter)."}
+    with _KILIT:
+        hesaplar = _oku()
+        for kayit in hesaplar:
+            if kayit["id"] == kim:
+                anahtar = str(kayit.get("stream_key") or "").strip()
+                return {
+                    "success": True,
+                    "id": kim,
+                    "rtmp_url": kayit.get("rtmp_url") or "",
+                    "stream_key": anahtar,
+                    "stream_key_uzunluk": len(anahtar),
+                    "stream_key_son6": anahtar[-6:] if len(anahtar) >= 6 else anahtar,
+                }
+    return {"success": False, "mesaj": "Hesap bulunamadı."}
+
+
+def _guncelle(kim, anahtar=None, rtmp_url=None):
+    kim = _kimlik(kim)
+    if not kim:
+        return {"success": False, "mesaj": "Hesap bulunamadı."}
+    ham_anahtar = str(anahtar or "").strip()
+    ham_url = str(rtmp_url or "").strip()
+    maskeli_mi = ham_anahtar.startswith("****") or ham_anahtar.startswith("••")
+    if maskeli_mi:
+        ham_anahtar = ""
     with _KILIT:
         hesaplar = _oku()
         bulunan = None
         for kayit in hesaplar:
             if kayit["id"] == kim:
-                kayit["stream_key"] = temiz
                 bulunan = kayit
                 break
         if bulunan is None:
             return {"success": False, "mesaj": "Hesap bulunamadı."}
+
+        yeni_url = bulunan["rtmp_url"]
+        yeni_anahtar = bulunan["stream_key"]
+
+        if ham_url:
+            if ham_anahtar:
+                ayik_url, ayik_key = _url_ve_anahtar_ayikla(ham_url, ham_anahtar)
+                if not ayik_url:
+                    return {"success": False, "mesaj": "Geçerli bir RTMP/RTMPS sunucu URL'si girin."}
+                if not ayik_key:
+                    return {"success": False, "mesaj": "Yayın anahtarı geçersiz (4–1500 karakter)."}
+                yeni_url, yeni_anahtar = ayik_url, ayik_key
+            else:
+                temiz_u = _url_temizle(ham_url)
+                if not temiz_u:
+                    return {"success": False, "mesaj": "Geçerli bir RTMP/RTMPS sunucu URL'si girin."}
+                yeni_url = temiz_u.rstrip("/")
+        elif ham_anahtar:
+            temiz_k = _anahtar_temizle(ham_anahtar)
+            if not temiz_k:
+                return {"success": False, "mesaj": "Yayın anahtarı geçersiz (4–1500 karakter)."}
+            yeni_anahtar = temiz_k
+        else:
+            return {
+                "success": True,
+                "mesaj": f"Mevcut yayın anahtarı korundu (...{yeni_anahtar[-6:]} · {len(yeni_anahtar)} karakter).",
+                "hesaplar": liste(),
+            }
+
+        bulunan["rtmp_url"] = yeni_url
+        bulunan["stream_key"] = yeni_anahtar
         _yaz(hesaplar)
-    return {"success": True, "mesaj": "Yayın anahtarı güncellendi.", "hesaplar": liste()}
+    son6 = yeni_anahtar[-6:] if len(yeni_anahtar) >= 6 else yeni_anahtar
+    return {
+        "success": True,
+        "mesaj": f"Yayın bilgileri kaydedildi (...{son6} · {len(yeni_anahtar)} karakter).",
+        "hesaplar": liste(),
+    }
 
 
 def _sil(kim):
@@ -506,30 +578,51 @@ def _depo_yaz(hesaplar):
         return False
 
 
+def _dosya_yollari():
+    yollar = []
+    if os.path.isdir("/var/data"):
+        yollar.append(_KALICI_DOSYA)
+    if _YEREL_DOSYA not in yollar:
+        yollar.append(_YEREL_DOSYA)
+    return yollar
+
+
 def _json_oku():
-    try:
-        with open(_DOSYA, "r", encoding="utf-8") as dosya:
-            ham = json.load(dosya)
-    except FileNotFoundError:
-        return []
-    except (OSError, ValueError):
-        print("[SOSYAL HAVUZ] kayit okunamadi", flush=True)
-        return []
-    satirlar = ham.get("hesaplar") if isinstance(ham, dict) else None
-    if not isinstance(satirlar, list):
-        return []
-    return _liste_temizle(satirlar)
+    for yol in _dosya_yollari():
+        try:
+            with open(yol, "r", encoding="utf-8") as dosya:
+                ham = json.load(dosya)
+        except FileNotFoundError:
+            continue
+        except (OSError, ValueError):
+            print(f"[SOSYAL HAVUZ] kayit okunamadi: {yol}", flush=True)
+            continue
+        satirlar = ham.get("hesaplar") if isinstance(ham, dict) else None
+        if isinstance(satirlar, list):
+            return _liste_temizle(satirlar)
+    return []
 
 
-def _json_yaz(hesaplar):
-    klasor = os.path.dirname(_DOSYA)
+def _tek_dosyaya_yaz(yol, hesaplar):
+    klasor = os.path.dirname(yol)
     os.makedirs(klasor, exist_ok=True)
-    gecici = _DOSYA + ".tmp"
+    gecici = yol + ".tmp"
     with open(gecici, "w", encoding="utf-8") as dosya:
         json.dump({"hesaplar": hesaplar}, dosya, ensure_ascii=False, indent=2)
         dosya.flush()
         os.fsync(dosya.fileno())
-    os.replace(gecici, _DOSYA)
+    os.replace(gecici, yol)
+
+
+def _json_yaz(hesaplar):
+    son_hata = None
+    for yol in _dosya_yollari():
+        try:
+            _tek_dosyaya_yaz(yol, hesaplar)
+        except OSError as hata:
+            son_hata = hata
+    if son_hata is not None:
+        raise son_hata
 
 
 def _liste_temizle(satirlar):

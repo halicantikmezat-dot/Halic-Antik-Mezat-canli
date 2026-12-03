@@ -2685,7 +2685,7 @@
     const SYH_DURUM = {
         pasif: ['Pasif', '#334155', '#cbd5e1'],
         bekliyor: ['Bekliyor', '#713f12', '#fde68a'],
-        yayinda: ['Yayında', '#14532d', '#86efac'],
+        yayinda: ['Canlı', '#14532d', '#86efac'],
         hata: ['Hata', '#7f1d1d', '#fecaca']
     };
     let sosyalHavuzImza = '';
@@ -2721,7 +2721,14 @@
 
     function sosyalHavuzImzaHesapla(hesaplar) {
         return (hesaplar || []).map(function (kayit) {
-            return [kayit.id, kayit.ad, kayit.rtmp_url, kayit.dahil ? '1' : '0', kayit.stream_key].join('\u001f');
+            return [
+                kayit.id,
+                kayit.ad,
+                kayit.rtmp_url,
+                kayit.dahil ? '1' : '0',
+                String(kayit.stream_key_uzunluk || 0),
+                String(kayit.stream_key_son6 || '')
+            ].join('\u001f');
         }).join('\u001e');
     }
 
@@ -2787,20 +2794,41 @@
         const ad = document.createElement('div');
         ad.style.cssText = 'font-size:13px; color:#f8fafc; font-weight:bold;';
         ad.textContent = kayit.ad || '';
-        const url = document.createElement('div');
-        url.style.cssText = 'font-size:11px; color:#94a3b8; word-break:break-all;';
-        url.textContent = kayit.rtmp_url || '';
+        const urlInput = document.createElement('input');
+        urlInput.type = 'text';
+        urlInput.setAttribute('data-syh-url', kayit.id);
+        urlInput.value = kayit.rtmp_url || '';
+        urlInput.autocomplete = 'off';
+        urlInput.spellcheck = false;
+        urlInput.placeholder = 'RTMP/RTMPS Sunucu URL';
+        urlInput.style.cssText = 'width:100%; margin:0; font-size:11px; color:#cbd5e1; background:#0b1220; border:1px solid #334155; border-radius:6px; padding:5px 8px;';
+        const ozet = document.createElement('div');
+        ozet.setAttribute('data-syh-ozet', kayit.id);
+        const keyUzunluk = Number(kayit.stream_key_uzunluk || 0);
+        const keySon6 = String(kayit.stream_key_son6 || '');
+        ozet.style.cssText = 'font-size:11px; font-weight:600; color:' + (keyUzunluk > 0 ? '#86efac' : '#fde68a') + ';';
+        ozet.textContent = keyUzunluk > 0
+            ? ('🔑 Kayıtlı anahtar: ...' + keySon6 + ' (' + keyUzunluk + ' karakter)')
+            : '⚠️ Kayıtlı yayın anahtarı yok';
         const alt = document.createElement('div');
         alt.style.cssText = 'display:flex; gap:6px; align-items:center; flex-wrap:wrap;';
         const anahtar = document.createElement('input');
         anahtar.type = 'password';
         anahtar.setAttribute('data-syh-key', kayit.id);
-        anahtar.value = kayit.stream_key || '';
+        anahtar.value = '';
         anahtar.maxLength = 1500;
         anahtar.autocomplete = 'new-password';
         anahtar.spellcheck = false;
-        anahtar.placeholder = 'Yayın Anahtarı (Stream Key)';
+        anahtar.placeholder = keyUzunluk > 0
+            ? ('Yeni anahtar girin veya Göster ile inceleyin (...' + keySon6 + ' · ' + keyUzunluk + ' krk)')
+            : 'Yayın Anahtarı (Stream Key)';
         anahtar.style.cssText = 'flex:1; min-width:180px; margin:0;';
+        const goster = document.createElement('button');
+        goster.type = 'button';
+        goster.className = 'btn btn-sm';
+        goster.style.cssText = 'background:#0f172a; color:#93c5fd; border:1px solid #334155;';
+        goster.setAttribute('data-syh-goster', kayit.id);
+        goster.textContent = '👁️ Göster';
         const guncelle = document.createElement('button');
         guncelle.type = 'button';
         guncelle.className = 'btn btn-sm';
@@ -2813,11 +2841,13 @@
         sil.setAttribute('data-syh-sil', kayit.id);
         sil.textContent = 'Sil';
         alt.appendChild(anahtar);
+        alt.appendChild(goster);
         alt.appendChild(guncelle);
         alt.appendChild(sil);
         satir.appendChild(ust);
         satir.appendChild(ad);
-        satir.appendChild(url);
+        satir.appendChild(urlInput);
+        satir.appendChild(ozet);
         satir.appendChild(alt);
         return satir;
     }
@@ -2923,17 +2953,56 @@
             liste.addEventListener('click', function (olay) {
                 const hedef = olay.target;
                 if (!hedef || !hedef.getAttribute) return;
+                const gosterId = hedef.getAttribute('data-syh-goster');
                 const guncelle = hedef.getAttribute('data-syh-guncelle');
                 const sil = hedef.getAttribute('data-syh-sil');
+                if (gosterId) {
+                    const alan = liste.querySelector('[data-syh-key="' + gosterId + '"]');
+                    if (!alan) return;
+                    if (alan.type === 'text') {
+                        alan.type = 'password';
+                        hedef.textContent = '👁️ Göster';
+                        return;
+                    }
+                    if (String(alan.value || '').trim()) {
+                        alan.type = 'text';
+                        hedef.textContent = '🙈 Gizle';
+                        return;
+                    }
+                    sosyalHavuzGonder('sosyal_havuz_anahtar_goster', { id: gosterId }).then(function (veri) {
+                        if (!veri || veri.success === false) {
+                            sosyalHavuzNotu((veri && veri.mesaj) || 'Anahtar okunamadı.', true);
+                            return;
+                        }
+                        alan.value = veri.stream_key || '';
+                        alan.type = 'text';
+                        hedef.textContent = '🙈 Gizle';
+                    }).catch(function () { sosyalHavuzNotu('Anahtar okunamadı.', true); });
+                    return;
+                }
                 if (guncelle) {
                     const alan = liste.querySelector('[data-syh-key="' + guncelle + '"]');
+                    const urlAlan = liste.querySelector('[data-syh-url="' + guncelle + '"]');
                     const kutu = liste.querySelector('[data-syh-dahil="' + guncelle + '"]');
+                    const girilenKey = alan ? String(alan.value || '').trim() : '';
+                    const girilenUrl = urlAlan ? String(urlAlan.value || '').trim() : '';
                     sosyalHavuzGonder('sosyal_havuz_guncelle', {
                         id: guncelle,
-                        stream_key: alan ? alan.value : ''
+                        rtmp_url: girilenUrl,
+                        stream_key: girilenKey,
+                        yayin_anahtari: girilenKey
                     }).then(function (veri) {
                         sosyalHavuzUygula(veri, false);
-                        if (veri && veri.success !== false && kutu && kutu.checked) sosyalHavuzYayiniTazele();
+                        if (veri && veri.success !== false) {
+                            const tazeAlan = liste.querySelector('[data-syh-key="' + guncelle + '"]');
+                            const tazeBtn = liste.querySelector('[data-syh-goster="' + guncelle + '"]');
+                            if (tazeAlan) {
+                                tazeAlan.value = '';
+                                tazeAlan.type = 'password';
+                            }
+                            if (tazeBtn) tazeBtn.textContent = '👁️ Göster';
+                            if (kutu && kutu.checked) sosyalHavuzYayiniTazele();
+                        }
                     }).catch(function () { sosyalHavuzNotu('Bağlantı kurulamadı.', true); });
                     return;
                 }
@@ -3791,8 +3860,13 @@
                     })
                 }).then(function (yanit) { return yanit.json(); }).then(function (veri) {
                     if (!restreamAcik || !veri) return null;
-                    if (veri.restream) {
-                        if (iriunVideoCanli(restreamAkis)) restreamDurumYaz('Restream yayını sunucudan aktarılıyor.');
+                    if (Array.isArray(veri.hesaplar)) {
+                        sosyalHavuzRozetleriGuncelle(veri.hesaplar);
+                    }
+                    if (veri.vds_canli || veri.restream) {
+                        if (iriunVideoCanli(restreamAkis)) {
+                            restreamDurumYaz(veri.mesaj || 'VDS (94.102.2.52) üzerinden çoklu sosyal medya yayını canlı aktarılıyor.');
+                        }
                         restreamYeniden = 0;
                     } else if (veri.mesaj && iriunVideoCanli(restreamAkis)) {
                         restreamDurumYaz(veri.mesaj);

@@ -413,6 +413,9 @@ _KURUMSAL_ANAHTAR = "kurumsal_bilgiler"
 
 
 def _kurumsal_bilgi_dosyasi():
+    if os.path.isdir("/var/data"):
+        os.makedirs("/var/data", exist_ok=True)
+        return "/var/data/kurumsal_bilgiler.json"
     return os.path.join(basedir, "instance", "kurumsal_bilgiler.json")
 
 
@@ -466,8 +469,12 @@ def _iban_denetim_yaz(onceki, sonraki):
     izlenen = ("iban", "bankaAdi", "aliciAdi")
     if all((onceki.get(alan) or "") == (sonraki.get(alan) or "") for alan in izlenen):
         return
-    os.makedirs(os.path.join(basedir, "instance"), exist_ok=True)
-    yol = os.path.join(basedir, "instance", "iban_audit.log")
+    if os.path.isdir("/var/data"):
+        os.makedirs("/var/data", exist_ok=True)
+        yol = "/var/data/iban_audit.log"
+    else:
+        os.makedirs(os.path.join(basedir, "instance"), exist_ok=True)
+        yol = os.path.join(basedir, "instance", "iban_audit.log")
     satir = {
         "zaman": datetime.now().isoformat(timespec="seconds"),
         "ip": get_client_ip(),

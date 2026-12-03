@@ -728,18 +728,48 @@ def _restream_kopru_durdur():
         D.RESTREAM_BASLIK = ""
         D.RESTREAM_MIME = ""
     YH.yayin_kapisi(False)
+    YH.vds_durum_temizle()
+    try:
+        from moduller.yayin_koprusu.vds_aktarici import vds_yayini_durdur
+
+        vds_yayini_durdur()
+    except Exception:
+        pass
 
 
-def _restream_parca_al(_veri):
-    """Render FFmpeg'den izole edildi. Video dağıtımı yalnızca VDS (94.102.2.52) üzerindedir."""
-    return {
-        "success": True,
-        "restream": False,
-        "vds": True,
-        "vds_izole": True,
-        "atlandi": True,
-        "mesaj": "Video dağıtımı VDS (94.102.2.52) üzerinden çalışır; Render medya tamponundan izoledir.",
-    }
+def _restream_parca_al(veri):
+    """Tarayıcı kamera/mikrofon parçasını Render'da FFmpeg açmadan doğrudan VDS (94.102.2.52) alıcısına iletir."""
+    if not _yonetici_mi():
+        return {"success": False, "mesaj": "Yetki yok."}
+    veri = veri if isinstance(veri, dict) else {}
+    parca = str(veri.get("parca") or "")
+    baslik = bool(veri.get("baslik"))
+    mime = str(veri.get("mime") or "")
+    try:
+        from moduller.yayin_koprusu.vds_aktarici import _tum_aktif_vds_hedefleri, vds_parca_ilet
+
+        hedefler = _tum_aktif_vds_hedefleri()
+        sonuc = vds_parca_ilet(parca, baslik=baslik, mime=mime, hedefler=hedefler)
+        return {
+            "success": bool(sonuc.get("success")),
+            "restream": bool(sonuc.get("canli")),
+            "vds": True,
+            "vds_canli": bool(sonuc.get("canli")),
+            "vds_izole": True,
+            "hedef_sayisi": int(sonuc.get("hedef_sayisi") or 0),
+            "hesaplar": YH.liste(),
+            "mesaj": sonuc.get("mesaj") or "",
+        }
+    except Exception as hata:
+        return {
+            "success": False,
+            "restream": False,
+            "vds": True,
+            "vds_canli": False,
+            "vds_izole": True,
+            "hesaplar": YH.liste(),
+            "mesaj": f"VDS aktarımı başlatılamadı: {hata}",
+        }
 
 
 def _alanlari_isle(kayit, veri, kod):
@@ -1004,6 +1034,7 @@ def kontrol_yaniti():
         "sosyal_havuz_liste",
         "sosyal_havuz_ekle",
         "sosyal_havuz_guncelle",
+        "sosyal_havuz_anahtar_goster",
         "sosyal_havuz_sil",
         "sosyal_havuz_dahil",
     ):
