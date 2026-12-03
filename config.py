@@ -48,10 +48,10 @@ def _sqlalchemy_engine_options(db_uri):
     # yapılır. Gevent havuz kilidi yabancı işletim sistemi ipliğinde alınmaz;
     # gunicorn post_fork psycogreen uygular, post_worker_init havuzu sıfırlar.
     havuz = {
-        "pool_size": 12,
-        "max_overflow": 15,
-        "pool_timeout": 15,
-        "pool_recycle": 280,
+        "pool_size": 6,
+        "max_overflow": 6,
+        "pool_timeout": 5,
+        "pool_recycle": 120,
         "pool_pre_ping": True,
         "pool_reset_on_return": "rollback",
     }
@@ -59,11 +59,15 @@ def _sqlalchemy_engine_options(db_uri):
     if adres.startswith("sqlite"):
         havuz["connect_args"] = {"timeout": 30}
         return havuz
-    havuz["pool_size"] = _havuz_tam_sayi("DB_POOL_SIZE", 12)
-    havuz["max_overflow"] = _havuz_tam_sayi("DB_MAX_OVERFLOW", 15)
+    havuz["pool_size"] = min(_havuz_tam_sayi("DB_POOL_SIZE", 6), 6)
+    havuz["max_overflow"] = min(_havuz_tam_sayi("DB_MAX_OVERFLOW", 6), 6)
     havuz["connect_args"] = {
-        "connect_timeout": 10,
-        "options": "-c lock_timeout=5000 -c statement_timeout=20000",
+        "connect_timeout": 5,
+        "keepalives": 1,
+        "keepalives_idle": 15,
+        "keepalives_interval": 5,
+        "keepalives_count": 3,
+        "options": "-c lock_timeout=3000 -c statement_timeout=8000",
     }
     return havuz
 

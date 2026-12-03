@@ -11,6 +11,7 @@ from datetime import datetime, timezone
 from flask import request, session
 from gevent.lock import BoundedSemaphore
 from sqlalchemy import or_, text
+from sqlalchemy.exc import DBAPIError, OperationalError
 
 import diger_canli_kapi
 import diger_canli_sahne
@@ -236,10 +237,54 @@ def dukkan_canli_mi(kod):
 _son_yazilan_canli_harita = {}
 
 
+def _db_baglanti_hatasi_temizle(hata):
+    """PostgreSQL OperationalError / SSL SYSCALL hatasında oturumu ve bozuk havuzu anında sıfırlar."""
+    if dukkan_kalici_durum is not None and hasattr(dukkan_kalici_durum, "havuzu_temizle"):
+        dukkan_kalici_durum.havuzu_temizle(hata)
+        return
+    try:
+        db.session.rollback()
+    except Exception:
+        pass
+    try:
+        db.session.remove()
+    except Exception:
+        pass
+    metin = str(hata or "").lower()
+    if (
+        isinstance(hata, OperationalError)
+        or (isinstance(hata, DBAPIError) and getattr(hata, "connection_invalidated", False))
+        or "ssl syscall" in metin
+        or "eof detected" in metin
+        or "server closed the connection" in metin
+    ):
+        try:
+            db.engine.dispose()
+            print("[DB HAVUZ] Bozuk SSL/baglanti havuzu temizlendi (dispose)", flush=True)
+        except Exception:
+            pass
+
+
 def _dukkan_canli_haritasi():
     harita = {}
+    toplu = None
+    if dukkan_kalici_durum is not None:
+        try:
+            toplu = dukkan_kalici_durum.toplu_oku()
+        except Exception as hata:
+            _db_baglanti_hatasi_temizle(hata)
+            toplu = None
     for kod in odalar:
-        harita[kod] = dukkan_canli_mi(kod)
+        oda = odalar.get(kod) or {}
+        if kod in _canli_otorite:
+            harita[kod] = _yerel_canli_mi(oda)
+        elif _yerel_canli_mi(oda):
+            _canli_otorite.add(kod)
+            harita[kod] = True
+        elif toplu is not None:
+            harita[kod] = bool((toplu.get(kod) or {}).get("canli_durum"))
+        else:
+            harita[kod] = dukkan_canli_mi(kod)
         gevent_nefes_al()
     return harita
 
@@ -254,6 +299,7 @@ def _dukkan_canli_yayinla():
                 dukkan_kalici_durum.kaydet(kod, canli_durum=canli)
                 _son_yazilan_canli_harita[kod] = canli
             except Exception as hata:
+                _db_baglanti_hatasi_temizle(hata)
                 print(f"[DUKKAN DURUM] canli yazilamadi {kod}: {hata}", flush=True)
             finally:
                 _oturumu_birak()
@@ -1510,17 +1556,27 @@ def otonom_acilista_kurtar():
     """
     with app.app_context():
         try:
+            toplu = None
+            if dukkan_kalici_durum is not None:
+                try:
+                    toplu = dukkan_kalici_durum.toplu_oku()
+                except Exception as toplu_hata:
+                    _db_baglanti_hatasi_temizle(toplu_hata)
+                    toplu = None
             for kod in list(DUKKANLAR.keys()):
                 gevent_nefes_al()
                 oda = odalar.get(kod)
                 if oda is None:
                     continue
                 try:
-                    aktif = (
-                        dukkan_kalici_durum.otonom_mu(kod)
-                        if dukkan_kalici_durum is not None
-                        else bool(oda.get("otonom_aktif"))
-                    )
+                    if toplu is not None:
+                        aktif = bool((toplu.get(kod) or {}).get("otonom_aktif"))
+                    else:
+                        aktif = (
+                            dukkan_kalici_durum.otonom_mu(kod)
+                            if dukkan_kalici_durum is not None
+                            else bool(oda.get("otonom_aktif"))
+                        )
                     oda["otonom_aktif"] = bool(aktif)
                     if not aktif:
                         continue
@@ -1543,12 +1599,13 @@ def otonom_acilista_kurtar():
                                 )
                     _otonom_donguyu_garantile(kod)
                 except Exception as dukkan_hata:
-                    db.session.rollback()
+                    _db_baglanti_hatasi_temizle(dukkan_hata)
                     print(f"[OTONOM] {kod} acilis kurtarma atlandi: {dukkan_hata}", flush=True)
                 finally:
                     _oturumu_birak()
                     gevent_nefes_al()
         except Exception as hata:
+            _db_baglanti_hatasi_temizle(hata)
             print(f"[OTONOM] acilis kurtarma hatasi: {hata}", flush=True)
         finally:
             db.session.remove()
@@ -1559,18 +1616,18 @@ def _otonom_gozcusu():
     with app.app_context():
         while True:
             try:
-                for kod in list(DUKKANLAR.keys()):
-                    gevent_nefes_al()
-                    if dukkan_kalici_durum is None:
-                        break
-                    aktif = dukkan_kalici_durum.otonom_mu(kod)
-                    _oturumu_birak()
-                    oda = odalar.get(kod)
-                    if oda is not None and bool(oda.get("otonom_aktif")) != aktif:
-                        oda["otonom_aktif"] = aktif
-                    if aktif:
-                        _otonom_donguyu_garantile(kod)
+                if dukkan_kalici_durum is not None:
+                    toplu = dukkan_kalici_durum.toplu_oku()
+                    for kod in list(DUKKANLAR.keys()):
+                        gevent_nefes_al()
+                        aktif = bool((toplu.get(kod) or {}).get("otonom_aktif"))
+                        oda = odalar.get(kod)
+                        if oda is not None and bool(oda.get("otonom_aktif")) != aktif:
+                            oda["otonom_aktif"] = aktif
+                        if aktif:
+                            _otonom_donguyu_garantile(kod)
             except Exception as hata:
+                _db_baglanti_hatasi_temizle(hata)
                 print(f"[OTONOM] gozcu: {hata}", flush=True)
             finally:
                 db.session.remove()
@@ -1670,7 +1727,7 @@ def _dukkan_otonom_dongusu_ic(dukkan):
                         _oturumu_birak()
                         socketio.sleep(1.5)
                 except Exception as hata:
-                    db.session.rollback()
+                    _db_baglanti_hatasi_temizle(hata)
                     _otonom_hatayi_bildir(dukkan, hata)
                     _oturumu_birak()
                     socketio.sleep(3)
@@ -1715,10 +1772,7 @@ def _otonom_salonlari_uygula(durum, nesil):
                         _otonomu_durdur(d)
                 except Exception as hata:
                     print(f"[OTONOM] {d} iz:\n{traceback.format_exc()}", flush=True)
-                    try:
-                        db.session.rollback()
-                    except Exception:
-                        pass
+                    _db_baglanti_hatasi_temizle(hata)
                     _otonom_hatayi_bildir(d, hata)
                 finally:
                     try:

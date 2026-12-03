@@ -349,12 +349,20 @@ app.config["SESSION_COOKIE_SAMESITE"] = "Lax"
 app.config["SQLALCHEMY_DATABASE_URI"] = db_url
 app.config["SQLALCHEMY_TRACK_MODIFICATIONS"] = False
 _motor_secenekleri = dict(Config.SQLALCHEMY_ENGINE_OPTIONS or {})
+_motor_secenekleri["pool_size"] = 6
+_motor_secenekleri["max_overflow"] = 6
+_motor_secenekleri["pool_recycle"] = 120
+_motor_secenekleri["pool_pre_ping"] = True
 _motor_secenekleri["pool_timeout"] = 5
 _baglanti_arg = dict(_motor_secenekleri.get("connect_args") or {})
 if IS_SQLITE:
     _baglanti_arg["timeout"] = 5
 else:
     _baglanti_arg["connect_timeout"] = 5
+    _baglanti_arg["keepalives"] = 1
+    _baglanti_arg["keepalives_idle"] = 15
+    _baglanti_arg["keepalives_interval"] = 5
+    _baglanti_arg["keepalives_count"] = 3
     _baglanti_arg["options"] = "-c lock_timeout=3000 -c statement_timeout=8000"
 _motor_secenekleri["connect_args"] = _baglanti_arg
 app.config["SQLALCHEMY_ENGINE_OPTIONS"] = _motor_secenekleri
@@ -364,6 +372,8 @@ print(
     + str(_havuz.get("pool_size"))
     + " overflow="
     + str(_havuz.get("max_overflow"))
+    + " recycle="
+    + str(_havuz.get("pool_recycle"))
     + " pool_timeout="
     + str(_havuz.get("pool_timeout")),
     flush=True,
