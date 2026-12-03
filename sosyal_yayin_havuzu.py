@@ -1869,7 +1869,7 @@ def _url_temizle(deger):
 
 def _anahtar_temizle(deger):
     anahtar = str(deger or "").strip()
-    if len(anahtar) < 4 or len(anahtar) > 400:
+    if len(anahtar) < 4 or len(anahtar) > 1500:
         return ""
     if re.search(r"[\s\"'\\]", anahtar) or ".." in anahtar:
         return ""

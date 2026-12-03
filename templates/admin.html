@@ -636,7 +636,7 @@
                 <input type="text" id="syhAd" maxlength="80" placeholder="Hesap / Sayfa Adı (örn. Instagram 1, FB Grup 2)" autocomplete="off">
                 <input type="text" id="syhUrl" maxlength="500" placeholder="RTMP Sunucu URL (rtmp:// veya rtmps://)" autocomplete="off" spellcheck="false">
                 <div style="display:flex; gap:6px; align-items:center;">
-                    <input type="password" id="syhKey" maxlength="400" placeholder="Yayın Anahtarı (Stream Key)" autocomplete="new-password" data-lpignore="true" spellcheck="false" style="flex:1; margin:0;">
+                    <input type="password" id="syhKey" maxlength="1500" placeholder="Yayın Anahtarı (Stream Key)" autocomplete="new-password" data-lpignore="true" spellcheck="false" style="flex:1; margin:0;">
                     <button type="button" id="syhEkle" class="btn btn-green btn-sm">+ Listeye Ekle</button>
                 </div>
                 <div id="syhListe" style="display:flex; flex-direction:column; gap:8px;"></div>
@@ -2718,7 +2718,7 @@
         anahtar.type = 'password';
         anahtar.setAttribute('data-syh-key', kayit.id);
         anahtar.value = kayit.stream_key || '';
-        anahtar.maxLength = 400;
+        anahtar.maxLength = 1500;
         anahtar.autocomplete = 'new-password';
         anahtar.spellcheck = false;
         anahtar.placeholder = 'Yayın Anahtarı (Stream Key)';
