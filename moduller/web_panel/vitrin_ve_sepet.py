@@ -1,0 +1,736 @@
+"""İzleyici vitrini, statik/PWA rotaları, sepet, POS, ön teklif ve izleyici geri bildirim rotaları."""
+
+import gzip
+import json
+import os
+import threading
+import time
+import uuid
+from datetime import datetime
+
+from flask import Response, jsonify, render_template, request, send_from_directory, session
+from sqlalchemy import or_
+
+from moduller.cekirdek import (
+    DUKKANLAR,
+    _ANASAYFA_TTL_SANIYE,
+    _YUKLEME_MIME,
+    _anasayfa_dukkan_kilidi,
+    _anasayfa_kaydi_al,
+    _anasayfa_yaniti,
+    _dosya_uzantisi,
+    _entegrasyon_tokeni_gecerli,
+    anasayfa_kaydi_yaz,
+    anasayfa_nesil_al,
+    anasayfa_onbellek_sil,
+    app,
+    basedir,
+    db,
+    dukkan_dogrula,
+    get_client_ip,
+    get_device_fingerprint,
+    kategori_ad_temizle,
+    odalar,
+    saf_isim_temizle,
+    socketio,
+)
+from moduller.web_panel.guvenlik import (
+    BAN_MESAJI,
+    istek_cihaz_kodu,
+    kimlik_engeli,
+    kullanici_banli_mi,
+    kullaniciyi_otomatik_banla,
+    metin_uygunsuz_mu,
+    on_odeme_kilitli_mi,
+    on_odeme_yaniti,
+    pey_yetkisi,
+)
+from moduller.web_panel.modeller import (
+    Elestiri,
+    Kullanici,
+    OnTeklif,
+    SepetItem,
+    Urun,
+    UrunTakip,
+    icerik_maddelerini_oku,
+    kurumsal_bilgileri_oku,
+)
+
+
+@app.route("/static/uploads/<path:filename>")
+def serve_uploads(filename):
+    mime = _YUKLEME_MIME.get(_dosya_uzantisi(filename))
+    ekstra = {"conditional": True}
+    if mime:
+        ekstra["mimetype"] = mime
+    return send_from_directory(app.config["UPLOAD_FOLDER"], filename, **ekstra)
+
+
+def _ilk_canli_yayin_gomu():
+    bos = {
+        "success": True,
+        "aktif": False,
+        "aktif_dukkan": "",
+        "dukkan_adi": "",
+        "yayin_basligi": "",
+        "yayin_url": "",
+        "platformlar": {},
+        "baslangic_zamani": "",
+        "dinleyiciler": {},
+        "push_public_key": "",
+    }
+    try:
+        from moduller.sosyal_havuz.canli_durum_ve_pey import herkese_acik_durum
+
+        paket = herkese_acik_durum()
+    except Exception:
+        return bos
+    return paket if isinstance(paket, dict) else bos
+
+
+def _anasayfa_html_uret(dukkan):
+    oda = odalar.get(dukkan) or {}
+    durum = oda.get("durum") or {}
+    ilk_sahne = {
+        "durum": durum.get("durum") or "Bekliyor",
+        "pey": durum.get("pey") or 0,
+        "kazanan": durum.get("kazanan") or "Yok",
+        "aktif_urun": None,
+    }
+    try:
+        urun_id = oda.get("aktif_urun_id")
+        if urun_id:
+            urun = db.session.get(Urun, urun_id)
+            if urun and not urun.silindi_mi:
+                ilk_sahne["aktif_urun"] = urun.to_dict()
+    except Exception:
+        db.session.rollback()
+    finally:
+        db.session.remove()
+    return render_template(
+        "index.html",
+        secili_dukkan=dukkan,
+        dukkanlar=DUKKANLAR,
+        ilk_sahne=ilk_sahne,
+        ilk_canli_yayin=_ilk_canli_yayin_gomu(),
+    )
+
+
+@app.route("/")
+def izleyici_index():
+    dukkan = dukkan_dogrula(request.args.get("dukkan", "diger"))
+    hazir = _anasayfa_kaydi_al(dukkan)
+    if hazir is not None:
+        return _anasayfa_yaniti(hazir)
+    with _anasayfa_dukkan_kilidi(dukkan):
+        hazir = _anasayfa_kaydi_al(dukkan)
+        if hazir is not None:
+            return _anasayfa_yaniti(hazir)
+        nesil = anasayfa_nesil_al()
+        html_metin = _anasayfa_html_uret(dukkan)
+        anasayfa_kaydi_yaz(dukkan, nesil, html_metin)
+        hazir = _anasayfa_kaydi_al(dukkan)
+        if hazir is not None:
+            return _anasayfa_yaniti(hazir)
+        return Response(html_metin.encode("utf-8"), mimetype="text/html; charset=utf-8")
+
+
+@app.route("/favicon.ico")
+def favicon():
+    return ("", 204)
+
+
+@app.route("/sw.js")
+def service_worker():
+    yanit = send_from_directory(os.path.join(basedir, "static"), "sw.js", mimetype="application/javascript")
+    yanit.headers["Service-Worker-Allowed"] = "/"
+    yanit.headers["Cache-Control"] = "no-cache"
+    yanit.headers["Content-Type"] = "application/javascript"
+    return yanit
+
+
+@app.route("/manifest.json")
+def pwa_manifest():
+    yanit = send_from_directory(os.path.join(basedir, "static"), "manifest.json", mimetype="application/manifest+json")
+    yanit.headers["Content-Type"] = "application/manifest+json"
+    yanit.headers["Cache-Control"] = "public, max-age=86400"
+    return yanit
+
+
+@app.route("/robots.txt")
+def robots_txt():
+    icerik = "User-agent: *\nAllow: /\nDisallow: /admin\nSitemap: https://hamidocanli.com/sitemap.xml\n"
+    return Response(icerik, mimetype="text/plain")
+
+
+@app.route("/dukkan/<string:dukkan_adi>")
+def dukkan_sayfasi(dukkan_adi):
+    dukkan = dukkan_dogrula(dukkan_adi)
+    return render_template(
+        "index.html",
+        secili_dukkan=dukkan,
+        dukkanlar=DUKKANLAR,
+        ilk_canli_yayin=_ilk_canli_yayin_gomu(),
+    )
+
+
+@app.route("/vitrin")
+def vitrin():
+    dukkan = dukkan_dogrula(request.args.get("dukkan", "diger"))
+    return render_template("vitrin.html", secili_dukkan=dukkan, dukkanlar=DUKKANLAR)
+
+
+@app.route("/kurallar")
+def kurallar_sayfasi():
+    return render_template("kurallar.html")
+
+
+@app.route("/icerik-maddeleri", methods=["GET"])
+def icerik_maddeleri():
+    tur = (request.args.get("tur") or "kural").strip()
+    if tur not in ("rehber", "kural"):
+        tur = "kural"
+    try:
+        return jsonify({"success": True, "tur": tur, "maddeler": icerik_maddelerini_oku(tur)})
+    finally:
+        db.session.remove()
+
+
+@app.route("/urun-incele/<int:urun_id>", methods=["GET"])
+def urun_incele(urun_id):
+    try:
+        urun = db.session.get(Urun, urun_id)
+        if not urun or urun.silindi_mi:
+            return jsonify({"success": False, "mesaj": "Ürün bulunamadı."}), 404
+        en_yuksek = OnTeklif.query.filter_by(urun_id=urun.id).order_by(OnTeklif.teklif.desc()).first()
+        paket = urun.to_dict()
+        paket["on_teklif"] = (
+            {"tutar": float(en_yuksek.teklif or 0), "musteri_adi": en_yuksek.musteri_adi or ""}
+            if en_yuksek
+            else None
+        )
+        return jsonify({"success": True, "urun": paket})
+    finally:
+        db.session.remove()
+
+
+@app.route("/overlay")
+def overlay_view():
+    dukkan = dukkan_dogrula(request.args.get("dukkan", "gumus"))
+    return render_template("overlay.html", secili_dukkan=dukkan)
+
+
+@app.route("/api/doviz-kurlari", methods=["GET"])
+def doviz_kurlari():
+    try:
+        return jsonify({"success": True, "kurlar": {"TRY": 1.0, "USD": 34.20, "EUR": 37.50}})
+    except Exception as e:
+        return jsonify({"success": False, "mesaj": str(e)}), 500
+
+
+@app.route("/vitrin-urunler", methods=["GET"])
+def vitrin_urunler():
+    try:
+        dukkan = dukkan_dogrula(request.args.get("dukkan", "diger"))
+        sayfa = max(1, int(request.args.get("sayfa", 1)))
+        limit = min(60, max(10, int(request.args.get("limit", 40))))
+        kategori = (request.args.get("kategori") or "").strip()
+        arama = (request.args.get("arama") or "").strip()
+
+        sorgu = Urun.query.filter(
+            Urun.dukkan_kodu == dukkan,
+            Urun.durum != "Satıldı",
+            Urun.silindi_mi.is_(False),
+            or_(Urun.stok_adedi.is_(None), Urun.stok_adedi > 0),
+        )
+        if kategori and kategori not in ["Tüm Kategoriler", ""]:
+            sorgu = sorgu.filter(or_(Urun.kategori == kategori, Urun.kategori.ilike(f"%{kategori}%")))
+        if arama:
+            if arama.isdigit():
+                sorgu = sorgu.filter(or_(Urun.lot_no == int(arama), Urun.urun_adi.ilike(f"%{arama}%")))
+            else:
+                sorgu = sorgu.filter(Urun.urun_adi.ilike(f"%{arama}%"))
+
+        toplam_kayit = sorgu.count()
+        toplam_sayfa = (toplam_kayit + limit - 1) // limit
+        urunler = sorgu.order_by(Urun.lot_no.asc()).offset((sayfa - 1) * limit).limit(limit).all()
+
+        return jsonify({
+            "dukkan": dukkan,
+            "urunler": [u.to_dict(hafif=True) for u in urunler],
+            "toplam_kayit": toplam_kayit,
+            "toplam_sayfa": max(1, toplam_sayfa),
+            "sayfa": sayfa,
+        })
+    finally:
+        db.session.remove()
+
+
+def _siradaki_lot_karti(urun):
+    fotolar = list(getattr(urun, "fotograflar", None) or [])
+    foto = fotolar[0] if fotolar else (urun.video or "")
+    return {"lot": urun.lot_no, "ad": urun.urun_adi or "Ürün", "fiyat": float(urun.acilis_fiyati or 0), "foto": foto or ""}
+
+
+@app.route("/api/siradaki-lotlar", methods=["GET"])
+def siradaki_lotlar():
+    dukkan = dukkan_dogrula(request.args.get("dukkan", "diger"))
+    if dukkan == "diger":
+        try:
+            from diger_canli_sahne import kuyruk_listesi
+
+            urunler = [
+                {
+                    "lot": kart.get("lot_no"),
+                    "ad": kart.get("baslik") or "Ürün",
+                    "fiyat": float(kart.get("baslangic_fiyati") or 0),
+                    "foto": kart.get("gorsel") or "",
+                }
+                for kart in (kuyruk_listesi() or [])[:3]
+            ]
+            return jsonify({"success": True, "urunler": urunler})
+        except Exception:
+            return jsonify({"success": True, "urunler": []})
+    try:
+        aktif_id = (odalar.get(dukkan) or {}).get("aktif_urun_id")
+        simdiki = db.session.get(Urun, aktif_id) if aktif_id else None
+        esik = int(simdiki.lot_no or 0) if simdiki is not None else -1
+
+        def sorgu():
+            return Urun.query.filter(
+                Urun.dukkan_kodu == dukkan,
+                Urun.durum != "Satıldı",
+                or_(Urun.silindi_mi.is_(False), Urun.silindi_mi.is_(None)),
+                or_(Urun.stok_adedi.is_(None), Urun.stok_adedi > 0),
+            )
+
+        sonraki = sorgu()
+        if simdiki is not None:
+            sonraki = sonraki.filter(Urun.id != simdiki.id)
+        secilen = list(sonraki.filter(Urun.lot_no > esik).order_by(Urun.lot_no.asc(), Urun.id.asc()).limit(3).all())
+        kalan = 3 - len(secilen)
+        if kalan > 0:
+            basi = sorgu().filter(Urun.lot_no <= esik)
+            if simdiki is not None:
+                basi = basi.filter(Urun.id != simdiki.id)
+            secilen.extend(basi.order_by(Urun.lot_no.asc(), Urun.id.asc()).limit(kalan).all())
+        return jsonify({"success": True, "urunler": [_siradaki_lot_karti(u) for u in secilen]})
+    except Exception:
+        db.session.rollback()
+        return jsonify({"success": True, "urunler": []})
+    finally:
+        db.session.remove()
+
+
+@app.route("/api/fanus/tepki", methods=["POST"])
+def izleyici_fanus_tepkisi():
+    veri = request.get_json(silent=True) or {}
+    simge = str(veri.get("simge") or "")
+    if simge not in ("🔥", "👏", "💎"):
+        return jsonify({"success": False, "puan": False}), 400
+    ham = session.get("kullanici_id") or session.get("musteri_id") or veri.get("kullanici_id")
+    try:
+        kimlik = int(ham)
+    except (TypeError, ValueError):
+        return jsonify({"success": True, "puan": False, "giris": False})
+    if kimlik <= 0:
+        return jsonify({"success": True, "puan": False, "giris": False})
+    dukkan = dukkan_dogrula(veri.get("dukkan"))
+    try:
+        from fanus_yarisi import _YORUM_ARALIGI, _odul_yaz, _son_yorum
+
+        if (time.time() - _son_yorum(kimlik)) < _YORUM_ARALIGI:
+            return jsonify({"success": True, "puan": False, "bekle": True})
+        _odul_yaz(kimlik, dukkan, 2, 1, "yorum")
+        return jsonify({"success": True, "puan": True})
+    except Exception as hata:
+        print("[FANUS] tepki atlandi: " + str(hata), flush=True)
+        return jsonify({"success": True, "puan": False})
+    finally:
+        db.session.remove()
+
+
+@app.route("/kurumsal-bilgiler", methods=["GET"])
+def kurumsal_bilgiler_oku_api():
+    return jsonify(kurumsal_bilgileri_oku())
+
+
+@app.route("/kategoriler-listesi", methods=["GET"])
+def kategoriler_listesi():
+    try:
+        sonuclar = (
+            db.session.query(Urun.kategori)
+            .filter(Urun.silindi_mi.is_(False))
+            .filter(Urun.kategori.isnot(None))
+            .filter(Urun.kategori != "")
+            .distinct()
+            .all()
+        )
+        benzersiz = set()
+        for k in sonuclar:
+            ham = k[0].strip() if (k and k[0]) else ""
+            if not ham:
+                continue
+            temiz = kategori_ad_temizle(ham)
+            if temiz:
+                benzersiz.add(temiz)
+        kategoriler = sorted(list(benzersiz)) or ["Genel", "Antika", "Gümüş", "Koleksiyon", "Tablo", "Hediyelik"]
+        return jsonify(kategoriler)
+    except Exception:
+        db.session.rollback()
+        return jsonify(["Genel", "Antika", "Gümüş", "Koleksiyon", "Tablo"])
+    finally:
+        db.session.remove()
+
+
+@app.route("/sepete-ekle", methods=["POST"])
+def sepete_ekle():
+    veri = request.json or {}
+    musteri_id = veri.get("musteri_id")
+    urun_id = veri.get("urun_id")
+    if not musteri_id or not urun_id:
+        return jsonify({"success": False, "mesaj": "Müşteri ve ürün bilgisi zorunludur."})
+    try:
+        musteri_no = int(musteri_id)
+        urun_no = int(urun_id)
+    except (ValueError, TypeError):
+        return jsonify({"success": False, "mesaj": "Geçersiz müşteri veya ürün bilgisi."}), 400
+    kullanici = db.session.get(Kullanici, musteri_no)
+    urun = db.session.get(Urun, urun_no)
+    if not kullanici or not urun:
+        return jsonify({"success": False, "mesaj": "Kullanıcı veya ürün bulunamadı."})
+    if kimlik_engeli(kullanici, cihaz=istek_cihaz_kodu(veri), ip=get_client_ip()):
+        return jsonify({"success": False, "ban": True, "mesaj": BAN_MESAJI}), 403
+    if on_odeme_kilitli_mi(kullanici):
+        return on_odeme_yaniti()
+    from moduller.xml_ve_botlar.stok_senkron import stok_satisa_uygun_mu
+
+    uygun, stok_mesaj = stok_satisa_uygun_mu(urun)
+    if not uygun:
+        return jsonify({"success": False, "mesaj": stok_mesaj})
+    if SepetItem.query.filter_by(musteri_id=kullanici.id, urun_id=urun.id).first():
+        return jsonify({"success": False, "mesaj": "Bu ürün zaten sepetinizde ekli."})
+    db.session.add(SepetItem(musteri_id=kullanici.id, urun_id=urun.id))
+    db.session.commit()
+    return jsonify({"success": True, "mesaj": "Ürün sepetinize eklendi."})
+
+
+@app.route("/sepetten-cikar", methods=["POST"])
+def sepetten_cikar():
+    veri = request.json or {}
+    musteri_id = veri.get("musteri_id")
+    urun_id = veri.get("urun_id")
+    sepet_id = veri.get("sepet_id")
+    item = None
+    try:
+        if sepet_id:
+            item = db.session.get(SepetItem, int(sepet_id))
+        elif musteri_id and urun_id:
+            item = SepetItem.query.filter_by(musteri_id=int(musteri_id), urun_id=int(urun_id)).first()
+    except (ValueError, TypeError):
+        return jsonify({"success": False, "mesaj": "Geçersiz sepet bilgisi."}), 400
+    if item:
+        db.session.delete(item)
+        db.session.commit()
+        return jsonify({"success": True, "mesaj": "Ürün sepetten çıkarıldı."})
+    return jsonify({"success": False, "mesaj": "Ürün sepetinizde bulunamadı."})
+
+
+@app.route("/sepet-getir/<int:musteri_id>", methods=["GET"])
+def sepet_getir(musteri_id):
+    kullanici = db.session.get(Kullanici, musteri_id) if musteri_id > 0 else None
+    url_ad = request.args.get("ad", "").strip()
+    if not kullanici and url_ad:
+        saf_ad = saf_isim_temizle(url_ad)
+        kullanici = Kullanici.query.filter(Kullanici.silindi_mi.is_(False), Kullanici.ad_soyad.ilike(saf_ad)).first()
+    items = SepetItem.query.filter_by(musteri_id=kullanici.id).all() if kullanici else []
+    ekli_urun_idler = set()
+    sepet_listesi = []
+    ara_toplam = 0.0
+    for it in items:
+        u = db.session.get(Urun, it.urun_id)
+        if u and not u.silindi_mi:
+            ekli_urun_idler.add(u.id)
+            fiyat = float(u.guncel_fiyat if (u.guncel_fiyat and u.guncel_fiyat > 0) else (u.acilis_fiyati or 0))
+            ara_toplam += fiyat
+            sepet_listesi.append({
+                "sepet_id": it.id, "dukkan": u.dukkan_kodu, "urun_id": u.id, "lot": u.lot_no,
+                "ad": u.urun_adi, "fiyat": fiyat,
+                "gorsel": u.fotograflar[0] if (u.fotograflar and len(u.fotograflar) > 0) else (u.video or ""),
+            })
+    if kullanici:
+        kazanilan_satilanlar = Urun.query.filter(
+            or_(Urun.durum == "Satıldı", Urun.durum == "satildi"),
+            Urun.silindi_mi.is_(False),
+            Urun.kazanan_id == kullanici.id,
+        ).all()
+        for u in kazanilan_satilanlar:
+            if u.id not in ekli_urun_idler:
+                fiyat = float(u.guncel_fiyat if (u.guncel_fiyat and u.guncel_fiyat > 0) else (u.acilis_fiyati or 0))
+                ara_toplam += fiyat
+                sepet_listesi.append({
+                    "sepet_id": 0, "dukkan": u.dukkan_kodu, "urun_id": u.id, "lot": u.lot_no,
+                    "ad": u.urun_adi, "fiyat": fiyat,
+                    "gorsel": u.fotograflar[0] if (u.fotograflar and len(u.fotograflar) > 0) else (u.video or ""),
+                })
+    from diger_canli_sahne import kargo_hak_edisi_var, komisyon_oranlarini_oku, kumbara_hesapla
+
+    oranlar = komisyon_oranlarini_oku([kalem.get("urun_id") for kalem in sepet_listesi])
+    ozet = kumbara_hesapla(ara_toplam, komisyon_oranlari=oranlar, hak_edis=kargo_hak_edisi_var(kullanici.id if kullanici else 0))
+    return jsonify({
+        "success": True, "urunler": sepet_listesi, "ara_toplam": ozet["toplam_tutar"],
+        "toplam_tutar": ozet["toplam_tutar"], "kdv_tutari": 0, "kargo_ucreti": ozet["kargo_ucreti"],
+        "kargo_net": ozet["kargo_net"], "kargo_destegi": ozet["kargo_destegi"],
+        "web_kargo_destegi": ozet["web_kargo_destegi"], "puan_kargo_destegi": ozet["puan_kargo_destegi"],
+        "kargo_destek_yuzde": ozet["kargo_destek_yuzde"], "kargo_destek_etiket": ozet["kargo_destek_etiket"],
+        "kargo_hak_edisi": ozet["kargo_hak_edisi"], "net_odenecek": ozet["net_odenecek"],
+        "kargo_bilgi": ozet["kargo_destek_etiket"], "genel_toplam": ozet["net_odenecek"],
+    })
+
+
+@app.route("/odeme-baslat", methods=["POST"])
+def odeme_baslat():
+    veri = request.json or {}
+    musteri_id = veri.get("musteri_id")
+    ad = (veri.get("ad") or "").strip()
+    tel = (veri.get("tel") or "").strip()
+    adres = (veri.get("adres") or "").strip()
+    if not musteri_id and (not ad or not tel):
+        return jsonify({"success": False, "mesaj": "Ödemeyi tamamlamak için lütfen ad ve telefon bilgilerinizi giriniz."})
+    kullanici = None
+    if musteri_id:
+        try:
+            kullanici = db.session.get(Kullanici, int(musteri_id))
+        except (ValueError, TypeError):
+            return jsonify({"success": False, "mesaj": "Geçersiz müşteri bilgisi."}), 400
+    elif tel:
+        kullanici = Kullanici.query.filter_by(telefon=tel).first()
+    if not kullanici and ad and tel:
+        kullanici = Kullanici(ad_soyad=ad, telefon=tel, adres=adres, durum="onayli", onayli_mi=True, cihaz_kodu=get_device_fingerprint())
+        db.session.add(kullanici)
+        db.session.commit()
+    try:
+        kurumsal = kurumsal_bilgileri_oku() or {}
+    except Exception:
+        db.session.rollback()
+        kurumsal = {}
+    return jsonify({
+        "success": True,
+        "musteri_id": kullanici.id if kullanici else None,
+        "durum": "Odeme_Bekliyor",
+        "odeme": "Havale/EFT",
+        "mesaj": (
+            "Ödeme henüz tahsil edilmedi. Sipariş Odeme_Bekliyor durumunda kalır. "
+            "Havale veya EFT açıklamasına adınızı yazın; tutar onaylanınca yönetici tahsilatı kapatır."
+        ),
+        "banka": kurumsal.get("bankaAdi") or "",
+        "alici": kurumsal.get("aliciAdi") or "",
+        "iban": kurumsal.get("iban") or "",
+        "yonlendir": "/pos",
+    })
+
+
+_POS_KILIT = threading.Lock()
+
+
+def _pos_siparis_dosyasi():
+    os.makedirs(os.path.join(basedir, "instance"), exist_ok=True)
+    return os.path.join(basedir, "instance", "pos_siparisler.json")
+
+
+def _pos_siparisleri_oku():
+    try:
+        with open(_pos_siparis_dosyasi(), "r", encoding="utf-8") as f:
+            gelen = json.load(f)
+    except (OSError, ValueError):
+        return []
+    return gelen if isinstance(gelen, list) else []
+
+
+@app.route("/pos")
+def pos_ekrani():
+    return render_template("pos.html")
+
+
+def _pos_yazan_kim():
+    if session.get("is_admin") is True and session.get("admin_2fa_ok") is True:
+        return "admin"
+    if _entegrasyon_tokeni_gecerli():
+        return "admin"
+    try:
+        oturum_id = int(session.get("kullanici_id") or session.get("musteri_id") or 0)
+    except (TypeError, ValueError):
+        oturum_id = 0
+    if oturum_id <= 0:
+        return None
+    kullanici = db.session.get(Kullanici, oturum_id)
+    if not kullanici or kullanici.silindi_mi or kullanici_banli_mi(kullanici):
+        return None
+    return oturum_id
+
+
+@app.route("/pos/siparis-onayla", methods=["POST"])
+def pos_siparis_onayla():
+    yazan = _pos_yazan_kim()
+    if yazan is None:
+        return jsonify({"success": False, "mesaj": "Sipariş kaydı için geçerli üye oturumu veya yönetici girişi gerekir."}), 403
+    veri = request.get_json(silent=True) or {}
+    ad = str(veri.get("ad") or veri.get("ad_soyad") or "").strip()
+    telefon = str(veri.get("telefon") or veri.get("tel") or "").strip()
+    adres = str(veri.get("adres") or "").strip()
+    urunler = veri.get("urunler") if isinstance(veri.get("urunler"), list) else []
+    try:
+        kdv_tutari = round(float(veri.get("kdv_tutari") or 0), 2)
+    except (TypeError, ValueError):
+        kdv_tutari = 0.0
+    if not ad or not telefon or not adres:
+        return jsonify({"success": False, "mesaj": "Ad soyad, telefon ve teslimat adresi zorunludur."}), 400
+    if not urunler:
+        return jsonify({"success": False, "mesaj": "Sepetiniz boş. Sipariş kaydedilemedi."}), 400
+    from diger_canli_sahne import kargo_hak_edisi_var, komisyon_oranlarini_oku, kumbara_hesapla
+
+    fiyatlar = []
+    idler = []
+    for kalem in urunler:
+        if not isinstance(kalem, dict):
+            continue
+        try:
+            uid = int(kalem.get("urun_id") or 0)
+        except (TypeError, ValueError):
+            uid = 0
+        if uid > 0:
+            urun_kaydi = db.session.get(Urun, uid)
+            if urun_kaydi is not None and not urun_kaydi.silindi_mi:
+                fiyatlar.append(float(urun_kaydi.guncel_fiyat if (urun_kaydi.guncel_fiyat and urun_kaydi.guncel_fiyat > 0) else (urun_kaydi.acilis_fiyati or 0)))
+                idler.append(uid)
+                continue
+        try:
+            fiyatlar.append(float(kalem.get("fiyat") or 0))
+        except (TypeError, ValueError):
+            fiyatlar.append(0.0)
+        idler.append(0)
+    try:
+        siparis_musteri = int(veri.get("musteri_id") or 0)
+    except (TypeError, ValueError):
+        siparis_musteri = 0
+    if not isinstance(yazan, str):
+        siparis_musteri = yazan
+    kargo_ozet = kumbara_hesapla(sum(fiyatlar), komisyon_oranlari=komisyon_oranlarini_oku(idler), hak_edis=kargo_hak_edisi_var(siparis_musteri))
+    if kdv_tutari < 0:
+        kdv_tutari = 0.0
+    siparis_no = "SIP-" + datetime.now().strftime("%Y%m%d") + "-" + uuid.uuid4().hex[:6].upper()
+    kayit = {
+        "siparis_no": siparis_no,
+        "tarih": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+        "musteri_id": veri.get("musteri_id") if yazan == "admin" else yazan,
+        "ad": ad, "telefon": telefon, "adres": adres, "urunler": urunler,
+        "ara_toplam": kargo_ozet["toplam_tutar"], "kdv_tutari": kdv_tutari,
+        "kargo_ucreti": kargo_ozet["kargo_ucreti"], "kargo_destegi": kargo_ozet["kargo_destegi"],
+        "kargo_destek_yuzde": kargo_ozet["kargo_destek_yuzde"],
+        "genel_toplam": round(kargo_ozet["net_odenecek"] + kdv_tutari, 2),
+        "odeme": "Havale/EFT", "durum": "Havale Bekleniyor",
+    }
+    try:
+        with _POS_KILIT:
+            liste = _pos_siparisleri_oku()
+            liste.append(kayit)
+            with open(_pos_siparis_dosyasi(), "w", encoding="utf-8") as f:
+                json.dump(liste, f, ensure_ascii=False, indent=2)
+    except OSError:
+        return jsonify({"success": False, "mesaj": "Sipariş kaydedilemedi."}), 500
+    return jsonify({"success": True, "siparis_no": siparis_no, "mesaj": "Siparişiniz alındı. Havale açıklamasına sipariş numaranızı yazınız."})
+
+
+@app.route("/urun-takip-et", methods=["POST"])
+def urun_takip_et():
+    veri = request.json or {}
+    musteri_id = veri.get("musteri_id")
+    urun_id = veri.get("urun_id")
+    if not musteri_id or not urun_id:
+        return jsonify({"success": False, "mesaj": "Müşteri ve ürün bilgisi zorunludur."})
+    if UrunTakip.query.filter_by(musteri_id=int(musteri_id), urun_id=int(urun_id)).first():
+        return jsonify({"success": True, "mesaj": "Bu ürün zaten takip listenizde."})
+    db.session.add(UrunTakip(musteri_id=int(musteri_id), urun_id=int(urun_id)))
+    db.session.commit()
+    return jsonify({"success": True, "mesaj": "⭐ Ürün takibe alındı. Sahneye çıktığında anlık bildirim alacaksınız."})
+
+
+@app.route("/on-teklif-ver", methods=["POST"])
+def on_teklif_ver():
+    veri = request.json or {}
+    raw_uid = veri.get("urun_id")
+    musteri_id = veri.get("musteri_id")
+    musteri_adi = (veri.get("musteri_adi") or "").strip()
+    teklif_tutari = float(veri.get("teklif", 0))
+    try:
+        urun_id = int(raw_uid)
+    except Exception:
+        return jsonify({"success": False, "mesaj": "Geçersiz ürün ID!"})
+    kullanici = None
+    if musteri_id:
+        kullanici = db.session.get(Kullanici, int(musteri_id))
+        if kullanici:
+            musteri_adi = kullanici.ad_soyad
+    elif musteri_adi:
+        kullanici = Kullanici.query.filter(Kullanici.silindi_mi.is_(False), Kullanici.ad_soyad.ilike(saf_isim_temizle(musteri_adi))).first()
+    if not kullanici or not kullanici.email or not kullanici.telefon:
+        return jsonify({"success": False, "kayit_gerekli": True, "mesaj": "⚠️ Ön teklif verebilmek için Ad, Telefon ve E-posta ile kayıt olmanız zorunludur!"})
+    uygun, uyari, ek = pey_yetkisi(kullanici)
+    if not uygun:
+        return jsonify({"success": False, "mesaj": uyari, **ek})
+    if kimlik_engeli(kullanici, cihaz=istek_cihaz_kodu(veri), ip=get_client_ip()):
+        return jsonify({"success": False, "ban": True, "mesaj": BAN_MESAJI}), 403
+    if on_odeme_kilitli_mi(kullanici):
+        return on_odeme_yaniti()
+    urun = db.session.get(Urun, urun_id)
+    if not urun or urun.silindi_mi or urun.durum == "Satıldı":
+        return jsonify({"success": False, "mesaj": "⚠️ Bu ürün teklife kapalıdır!"})
+    acilis = float(urun.acilis_fiyati or 0)
+    if teklif_tutari < acilis:
+        return jsonify({"success": False, "mesaj": f"Ön teklif açılış fiyatından ({acilis} TL) düşük olamaz!"})
+    en_yuksek = OnTeklif.query.filter_by(urun_id=urun_id).order_by(OnTeklif.teklif.desc()).first()
+    if en_yuksek and teklif_tutari <= en_yuksek.teklif:
+        return jsonify({"success": False, "mesaj": f"Teklifiniz mevcut en yüksek ön tekliften ({en_yuksek.teklif} TL) büyük olmalıdır!"})
+    db.session.add(OnTeklif(dukkan_kodu=urun.dukkan_kodu, urun_id=urun_id, musteri_id=kullanici.id, musteri_adi=musteri_adi, teklif=teklif_tutari))
+    urun.guncel_fiyat = teklif_tutari
+    db.session.add(urun)
+    db.session.commit()
+    return jsonify({"success": True, "mesaj": "✅ Ön teklifiniz başarıyla kaydedildi."})
+
+
+@app.route("/elestiri-gonder", methods=["POST"])
+def elestiri_gonder():
+    veri = request.json or {}
+    mesaj = (veri.get("mesaj") or "").strip()
+    if len(mesaj) < 3:
+        return jsonify({"success": False, "mesaj": "Eleştiri metni çok kısa."})
+    try:
+        kullanici = db.session.get(Kullanici, int(veri.get("musteri_id") or 0))
+    except Exception:
+        kullanici = None
+    if not kullanici or kullanici.silindi_mi or not bool(getattr(kullanici, "is_verified", False)):
+        return jsonify({"success": False, "kayit_gerekli": True, "mesaj": "Görüş bildirmek için giriş yapmalısınız"})
+    if kullanici_banli_mi(kullanici):
+        return jsonify({"success": False, "ban": True, "mesaj": BAN_MESAJI})
+    if metin_uygunsuz_mu(mesaj):
+        kullaniciyi_otomatik_banla(kullanici)
+        return jsonify({"success": False, "ban": True, "mesaj": "Uygunsuz davranış sebebiyle otomatik engellendi"})
+    hedef = (veri.get("hedef") or "Mezat").strip()
+    if hedef not in ("Ürün", "Satıcı", "Mezat"):
+        hedef = "Mezat"
+    dukkan = dukkan_dogrula(veri.get("dukkan", "gumus"))
+    musteri = (veri.get("musteri") or "Misafir").strip()[:100]
+    kayit = Elestiri(musteri_adi=musteri, hedef=hedef, mesaj=mesaj[:2000], durum="Yeni", ip_adresi=get_client_ip(), dukkan_kodu=dukkan)
+    db.session.add(kayit)
+    db.session.commit()
+    tarih_yazi = kayit.tarih.strftime("%d.%m.%Y %H:%M") if getattr(kayit, "tarih", None) else "-"
+    socketio.emit(
+        "yeni_elestiri",
+        {
+            "id": kayit.id, "kaynak": "elestiri", "tarih": tarih_yazi,
+            "musteri_adi": kayit.musteri_adi, "tur": "Eleştiri", "konu": kayit.hedef,
+            "mesaj": kayit.mesaj, "ip": kayit.ip_adresi or "-", "durum": kayit.durum, "dukkan": dukkan,
+        },
+        room="admin_room",
+    )
+    return jsonify({"success": True, "mesaj": "Eleştiriniz yönetici arşivine iletildi."})

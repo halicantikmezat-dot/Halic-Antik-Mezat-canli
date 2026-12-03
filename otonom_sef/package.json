@@ -1,0 +1,13 @@
+{
+  "name": "otonom-sef",
+  "version": "1.0.0",
+  "description": "Chrome CDP (9222) canlı yayın sekme gözcüsü ve otonom yorum köprüsü",
+  "main": "otonom_sef.js",
+  "scripts": {
+    "start": "node otonom_sef.js"
+  },
+  "dependencies": {
+    "dotenv": "^16.4.5",
+    "ws": "^8.18.0"
+  }
+}
