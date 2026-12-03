@@ -1476,7 +1476,48 @@ def diger_otonom_pas_gec(pas):
         _otonom_donguyu_garantile(kod)
 
 
+def otonom_acilista_kurtar():
+    """Sunucu yeniden başladığında 7/24 Otonom Mezat açık ama sahnesi boş kalan
+    salonlarda eski sürecin bayat lider kilidini devralıp ilk uygun ürünü sahneye sürer.
+    """
+    with app.app_context():
+        try:
+            for kod in list(DUKKANLAR.keys()):
+                oda = odalar.get(kod)
+                if oda is None:
+                    continue
+                aktif = (
+                    dukkan_kalici_durum.otonom_mu(kod)
+                    if dukkan_kalici_durum is not None
+                    else bool(oda.get("otonom_aktif"))
+                )
+                oda["otonom_aktif"] = bool(aktif)
+                if not aktif:
+                    continue
+                if kod == "diger" and _diger_ozel_yayinda():
+                    continue
+                if dukkan_kalici_durum is not None and kod not in _otonom_sahipleri:
+                    dukkan_kalici_durum.lider_ol(kod, zorla=True)
+                if not oda.get("aktif_urun_id"):
+                    secim = _otonom_siradaki_sec(kod, None)
+                    if secim is not None:
+                        secilen_urun, acilis_fiyati, kazanan, kazanan_id, _yeniden = secim
+                        if _otonom_secileni_yayinla(
+                            kod, secilen_urun, acilis_fiyati, kazanan, kazanan_id
+                        ):
+                            print(
+                                f"[BOOT] otonom sahne kurtarildi: {kod} -> Lot #{secilen_urun.lot_no} (id={secilen_urun.id})",
+                                flush=True,
+                            )
+                _otonom_donguyu_garantile(kod)
+        except Exception as hata:
+            print(f"[OTONOM] acilis kurtarma hatasi: {hata}", flush=True)
+        finally:
+            db.session.remove()
+
+
 def _otonom_gozcusu():
+    otonom_acilista_kurtar()
     with app.app_context():
         while True:
             try:

@@ -2674,14 +2674,29 @@
         if (onay && typeof devam === "function") devam();
     }
 
+    function _peyButonKilidiAyarla(kilitli) {
+        ['btnPeyArtir', 'btnSerbestPey', 'btnHemenAl'].forEach(function (id) {
+            const el = document.getElementById(id);
+            if (el) el.disabled = !!kilitli;
+        });
+        document.querySelectorAll('.btn-pey-hizli, button[onclick*="otomatikArtir"], button[onclick*="serbestPeyVer"]').forEach(function (el) {
+            el.disabled = !!kilitli;
+        });
+    }
+
     function peyGonder(miktar) {
         if (!dogrulamaKontrol()) return;
         if (peyGonderiliyorMu) return;
         peyGonderiliyorMu = true;
+        _peyButonKilidiAyarla(true);
+        const controller = (typeof AbortController !== 'undefined') ? new AbortController() : null;
+        const zamanAsimi = controller ? setTimeout(function () { controller.abort(); }, 12000) : null;
+        let hataOldu = false;
         showToast("✓ Peyiniz alındı, mezat sunucusu anons ediyor...");
         fetch('/pey-ver', {
             method: 'POST',
             headers: {'Content-Type': 'application/json'},
+            signal: controller ? controller.signal : undefined,
             body: JSON.stringify({ 
                 dukkan: aktifDukkan,
                 urun_id: aktifSahneUrunId, 
@@ -2694,7 +2709,16 @@
                 platform: 'Web',
                 islem: 'pey' 
             })
-        }).then(res => res.json()).then(d => {
+        }).then(function (res) {
+            return res.text().then(function (metin) {
+                let d = null;
+                try { d = metin ? JSON.parse(metin) : {}; } catch (_e) { d = null; }
+                if (!res.ok) {
+                    throw new Error((d && d.mesaj) || ("Sunucu yanıt vermedi (HTTP " + res.status + "). Tekrar deneyebilirsiniz."));
+                }
+                return d || {};
+            });
+        }).then(d => {
             if (onOdemeYanitiMi(d)) return;
             if (!d.success && d.dogrulama_gerekli) {
                 kullaniciDogrulandi = false;
@@ -2704,13 +2728,28 @@
                 return;
             }
             if(!d.success) {
+                hataOldu = true;
                 if (d.ban) banEkrani(d.mesaj);
                 else if (d.kayit_gerekli || d.dogrulama_gerekli) kayitUyarisiAc();
                 else alert(d.mesaj || "Pey verilemedi!");
             }
         }).catch(err => {
-            alert("Bağlantı hatası: Pey gönderilemedi.");
-        }).finally(() => { 
-            setTimeout(() => { peyGonderiliyorMu = false; }, 800); 
+            hataOldu = true;
+            if (err && err.name === 'AbortError') {
+                alert("Sunucu yanıt süresi doldu (zaman aşımı). Lütfen tekrar deneyin.");
+            } else {
+                alert((err && err.message) || "Bağlantı hatası: Pey gönderilemedi.");
+            }
+        }).finally(() => {
+            if (zamanAsimi) clearTimeout(zamanAsimi);
+            if (hataOldu) {
+                peyGonderiliyorMu = false;
+                _peyButonKilidiAyarla(false);
+            } else {
+                setTimeout(() => {
+                    peyGonderiliyorMu = false;
+                    _peyButonKilidiAyarla(false);
+                }, 600);
+            }
         });
     }

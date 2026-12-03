@@ -72,6 +72,8 @@ from moduller.yayin_koprusu.mezat_motoru import (
     _kopru_kabul,
     _kumbara_capraz_kayitlari,
     _nabiz_dokun,
+    _otonom_dongu_calisiyor,
+    _otonom_donguyu_garantile,
     _otonom_urun_satildi,
     _otonomu_baslat,
     _otonomu_durdur,
@@ -164,6 +166,12 @@ def api_dukkanlar():
 def canli_durum():
     dukkan = dukkan_dogrula(request.args.get("dukkan", "diger"))
     try:
+        oda = odalar.get(dukkan) or {}
+        if oda.get("otonom_aktif") and not oda.get("aktif_urun_id") and not _otonom_dongu_calisiyor.get(dukkan):
+            try:
+                _otonom_donguyu_garantile(dukkan)
+            except Exception:
+                pass
         paket = _sahne_durumu_paketi(dukkan)
         aktif_urun_obj = paket.get("aktif_urun")
         return jsonify({

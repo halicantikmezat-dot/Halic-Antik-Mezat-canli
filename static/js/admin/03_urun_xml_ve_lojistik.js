@@ -1199,6 +1199,50 @@
         sahneKuyrugunuCiz(data.siradaki_urunler || []);
     });
 
+    function _adminRejiButonlariKilitle(secici, kilitli) {
+        if (!secici) return;
+        document.querySelectorAll(secici).forEach(function (el) {
+            el.disabled = !!kilitli;
+        });
+    }
+
+    function _adminRejiAksiyonFetch(url, paket, secici, varsayilanHata) {
+        const controller = (typeof AbortController !== "undefined") ? new AbortController() : null;
+        const zamanAsimi = controller ? setTimeout(function () { controller.abort(); }, 12000) : null;
+        _adminRejiButonlariKilitle(secici, true);
+        return fetch(url, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(paket || {}),
+            signal: controller ? controller.signal : undefined
+        }).then(function (yanit) {
+            return yanit.text().then(function (metin) {
+                let veri = null;
+                try { veri = metin ? JSON.parse(metin) : {}; } catch (_e) { veri = null; }
+                if (!yanit.ok) {
+                    const mesaj = (veri && veri.mesaj) || ("Sunucu hatası (HTTP " + yanit.status + "). Lütfen tekrar deneyin.");
+                    throw new Error(mesaj);
+                }
+                return veri || {};
+            });
+        }).then(function (veri) {
+            if (veri && veri.success === false) {
+                alert(veri.mesaj || varsayilanHata || "İşlem tamamlanamadı.");
+            }
+            return veri;
+        }).catch(function (hata) {
+            if (hata && hata.name === "AbortError") {
+                alert("Sunucu yanıt süresi doldu (zaman aşımı). Buton kilidi açıldı, tekrar deneyebilirsiniz.");
+            } else {
+                alert((hata && hata.message) || varsayilanHata || "Bağlantı hatası. Lütfen tekrar deneyin.");
+            }
+            return null;
+        }).finally(function () {
+            if (zamanAsimi) clearTimeout(zamanAsimi);
+            _adminRejiButonlariKilitle(secici, false);
+        });
+    }
+
     function mezatIstegiGonder(sure, dukkan) {
         const paket = { dukkan: dukkan, sure: sure };
         if (dukkan === 'diger' && Number(sure) >= 180) {
@@ -1209,13 +1253,12 @@
             paket.acilis_fiyat = (!acilisHam || acilisHam < 10) ? 10 : acilisHam;
             if (hemenHam && hemenHam >= 1) paket.hemen_al_fiyat = hemenHam;
         }
-        fetch('/mezat-baslat', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify(paket)
-        }).then(function (yanit) { return yanit.json(); }).then(function (veri) {
-            if (dukkan === 'diger' && veri && veri.success === false && veri.mesaj) alert(veri.mesaj);
-        }).catch(function () {});
+        _adminRejiAksiyonFetch(
+            '/mezat-baslat',
+            paket,
+            'button[onclick*="mezatBaslat"]',
+            'Mezat başlatılamadı veya süre güncellenemedi.'
+        );
     }
 
     function mezatBaslat(sure) {
@@ -1231,21 +1274,23 @@
     function sonPeyiIptalEt() {
         playClickSound();
         if (!confirm("Son verilen pey teklifini iptal etmek istiyor musunuz?")) return;
-        fetch('/son-peyi-iptal-et', { 
-            method: 'POST', 
-            headers: { 'Content-Type': 'application/json' }, 
-            body: JSON.stringify({ dukkan: seciliDukkan })
-        });
+        _adminRejiAksiyonFetch(
+            '/son-peyi-iptal-et',
+            { dukkan: seciliDukkan },
+            'button[onclick*="sonPeyiIptalEt"]',
+            'Son pey iptal edilemedi.'
+        );
     }
 
     function satisBitir() {
         playClickSound();
         if (!confirm("Bu ürünün satışını onaylayıp mezatı bitirmek istiyor musunuz?")) return;
-        fetch('/satis-bitir', { 
-            method: 'POST', 
-            headers: { 'Content-Type': 'application/json' }, 
-            body: JSON.stringify({ dukkan: seciliDukkan })
-        });
+        _adminRejiAksiyonFetch(
+            '/satis-bitir',
+            { dukkan: seciliDukkan },
+            'button[onclick*="satisBitir"]',
+            'Satış bitirilemedi.'
+        );
     }
 
     const ADMIN_MUZIK_ALANLARI = {

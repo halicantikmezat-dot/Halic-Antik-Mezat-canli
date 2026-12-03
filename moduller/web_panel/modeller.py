@@ -614,15 +614,79 @@ def urun_vitrin_indekslerini_hazirla():
         db.session.commit()
 
 
+def _pg_kilit_suresi_ayarla(lock_ms=2500, stmt_ms=8000):
+    if IS_SQLITE:
+        return
+    try:
+        db.session.execute(text(f"SET LOCAL lock_timeout = '{int(lock_ms)}ms'"))
+        db.session.execute(text(f"SET LOCAL statement_timeout = '{int(stmt_ms)}ms'"))
+    except Exception:
+        try:
+            db.session.rollback()
+        except Exception:
+            pass
+
+
+def _tablo_kolon_adlari(tablo):
+    try:
+        if IS_SQLITE:
+            satirlar = db.session.execute(text(f"PRAGMA table_info({tablo})")).fetchall()
+            return {str(s[1]).lower() for s in satirlar}
+        satirlar = db.session.execute(
+            text("SELECT column_name FROM information_schema.columns WHERE table_name = :t"),
+            {"t": tablo},
+        ).fetchall()
+        return {str(s[0]).lower() for s in satirlar}
+    except Exception:
+        try:
+            db.session.rollback()
+        except Exception:
+            pass
+        return set()
+
+
+def _kolon_tipi_text_mi(tablo, kolon):
+    if IS_SQLITE:
+        return True
+    try:
+        tip = db.session.execute(
+            text(
+                "SELECT data_type FROM information_schema.columns "
+                "WHERE table_name = :t AND column_name = :k"
+            ),
+            {"t": tablo, "k": kolon},
+        ).scalar()
+        return str(tip or "").lower() == "text"
+    except Exception:
+        try:
+            db.session.rollback()
+        except Exception:
+            pass
+        return True
+
+
 def veritabani_tablolari_onar():
     print("[BOOT] veritabani onarimi basladi", flush=True)
     with app.app_context():
         try:
             print("[BOOT] db.create_all basliyor", flush=True)
+            _pg_kilit_suresi_ayarla()
             db.create_all()
+            db.session.commit()
             print("[BOOT] db.create_all bitti", flush=True)
+            db.session.remove()
+
             kullanici_ve_kara_liste_onar()
-            kolonlar = [
+            db.session.remove()
+
+            ek_kullanici_kolonlari = [
+                ("kullanici", "is_verified", "BOOLEAN DEFAULT FALSE"),
+                ("kullanici", "dogrulama_kodu", "VARCHAR(6)"),
+                ("kullanici", "otp_code", "VARCHAR(6)"),
+                ("kullanici", "otp_bitis", "TIMESTAMP"),
+                ("kullanici", "is_banned", "BOOLEAN DEFAULT FALSE"),
+            ]
+            kolonlar = ek_kullanici_kolonlari + [
                 ("kullanici", "ip_adresi", "VARCHAR(50)"),
                 ("kullanici", "cihaz_kodu", "VARCHAR(64)"),
                 ("kullanici", "sifre_hash", "VARCHAR(255)"),
@@ -658,60 +722,59 @@ def veritabani_tablolari_onar():
                 ("teklif", "ip_adresi", "VARCHAR(50)"),
                 ("sikayet_oneri", "ip_adresi", "VARCHAR(50)"),
             ]
-            for sql in (
-                "ALTER TABLE kullanici ADD COLUMN is_verified BOOLEAN DEFAULT FALSE",
-                "ALTER TABLE kullanici ADD COLUMN dogrulama_kodu VARCHAR(6)",
-                "ALTER TABLE kullanici ADD COLUMN otp_code VARCHAR(6)",
-                "ALTER TABLE kullanici ADD COLUMN otp_bitis TIMESTAMP",
-                "ALTER TABLE kullanici ADD COLUMN is_banned BOOLEAN DEFAULT FALSE",
-            ):
-                try:
-                    db.session.execute(text(sql))
-                    db.session.commit()
-                except Exception:
-                    db.session.rollback()
-            for upd in (
-                "UPDATE kullanici SET is_verified = TRUE WHERE onayli_mi = TRUE",
-                "UPDATE kullanici SET is_banned = TRUE WHERE durum = 'engellendi'",
-            ):
-                try:
-                    db.session.execute(text(upd))
-                    db.session.commit()
-                except Exception:
-                    db.session.rollback()
+            mevcut_kolon_haritasi = {}
+            eklenen_kolon_sayisi = 0
             for tablo, kolon, tip in kolonlar:
+                if tablo not in mevcut_kolon_haritasi:
+                    mevcut_kolon_haritasi[tablo] = _tablo_kolon_adlari(tablo)
+                if kolon.lower() in mevcut_kolon_haritasi[tablo]:
+                    continue
                 try:
-                    db.session.execute(text(f"ALTER TABLE {tablo} ADD COLUMN IF NOT EXISTS {kolon} {tip}"))
+                    _pg_kilit_suresi_ayarla()
+                    if IS_SQLITE:
+                        db.session.execute(text(f"ALTER TABLE {tablo} ADD COLUMN {kolon} {tip}"))
+                    else:
+                        db.session.execute(text(f"ALTER TABLE {tablo} ADD COLUMN IF NOT EXISTS {kolon} {tip}"))
                     db.session.commit()
+                    mevcut_kolon_haritasi[tablo].add(kolon.lower())
+                    eklenen_kolon_sayisi += 1
                 except Exception:
                     db.session.rollback()
+            db.session.remove()
+
+            if eklenen_kolon_sayisi > 0:
+                for upd in (
+                    "UPDATE kullanici SET is_verified = TRUE WHERE onayli_mi = TRUE AND (is_verified IS NULL OR is_verified = FALSE)",
+                    "UPDATE kullanici SET is_banned = TRUE WHERE durum = 'engellendi' AND (is_banned IS NULL OR is_banned = FALSE)",
+                    "UPDATE urun SET kaynak_tipi = 'manuel' WHERE kaynak_tipi IS NULL OR kaynak_tipi = ''",
+                ):
                     try:
-                        db.session.execute(text(f"ALTER TABLE {tablo} ADD COLUMN {kolon} {tip}"))
+                        _pg_kilit_suresi_ayarla()
+                        db.session.execute(text(upd))
                         db.session.commit()
                     except Exception:
                         db.session.rollback()
-            try:
-                db.session.execute(
-                    text("UPDATE urun SET kaynak_tipi = 'manuel' WHERE kaynak_tipi IS NULL OR kaynak_tipi = ''")
-                )
-                db.session.commit()
-            except Exception:
-                db.session.rollback()
+                db.session.remove()
+
             try:
                 from moduller.xml_ve_botlar.stok_senkron import xml_hemen_al_bosluklarini_doldur
 
                 xml_hemen_al_bosluklarini_doldur()
             except Exception:
                 db.session.rollback()
-            for genislet in (
-                "ALTER TABLE urun ALTER COLUMN video TYPE TEXT",
-                "ALTER TABLE urun ALTER COLUMN ses_dosyasi TYPE TEXT",
-            ):
-                try:
-                    db.session.execute(text(genislet))
-                    db.session.commit()
-                except Exception:
-                    db.session.rollback()
+            finally:
+                db.session.remove()
+
+            if not IS_SQLITE:
+                for kolon_adi in ("video", "ses_dosyasi"):
+                    if not _kolon_tipi_text_mi("urun", kolon_adi):
+                        try:
+                            _pg_kilit_suresi_ayarla()
+                            db.session.execute(text(f"ALTER TABLE urun ALTER COLUMN {kolon_adi} TYPE TEXT"))
+                            db.session.commit()
+                        except Exception:
+                            db.session.rollback()
+                db.session.remove()
         except Exception as hata:
             db.session.rollback()
             print(f"[BOOT] veritabani onarim hatasi: {hata}", flush=True)
@@ -724,7 +787,10 @@ def veritabani_tablolari_onar():
                 db.session.rollback()
             except Exception:
                 pass
+        finally:
+            db.session.remove()
         try:
+            _pg_kilit_suresi_ayarla()
             urun_vitrin_indekslerini_hazirla()
             from moduller.web_panel.guvenlik import ban_kalintilarini_temizle
 

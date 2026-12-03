@@ -68,9 +68,11 @@ def post_worker_init(worker):
     pool_pre_ping, fork öncesi veya yama öncesi soketi yoklamasın.
     """
     try:
-        from app import db
+        from app import app, db
 
-        db.engine.dispose()
+        with app.app_context():
+            db.session.remove()
+            db.engine.dispose()
         worker.log.info("veritabani havuzu worker icinde sifirlandi pool_pre_ping=1")
     except Exception as hata:
         worker.log.warning("havuz sifirlama atlandi: %s", hata)

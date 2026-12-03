@@ -1,3 +1,5 @@
+    let _hemenAlGonderiliyor = false;
+
     function hemenAl() {
         const canliTeklif = document.getElementById('btnHemenAl');
         if (canliTeklif && canliTeklif.getAttribute('data-canli-pey') === '1') {
@@ -6,12 +8,18 @@
         }
         if (digerCanliPey && !(aktifHemenAlStatik > 0)) return;
         playUserClickSound();
+        if (_hemenAlGonderiliyor) return;
         if (!kullaniciGirisKontrol() || !dogrulamaKontrol() || sahnedekiUrunSatildiMi || !aktifSahneUrunId) return;
         let dinamikBedel = dinamikHemenAlFiyatiHesapla(sonGorulenPey, aktifHemenAlStatik);
         if (!confirm(`Bu ürünü ${dinamikBedel.toLocaleString('tr-TR')} TL bedelle HEMEN SATIN ALMAK istiyor musunuz?`)) return;
+        _hemenAlGonderiliyor = true;
+        if (canliTeklif) canliTeklif.disabled = true;
+        const controller = (typeof AbortController !== 'undefined') ? new AbortController() : null;
+        const zamanAsimi = controller ? setTimeout(function () { controller.abort(); }, 12000) : null;
         fetch('/pey-ver', {
             method: 'POST',
             headers: {'Content-Type': 'application/json'},
+            signal: controller ? controller.signal : undefined,
             body: JSON.stringify({ 
                 dukkan: aktifDukkan,
                 urun_id: aktifSahneUrunId, 
@@ -22,12 +30,31 @@
                 miktar: dinamikBedel, 
                 islem: 'hemen_al' 
             })
-        }).then(res => res.json()).then(d => {
+        }).then(function (res) {
+            return res.text().then(function (metin) {
+                let d = null;
+                try { d = metin ? JSON.parse(metin) : {}; } catch (_e) { d = null; }
+                if (!res.ok) {
+                    throw new Error((d && d.mesaj) || ("Sunucu yanıt vermedi (HTTP " + res.status + "). Tekrar deneyebilirsiniz."));
+                }
+                return d || {};
+            });
+        }).then(d => {
             if (onOdemeYanitiMi(d)) return;
             if(d.success) {
                 document.getElementById('congratsModal').style.display = 'flex';
                 sepetAdediGuncelle();
             } else alert(d.mesaj || "İşlem yapılamadı.");
+        }).catch(err => {
+            if (err && err.name === 'AbortError') {
+                alert("Sunucu yanıt süresi doldu (zaman aşımı). Lütfen tekrar deneyin.");
+            } else {
+                alert((err && err.message) || "Bağlantı hatası: Hemen Al isteği tamamlanamadı.");
+            }
+        }).finally(() => {
+            if (zamanAsimi) clearTimeout(zamanAsimi);
+            _hemenAlGonderiliyor = false;
+            if (canliTeklif) canliTeklif.disabled = false;
         });
     }
 

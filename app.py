@@ -26,21 +26,35 @@ yayin_koprusu.yayin_koprusu_bagla()
 sosyal_havuz.sosyal_havuz_bagla(app, admin_required, socketio=socketio)
 xml_ve_botlar.bot_yardimci.katalog_havuzunu_bagla()
 
-def _arkaplan_agir_baslangic():
-    """Port açıldıktan sonra onarım, otonom gözcü ve XML senkronunu başlatır."""
-    web_panel.modeller.veritabani_onarimini_bir_kez_baslat()
-    try:
-        web_panel.pazaryeri_tablolari_hazirla()
-    except Exception as hata:
-        print(f"[BOOT] pazaryeri tablo hazirlama atlandi: {hata}", flush=True)
+def _arkaplan_yayin_baslangic():
+    """Port açılır açılmaz otonom gözcü ve sahne kurtarma görevlerini başlatır."""
     try:
         with app.app_context():
+            yayin_koprusu.arkaplan_gorevlerini_baslat()
+            db.session.remove()
+    except Exception as hata:
+        print(f"[BOOT] yayin koprusu arkaplan atlandi: {hata}", flush=True)
+
+
+def _arkaplan_agir_baslangic():
+    """Port açıldıktan sonra onarım ve XML senkronunu başlatır."""
+    web_panel.modeller.veritabani_onarimini_bir_kez_baslat()
+    try:
+        with app.app_context():
+            try:
+                web_panel.pazaryeri_tablolari_hazirla()
+            except Exception as hata:
+                print(f"[BOOT] pazaryeri tablo hazirlama atlandi: {hata}", flush=True)
+            finally:
+                db.session.remove()
             try:
                 import tedarikci_havuzu as _th
 
                 _th._sema_emin_ol()
             except Exception as hata:
                 print(f"[BOOT] tedarikci sema hazirlama atlandi: {hata}", flush=True)
+            finally:
+                db.session.remove()
             try:
                 web_panel.vitrin_ve_sepet._pos_tabloyu_hazirla()
             except Exception as hata:
@@ -50,10 +64,6 @@ def _arkaplan_agir_baslangic():
     except Exception as hata:
         print(f"[BOOT] arkaplan sema hazirlama atlandi: {hata}", flush=True)
     try:
-        yayin_koprusu.arkaplan_gorevlerini_baslat()
-    except Exception as hata:
-        print(f"[BOOT] yayin koprusu arkaplan atlandi: {hata}", flush=True)
-    try:
         xml_ve_botlar.stok_senkron.xml_stok_zamanlayiciyi_baslat()
     except Exception as hata:
         print(f"[BOOT] xml senkron atlandi: {hata}", flush=True)
@@ -62,6 +72,7 @@ def _arkaplan_agir_baslangic():
 if __name__ == "__main__" or "gunicorn" in sys.modules:
     import gevent as _gevent_boot
 
+    _gevent_boot.spawn_later(1, _arkaplan_yayin_baslangic)
     _gevent_boot.spawn_later(3, sosyal_havuz.canli_yayin_calisma_bagla)
     _gevent_boot.spawn_later(8, _arkaplan_agir_baslangic)
 
