@@ -123,89 +123,32 @@ def _karar():
         fh.close()
 
 
-_MAIN_HUB = None
-_MAIN_HUB_TID = None
-
-
-def _ana_hub_kaydet():
-    global _MAIN_HUB, _MAIN_HUB_TID
-    if _MAIN_HUB is not None:
-        return
-    try:
-        import gevent
-
-        _MAIN_HUB = gevent.get_hub()
-        _MAIN_HUB_TID = threading.get_ident()
-    except Exception:
-        pass
+def _gozetci_devre_disi_mi():
+    bayrak = (os.environ.get("RENDER_FFMPEG_KAPALI") or "").strip().lower()
+    if bayrak in ("1", "true", "evet", "yes", "on"):
+        return True
+    if bayrak in ("0", "false", "hayir", "no", "off"):
+        return False
+    return bool((os.environ.get("RENDER") or "").strip())
 
 
 def _yesil_hatta_mi():
     try:
         import gevent
 
-        cur = gevent.getcurrent()
-        if isinstance(cur, gevent.Greenlet):
-            return True
-        if _MAIN_HUB_TID is not None and threading.get_ident() == _MAIN_HUB_TID:
-            return True
-        return False
+        return isinstance(gevent.getcurrent(), gevent.Greenlet)
     except Exception:
         return False
 
 
-def _hubda_calistir(islem, zaman):
-    if _yesil_hatta_mi():
-        return islem()
-    if _MAIN_HUB is None or not hasattr(_MAIN_HUB.loop, "run_callback_threadsafe"):
-        return islem()
-
-    import gevent
-
-    try:
-        from gevent.monkey import get_original
-
-        Event = get_original("threading", "Event")
-    except Exception:
-        Event = threading.Event
-    kutu = {}
-    olay = Event()
-
-    def _is():
-        try:
-            kutu["sonuc"] = islem()
-        except Exception as hata:
-            kutu["hata"] = hata
-        finally:
-            olay.set()
-
-    try:
-        # Ana gevent hub'ında ayrı bir Greenlet başlat; asla hub callback içinde bloklama yapma.
-        _MAIN_HUB.loop.run_callback_threadsafe(gevent.spawn, _is)
-    except Exception:
-        return islem()
-    if not olay.wait(float(zaman)):
-        print("[SOSYAL ORKESTRATOR] zaman asimi", flush=True)
-        return None
-    if "hata" in kutu:
-        raise kutu["hata"]
-    return kutu.get("sonuc")
-
-
-def _hubu_bekletmeden(islem, zaman):
+def _hubu_bekletmeden(islem, _zaman=None):
     if getattr(_HAVUZ_BAYRAGI, "icinde", False):
         return islem()
-
-    def _sar():
-        _HAVUZ_BAYRAGI.icinde = True
-        try:
-            return islem()
-        finally:
-            _HAVUZ_BAYRAGI.icinde = False
-
-    if _yesil_hatta_mi():
-        return _sar()
-    return _hubda_calistir(_sar, zaman)
+    _HAVUZ_BAYRAGI.icinde = True
+    try:
+        return islem()
+    finally:
+        _HAVUZ_BAYRAGI.icinde = False
 
 
 def _slot_anahtar(platform, hedef):
@@ -314,6 +257,11 @@ def _db_hedef_yaz_govde(kayit):
         except Exception:
             db.session.rollback()
             raise
+        finally:
+            try:
+                db.session.remove()
+            except Exception:
+                pass
 
 
 def _db_hedef_yaz(kayit):
@@ -352,12 +300,7 @@ def _db_hedef_yaz(kayit):
 
         gevent.spawn(_sar)
         return
-    try:
-        import gevent
-
-        gevent.get_hub().loop.run_callback(_sar)
-    except Exception:
-        _sar()
+    _sar()
 
 
 def _hedefleri_oku():
@@ -1043,7 +986,8 @@ def _havuz_aktiflerini_bagla():
 
 def _gozetci_baslat():
     global _LIDER, _GOZETCI
-    _ana_hub_kaydet()
+    if _gozetci_devre_disi_mi():
+        return
     if _GOZETCI:
         return
     sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
