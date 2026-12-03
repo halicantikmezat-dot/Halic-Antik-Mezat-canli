@@ -11,20 +11,67 @@ import sys
 
 from moduller.cekirdek import (
     DUKKANLAR,
+    IS_SQLITE,
     admin_required,
     app,
     db,
     dukkan_dogrula,
+    gevent_nefes_al,
     oda_kilitleri,
     odalar,
     socketio,
 )
+from sqlalchemy import text
 from moduller import sosyal_havuz, web_panel, xml_ve_botlar, yayin_koprusu
 
 web_panel.web_panel_bagla()
 yayin_koprusu.yayin_koprusu_bagla()
 sosyal_havuz.sosyal_havuz_bagla(app, admin_required, socketio=socketio)
 xml_ve_botlar.bot_yardimci.katalog_havuzunu_bagla()
+
+try:
+    app.jinja_env.get_template("admin.html")
+except Exception as _sablon_hata:
+    print(f"[BOOT] admin.html on-derleme atlandi: {_sablon_hata}", flush=True)
+
+
+def _sema_adimi_calistir(etiket, islev, zaman_sn=1.5):
+    """Tek worker event loop'u ve DB kilit kuyruğunu bloklamadan şema adımı çalıştırır."""
+    try:
+        import gevent as _gv
+    except Exception:
+        _gv = None
+    gevent_nefes_al()
+    zaman_asimi = _gv.Timeout(zaman_sn, False) if _gv is not None else None
+    if zaman_asimi is not None:
+        zaman_asimi.start()
+    try:
+        with app.app_context():
+            if not IS_SQLITE:
+                try:
+                    db.session.execute(text("SET LOCAL lock_timeout = '1200ms'"))
+                    db.session.execute(text("SET LOCAL statement_timeout = '1500ms'"))
+                except Exception:
+                    db.session.rollback()
+            islev()
+    except BaseException as hata:
+        try:
+            with app.app_context():
+                db.session.rollback()
+        except Exception:
+            pass
+        print(f"[BOOT] {etiket} atlandi: {hata}", flush=True)
+    finally:
+        if zaman_asimi is not None:
+            zaman_asimi.cancel()
+        try:
+            with app.app_context():
+                db.session.remove()
+        except Exception:
+            pass
+    if _gv is not None:
+        _gv.sleep(0.2)
+
 
 def _arkaplan_yayin_baslangic():
     """Port açılır açılmaz otonom gözcü ve sahne kurtarma görevlerini başlatır."""
@@ -37,33 +84,25 @@ def _arkaplan_yayin_baslangic():
 
 
 def _arkaplan_agir_baslangic():
-    """Port açıldıktan sonra onarım ve XML senkronunu başlatır."""
+    """Port açıldıktan sonra şema adımlarını kilit çakışması olmadan sırayla çalıştırır."""
     web_panel.modeller.veritabani_onarimini_bir_kez_baslat()
     try:
-        with app.app_context():
-            try:
-                web_panel.pazaryeri_tablolari_hazirla()
-            except Exception as hata:
-                print(f"[BOOT] pazaryeri tablo hazirlama atlandi: {hata}", flush=True)
-            finally:
-                db.session.remove()
-            try:
-                import tedarikci_havuzu as _th
+        import gevent as _gv
 
-                _th._sema_emin_ol()
-            except Exception as hata:
-                print(f"[BOOT] tedarikci sema hazirlama atlandi: {hata}", flush=True)
-            finally:
-                db.session.remove()
-            try:
-                web_panel.vitrin_ve_sepet._pos_tabloyu_hazirla()
-            except Exception as hata:
-                print(f"[BOOT] pos tablo hazirlama atlandi: {hata}", flush=True)
-            finally:
-                db.session.remove()
-    except Exception as hata:
-        print(f"[BOOT] arkaplan sema hazirlama atlandi: {hata}", flush=True)
+        _gv.sleep(1.5)
+    except Exception:
+        pass
+    _sema_adimi_calistir("pazaryeri tablo hazirlama", web_panel.pazaryeri_tablolari_hazirla, 1.5)
+
+    def _tedarikci_sema():
+        import tedarikci_havuzu as _th
+
+        _th._sema_emin_ol()
+
+    _sema_adimi_calistir("tedarikci sema hazirlama", _tedarikci_sema, 1.5)
+    _sema_adimi_calistir("pos tablo hazirlama", web_panel.vitrin_ve_sepet._pos_tabloyu_hazirla, 1.5)
     try:
+        gevent_nefes_al()
         xml_ve_botlar.stok_senkron.xml_stok_zamanlayiciyi_baslat()
     except Exception as hata:
         print(f"[BOOT] xml senkron atlandi: {hata}", flush=True)

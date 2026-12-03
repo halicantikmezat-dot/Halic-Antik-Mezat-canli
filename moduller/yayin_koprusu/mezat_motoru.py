@@ -14,6 +14,10 @@ from sqlalchemy import or_, text
 
 import diger_canli_kapi
 import diger_canli_sahne
+try:
+    import gevent as _gevent
+except Exception:
+    _gevent = None
 from moduller.cekirdek import (
     DUKKANLAR,
     _oturumu_birak,
@@ -25,6 +29,7 @@ from moduller.cekirdek import (
     db,
     dukkan_dogrula,
     dukkan_kalici_durum,
+    gevent_nefes_al,
     oda_kilitleri,
     odalar,
     socketio,
@@ -228,18 +233,31 @@ def dukkan_canli_mi(kod):
         return False
 
 
+_son_yazilan_canli_harita = {}
+
+
 def _dukkan_canli_haritasi():
-    return {kod: dukkan_canli_mi(kod) for kod in odalar}
+    harita = {}
+    for kod in odalar:
+        harita[kod] = dukkan_canli_mi(kod)
+        gevent_nefes_al()
+    return harita
 
 
 def _dukkan_canli_yayinla():
     harita = _dukkan_canli_haritasi()
     if dukkan_kalici_durum is not None and not _otonom_toplu_islem:
         for kod, canli in harita.items():
+            if _son_yazilan_canli_harita.get(kod) == canli:
+                continue
             try:
                 dukkan_kalici_durum.kaydet(kod, canli_durum=canli)
+                _son_yazilan_canli_harita[kod] = canli
             except Exception as hata:
                 print(f"[DUKKAN DURUM] canli yazilamadi {kod}: {hata}", flush=True)
+            finally:
+                _oturumu_birak()
+            gevent_nefes_al()
     paket = {"dukkanlar": harita}
     socketio.emit("dukkan_canli_durumu", paket)
     socketio.emit("dukkan_canli_durumu", paket, room="admin_room")
@@ -1138,25 +1156,33 @@ def _otonom_urun_satildi(urun):
 
 
 def _otonom_satilmamis_lotlar(dukkan):
+    gevent_nefes_al()
     adaylar = (
         Urun.query.filter(
             Urun.dukkan_kodu == dukkan,
             or_(Urun.silindi_mi.is_(False), Urun.silindi_mi.is_(None)),
+            or_(Urun.durum.is_(None), Urun.durum.notin_(["Satıldı", "satildi", "SATILDI"])),
+            or_(Urun.kaynak_tipi.is_(None), Urun.kaynak_tipi != "canli_yayin"),
         )
         .order_by(Urun.lot_no.asc(), Urun.id.asc())
         .all()
     )
+    gevent_nefes_al()
     try:
         from diger_canli_sahne import odunc_mu as _odunc_mu
     except Exception:
         _odunc_mu = None
-    return [
-        urun
-        for urun in adaylar
-        if not _otonom_urun_satildi(urun)
-        and str(getattr(urun, "kaynak_tipi", "") or "") != "canli_yayin"
-        and not (_odunc_mu(urun.id) if _odunc_mu else False)
-    ]
+    sonuc = []
+    for idx_u, urun in enumerate(adaylar):
+        if idx_u and idx_u % 25 == 0:
+            gevent_nefes_al()
+        if (
+            not _otonom_urun_satildi(urun)
+            and str(getattr(urun, "kaynak_tipi", "") or "") != "canli_yayin"
+            and not (_odunc_mu(urun.id) if _odunc_mu else False)
+        ):
+            sonuc.append(urun)
+    return sonuc
 
 
 def _otonom_secere_oku(dukkan, urun, acilis):
@@ -1338,7 +1364,9 @@ def _otonom_secileni_yayinla(dukkan, secilen_urun, acilis_fiyati, kazanan, kazan
         hemen_al = secilen_urun.hemen_al_fiyati or 0
         tanitim = secilen_urun.tanitim_yazisi or ""
         urun_id = secilen_urun.id
-    for _takip in UrunTakip.query.filter_by(urun_id=urun_id).all():
+    for idx_t, _takip in enumerate(UrunTakip.query.filter_by(urun_id=urun_id).all()):
+        if idx_t and idx_t % 20 == 0:
+            gevent_nefes_al()
         _iki_odayi(
             "urun_takip_bildirimi",
             {
@@ -1483,33 +1511,43 @@ def otonom_acilista_kurtar():
     with app.app_context():
         try:
             for kod in list(DUKKANLAR.keys()):
+                gevent_nefes_al()
                 oda = odalar.get(kod)
                 if oda is None:
                     continue
-                aktif = (
-                    dukkan_kalici_durum.otonom_mu(kod)
-                    if dukkan_kalici_durum is not None
-                    else bool(oda.get("otonom_aktif"))
-                )
-                oda["otonom_aktif"] = bool(aktif)
-                if not aktif:
-                    continue
-                if kod == "diger" and _diger_ozel_yayinda():
-                    continue
-                if dukkan_kalici_durum is not None and kod not in _otonom_sahipleri:
-                    dukkan_kalici_durum.lider_ol(kod, zorla=True)
-                if not oda.get("aktif_urun_id"):
-                    secim = _otonom_siradaki_sec(kod, None)
-                    if secim is not None:
-                        secilen_urun, acilis_fiyati, kazanan, kazanan_id, _yeniden = secim
-                        if _otonom_secileni_yayinla(
-                            kod, secilen_urun, acilis_fiyati, kazanan, kazanan_id
-                        ):
-                            print(
-                                f"[BOOT] otonom sahne kurtarildi: {kod} -> Lot #{secilen_urun.lot_no} (id={secilen_urun.id})",
-                                flush=True,
-                            )
-                _otonom_donguyu_garantile(kod)
+                try:
+                    aktif = (
+                        dukkan_kalici_durum.otonom_mu(kod)
+                        if dukkan_kalici_durum is not None
+                        else bool(oda.get("otonom_aktif"))
+                    )
+                    oda["otonom_aktif"] = bool(aktif)
+                    if not aktif:
+                        continue
+                    if kod == "diger" and _diger_ozel_yayinda():
+                        continue
+                    if dukkan_kalici_durum is not None and kod not in _otonom_sahipleri:
+                        dukkan_kalici_durum.lider_ol(kod, zorla=True)
+                    gevent_nefes_al()
+                    if not oda.get("aktif_urun_id"):
+                        secim = _otonom_siradaki_sec(kod, None)
+                        gevent_nefes_al()
+                        if secim is not None:
+                            secilen_urun, acilis_fiyati, kazanan, kazanan_id, _yeniden = secim
+                            if _otonom_secileni_yayinla(
+                                kod, secilen_urun, acilis_fiyati, kazanan, kazanan_id
+                            ):
+                                print(
+                                    f"[BOOT] otonom sahne kurtarildi: {kod} -> Lot #{secilen_urun.lot_no} (id={secilen_urun.id})",
+                                    flush=True,
+                                )
+                    _otonom_donguyu_garantile(kod)
+                except Exception as dukkan_hata:
+                    db.session.rollback()
+                    print(f"[OTONOM] {kod} acilis kurtarma atlandi: {dukkan_hata}", flush=True)
+                finally:
+                    _oturumu_birak()
+                    gevent_nefes_al()
         except Exception as hata:
             print(f"[OTONOM] acilis kurtarma hatasi: {hata}", flush=True)
         finally:
@@ -1522,9 +1560,11 @@ def _otonom_gozcusu():
         while True:
             try:
                 for kod in list(DUKKANLAR.keys()):
+                    gevent_nefes_al()
                     if dukkan_kalici_durum is None:
                         break
                     aktif = dukkan_kalici_durum.otonom_mu(kod)
+                    _oturumu_birak()
                     oda = odalar.get(kod)
                     if oda is not None and bool(oda.get("otonom_aktif")) != aktif:
                         oda["otonom_aktif"] = aktif
@@ -1552,6 +1592,7 @@ def _dukkan_otonom_dongusu_ic(dukkan):
     print(f"🤖 [{kural['ad']}] 3 Dakikalık Otonom Mezat Başlatıldı...")
     try:
         while oda.get("otonom_aktif"):
+            gevent_nefes_al()
             with app.app_context():
                 try:
                     if dukkan_kalici_durum is not None:
@@ -1561,6 +1602,8 @@ def _dukkan_otonom_dongusu_ic(dukkan):
                         if not dukkan_kalici_durum.lider_ol(dukkan):
                             liderlik_dustu = True
                             break
+                        _oturumu_birak()
+                        gevent_nefes_al()
                     if dukkan == "diger" and _diger_ozel_yayinda():
                         _diger_sahneyi_ozel_yayina_birak(dukkan, oda)
                         _oturumu_birak()
@@ -1570,6 +1613,7 @@ def _dukkan_otonom_dongusu_ic(dukkan):
                         pass
                     else:
                         secim = _otonom_siradaki_sec(dukkan, son_biten_id)
+                        gevent_nefes_al()
                         if secim is None:
                             if oda.get("otonom_bos_uyari") != "bekliyor":
                                 oda["otonom_bos_uyari"] = "bekliyor"
@@ -1582,9 +1626,13 @@ def _dukkan_otonom_dongusu_ic(dukkan):
                         if yeniden_sahne and not _otonom_secileni_yayinla(
                             dukkan, secilen_urun, acilis_fiyati, kazanan, kazanan_id
                         ):
+                            _oturumu_birak()
+                            socketio.sleep(0.5)
                             continue
+                        gevent_nefes_al()
                         _otonom_secere_oku(dukkan, secilen_urun, acilis_fiyati)
                         _oturumu_birak()
+                        gevent_nefes_al()
                         _otonom_sayaci_baslat(dukkan, secilen_urun)
                         son_biten_id = secilen_urun.id
 
@@ -1927,15 +1975,20 @@ def _havuz_ham_satir(urun, teklif=None, sira_id=0):
 
 
 def _aktif_on_teklif_haritasi():
+    gevent_nefes_al()
     ham = OnTeklif.query.order_by(OnTeklif.id.desc()).all()
     if not ham:
         return {}
+    gevent_nefes_al()
     urunler = {
         kayit.id: kayit
         for kayit in Urun.query.filter(Urun.id.in_({satir.urun_id for satir in ham})).all()
     }
+    gevent_nefes_al()
     harita = {}
-    for teklif in ham:
+    for idx_ot, teklif in enumerate(ham):
+        if idx_ot and idx_ot % 25 == 0:
+            gevent_nefes_al()
         urun = urunler.get(teklif.urun_id)
         if (
             urun is None
@@ -2211,13 +2264,14 @@ def _tl_yazi(tutar):
     return str(sayi)
 
 
-def _diger_satis_mesaji(kayit, sepet=None, kayitlar=None):
+def _diger_satis_mesaji(kayit, sepet=None, kayitlar=None, kurumsal=None):
     from diger_canli_sahne import kumbara_hesapla
 
-    try:
-        kurumsal = kurumsal_bilgileri_oku() or {}
-    except Exception:
-        kurumsal = {}
+    if kurumsal is None:
+        try:
+            kurumsal = kurumsal_bilgileri_oku() or {}
+        except Exception:
+            kurumsal = {}
     if not sepet:
         sepet = kumbara_hesapla(kayit.get("son_fiyat"))
         sepet["kayit_idler"] = [kayit.get("id")]
@@ -2260,18 +2314,24 @@ def _diger_satis_mesaji(kayit, sepet=None, kayitlar=None):
 def _diger_satis_paketle(kayitlar_ham):
     from diger_canli_sahne import sepet_gruplari
 
+    try:
+        kurumsal = kurumsal_bilgileri_oku() or {}
+    except Exception:
+        kurumsal = {}
     sepetler = sepet_gruplari(kayitlar_ham)
     harita = {}
     for sepet in sepetler:
         for kayit_id in sepet.get("kayit_idler") or []:
             harita[kayit_id] = sepet
     kayitlar = []
-    for kayit in kayitlar_ham:
+    for idx_k, kayit in enumerate(kayitlar_ham):
+        if idx_k and idx_k % 25 == 0:
+            gevent_nefes_al()
         satir = dict(kayit)
         sepet = harita.get(satir.get("id"))
         if sepet:
             satir["sepet"] = sepet
-        satir["mesaj"] = _diger_satis_mesaji(satir, sepet, kayitlar_ham)
+        satir["mesaj"] = _diger_satis_mesaji(satir, sepet, kayitlar_ham, kurumsal=kurumsal)
         kayitlar.append(satir)
     return kayitlar, sepetler
 

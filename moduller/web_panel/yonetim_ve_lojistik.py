@@ -12,7 +12,11 @@ import time
 from datetime import datetime
 
 import requests
-from flask import Response, jsonify, render_template, request, send_file
+try:
+    import gevent as _gevent
+except Exception:
+    _gevent = None
+from flask import Response, jsonify, render_template, request, send_file, session
 from sqlalchemy import func, or_, text
 
 from moduller.cekirdek import (
@@ -24,6 +28,7 @@ from moduller.cekirdek import (
     basedir,
     db,
     dukkan_dogrula,
+    gevent_nefes_al,
     kategori_ad_temizle,
     medyayi_kaydet,
     odalar,
@@ -78,9 +83,13 @@ def _tr_kullanici_bul(ham_ad):
     ).first()
     if kayit is not None:
         return kayit
-    for sat_id, sat_ad in db.session.query(Kullanici.id, Kullanici.ad_soyad).filter(
-        Kullanici.silindi_mi.is_(False)
-    ).all():
+    for idx_k, (sat_id, sat_ad) in enumerate(
+        db.session.query(Kullanici.id, Kullanici.ad_soyad)
+        .filter(Kullanici.silindi_mi.is_(False))
+        .all()
+    ):
+        if idx_k and idx_k % 50 == 0:
+            gevent_nefes_al()
         if _tr_kucuk(sat_ad) == hedef:
             return db.session.get(Kullanici, sat_id)
     return None
@@ -178,17 +187,84 @@ def _uye_satiri(kullanici):
 @app.route("/admin", methods=["GET"])
 @admin_required
 def admin_panel():
+    t0 = time.perf_counter()
     dukkan = dukkan_dogrula(request.args.get("dukkan", "diger"))
+    t_dukkan = time.perf_counter()
+    oturum_bilgisi = {
+        "is_admin": bool(session.get("is_admin")),
+        "admin_2fa_ok": bool(session.get("admin_2fa_ok")),
+    }
+    t_oturum = time.perf_counter()
+    gevent_nefes_al()
+    html_icerik = render_template(
+        "admin.html",
+        siradaki_lot=1,
+        secili_dukkan=dukkan,
+        dukkanlar=DUKKANLAR,
+        oturum_bilgisi=oturum_bilgisi,
+    )
+    t_render = time.perf_counter()
+    dukkan_ms = (t_dukkan - t0) * 1000.0
+    oturum_ms = (t_oturum - t_dukkan) * 1000.0
+    render_ms = (t_render - t_oturum) * 1000.0
+    toplam_ms = (t_render - t0) * 1000.0
+    if toplam_ms > 50.0:
+        print(
+            f"[ADMIN_PERF] GET /admin yavas: toplam={toplam_ms:.2f}ms "
+            f"(dukkan={dukkan_ms:.2f}ms oturum={oturum_ms:.2f}ms render={render_ms:.2f}ms)",
+            flush=True,
+        )
+    yanit = Response(html_icerik, mimetype="text/html; charset=utf-8")
+    yanit.headers["Cache-Control"] = "private, no-store"
+    yanit.headers["X-Admin-Render-Ms"] = f"{toplam_ms:.2f}"
+    yanit.headers["Server-Timing"] = (
+        f"dukkan;dur={dukkan_ms:.2f}, oturum;dur={oturum_ms:.2f}, "
+        f"render;dur={render_ms:.2f}, total;dur={toplam_ms:.2f}"
+    )
+    return yanit
+
+
+@app.route("/api/admin/siradaki-lot", methods=["GET"])
+@admin_required
+def admin_siradaki_lot_api():
+    """Sıradaki lot numarasını 1.5 sn zaman aşımı korumasıyla asenkron döner."""
+    t0 = time.perf_counter()
+    dukkan = dukkan_dogrula(request.args.get("dukkan", "diger"))
+    siradaki_lot = 1
+    zaman_asimi = _gevent.Timeout(1.5, False) if _gevent is not None else None
+    if zaman_asimi is not None:
+        zaman_asimi.start()
     try:
+        if not IS_SQLITE:
+            db.session.execute(text("SET LOCAL lock_timeout = '1000ms'"))
+            db.session.execute(text("SET LOCAL statement_timeout = '1200ms'"))
         en_yuksek_lot = (
             db.session.query(func.max(Urun.lot_no))
             .filter(Urun.dukkan_kodu == dukkan, Urun.silindi_mi.is_(False))
             .scalar()
         )
-        siradaki_lot = (en_yuksek_lot + 1) if en_yuksek_lot else 1
-    except Exception:
+        siradaki_lot = (int(en_yuksek_lot) + 1) if en_yuksek_lot else 1
+    except BaseException as hata:
+        try:
+            db.session.rollback()
+        except Exception:
+            pass
+        print(f"[ADMIN_PERF] siradaki-lot yedek=1 ({dukkan}): {hata}", flush=True)
         siradaki_lot = 1
-    return render_template("admin.html", siradaki_lot=siradaki_lot, secili_dukkan=dukkan, dukkanlar=DUKKANLAR)
+    finally:
+        if zaman_asimi is not None:
+            zaman_asimi.cancel()
+        try:
+            db.session.remove()
+        except Exception:
+            pass
+    sure_ms = (time.perf_counter() - t0) * 1000.0
+    return jsonify({
+        "success": True,
+        "dukkan": dukkan,
+        "siradaki_lot": siradaki_lot,
+        "sure_ms": round(sure_ms, 2),
+    })
 
 
 _YEDEK_GIZLI_ALANLAR = {"sifre_hash", "sifre", "otp_code", "dogrulama_kodu"}
@@ -205,7 +281,9 @@ def _yedek_deger(deger):
 def _model_yedek_satirlari(model, sorgu=None):
     satirlar = []
     kayitlar = sorgu.all() if sorgu is not None else model.query.all()
-    for kayit in kayitlar:
+    for idx_y, kayit in enumerate(kayitlar):
+        if idx_y and idx_y % 50 == 0:
+            gevent_nefes_al()
         satir = {}
         for kolon in model.__table__.columns:
             if kolon.name in _YEDEK_GIZLI_ALANLAR:
@@ -460,13 +538,18 @@ def durum_getir():
     dukkan = dukkan_dogrula(request.args.get("dukkan", "diger"))
     oda = odalar[dukkan]
     try:
+        if not IS_SQLITE:
+            db.session.execute(text("SET LOCAL lock_timeout = '1500ms'"))
+            db.session.execute(text("SET LOCAL statement_timeout = '3000ms'"))
         aktif_urun_obj = db.session.get(Urun, oda["aktif_urun_id"]) if oda["aktif_urun_id"] else None
         aktif_urun = aktif_urun_obj.to_dict() if (aktif_urun_obj and not aktif_urun_obj.silindi_mi) else None
+        gevent_nefes_al()
         urunler_db = (
             Urun.query.filter(Urun.dukkan_kodu == dukkan, Urun.silindi_mi.is_(False), Urun.durum != "Satıldı")
             .order_by(Urun.lot_no.asc()).limit(40).all()
         )
         urunler = [u.to_dict(hafif=True) for u in urunler_db]
+        gevent_nefes_al()
         tum_kullanicilar = Kullanici.query.filter(Kullanici.silindi_mi.is_(False)).order_by(Kullanici.id.desc()).limit(50).all()
         kullanici_tel_map = {k.id: (k.telefon or "-") for k in tum_kullanicilar}
         kullanici_adres_map = {k.id: (k.adres or "") for k in tum_kullanicilar}
@@ -483,10 +566,12 @@ def durum_getir():
             }
             for m in tum_kullanicilar
         ]
+        gevent_nefes_al()
         satilan_urunler = (
             Urun.query.filter(or_(Urun.durum == "Satıldı", Urun.durum == "satildi"), Urun.silindi_mi.is_(False))
             .order_by(Urun.id.desc()).limit(200).all()
         )
+        gevent_nefes_al()
         satis_anlari = {}
         try:
             if satilan_urunler and "satis_tarihi" in _urun_kolon_adlari():
@@ -505,7 +590,9 @@ def durum_getir():
                 kullanici_tel_map[kisi.id] = kisi.telefon or "-"
                 kullanici_adres_map[kisi.id] = kisi.adres or ""
         gruplanmis_dosyalar = {}
-        for u in satilan_urunler:
+        for idx_s, u in enumerate(satilan_urunler):
+            if idx_s and idx_s % 25 == 0:
+                gevent_nefes_al()
             m_adi = (u.kazanan_adi or "").strip()
             if not m_adi or m_adi.lower() in ["yok", "none", "-", ""]:
                 continue
@@ -541,8 +628,11 @@ def durum_getir():
         muzikler = [m.url for m in Muzik.query.limit(20).all()]
         from lojistik_sevkiyat import lojistik_dosya_ozeti
 
+        gevent_nefes_al()
         dosya_listesi = []
-        for grup in gruplanmis_dosyalar.values():
+        for idx_g, grup in enumerate(gruplanmis_dosyalar.values()):
+            if idx_g and idx_g % 15 == 0:
+                gevent_nefes_al()
             anlar = grup.pop("_anlar", [])
             grup["lojistik"] = lojistik_dosya_ozeti(
                 grup.get("musteri_id"), grup.get("musteri_adi"), anlar,
@@ -550,11 +640,19 @@ def durum_getir():
                 grup.get("telefon") or "", kullanici_adres_map.get(grup.get("musteri_id")) or "",
             )
             dosya_listesi.append(grup)
+        satilan_hafif = []
+        for idx_sh, u in enumerate(satilan_urunler):
+            if idx_sh and idx_sh % 25 == 0:
+                gevent_nefes_al()
+            satilan_hafif.append(u.to_dict(hafif=True))
+        _oturumu_kapat = db.session.remove
+        _oturumu_kapat()
+        gevent_nefes_al()
         return jsonify({
             "dukkan": dukkan, "durum": oda["durum"]["durum"], "sure_bitis": oda["durum"]["sure_bitis"],
             "pey": oda["durum"]["pey"], "kazanan": oda["durum"]["kazanan"], "kazanan_id": oda["durum"].get("kazanan_id"),
             "aktif_urun": aktif_urun, "urunler": urunler, "musteriler": musteriler,
-            "satilan_urunler": [u.to_dict(hafif=True) for u in satilan_urunler],
+            "satilan_urunler": satilan_hafif,
             "gruplanmis_dosyalar": dosya_listesi, "on_teklifler": on_teklifler, "muzik_listesi": muzikler,
             "otonom_aktif": dukkan_otonom_mu(dukkan), "canli": dukkan_canli_mi(dukkan),
             "otonom_hata": (dukkan_kalici_durum.oku(dukkan).get("son_hata") or "") if dukkan_kalici_durum is not None else "",
@@ -1301,6 +1399,8 @@ def cop_kutusunu_kalici_bosalt():
         urunler = Urun.query.filter(Urun.silindi_mi.is_(True)).all()
         adet = 0
         for urun in urunler:
+            if adet and adet % 20 == 0:
+                gevent_nefes_al()
             dukkan = urun.dukkan_kodu or "gumus"
             Teklif.query.filter_by(urun_id=urun.id).delete()
             OnTeklif.query.filter_by(urun_id=urun.id).delete()
@@ -1540,7 +1640,9 @@ def yeni_urunleri_getir():
         db.session.rollback()
         son_eklenenler = Urun.query.order_by(Urun.id.desc()).limit(YENI_URUN_HAVUZ).all()
     havuz = []
-    for urun in son_eklenenler:
+    for idx_yu, urun in enumerate(son_eklenenler):
+        if idx_yu and idx_yu % 25 == 0:
+            gevent_nefes_al()
         if len(havuz) >= YENI_URUN_HAVUZ:
             break
         try:

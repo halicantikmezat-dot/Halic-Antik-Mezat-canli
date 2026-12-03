@@ -23,6 +23,10 @@ from datetime import datetime, timezone
 
 import pyotp
 import requests
+try:
+    import gevent as _gevent
+except Exception:
+    _gevent = None
 from flask import (
     Flask,
     Response,
@@ -32,6 +36,15 @@ from flask import (
     session,
     url_for,
 )
+
+
+def gevent_nefes_al():
+    """Tek worker event loop'un uzun döngü ve sıkıştırmalarda kilitlenmesini önler."""
+    if _gevent is not None:
+        try:
+            _gevent.sleep(0)
+        except Exception:
+            pass
 from flask_socketio import SocketIO
 from flask_sqlalchemy import SQLAlchemy
 from gevent.lock import BoundedSemaphore
@@ -171,7 +184,9 @@ def _yaniti_gzip_sikistir(response):
         return response
     if not ham or len(ham) < 1024:
         return response
+    gevent_nefes_al()
     sikismis = gzip.compress(ham, compresslevel=6)
+    gevent_nefes_al()
     response.set_data(sikismis)
     response.headers["Content-Encoding"] = "gzip"
     response.headers["Content-Length"] = str(len(sikismis))
@@ -258,13 +273,24 @@ app.config["SESSION_COOKIE_HTTPONLY"] = True
 app.config["SESSION_COOKIE_SAMESITE"] = "Lax"
 app.config["SQLALCHEMY_DATABASE_URI"] = db_url
 app.config["SQLALCHEMY_TRACK_MODIFICATIONS"] = False
-app.config["SQLALCHEMY_ENGINE_OPTIONS"] = Config.SQLALCHEMY_ENGINE_OPTIONS
+_motor_secenekleri = dict(Config.SQLALCHEMY_ENGINE_OPTIONS or {})
+_motor_secenekleri["pool_timeout"] = 5
+_baglanti_arg = dict(_motor_secenekleri.get("connect_args") or {})
+if IS_SQLITE:
+    _baglanti_arg["timeout"] = 5
+else:
+    _baglanti_arg["connect_timeout"] = 5
+    _baglanti_arg["options"] = "-c lock_timeout=3000 -c statement_timeout=8000"
+_motor_secenekleri["connect_args"] = _baglanti_arg
+app.config["SQLALCHEMY_ENGINE_OPTIONS"] = _motor_secenekleri
 _havuz = app.config["SQLALCHEMY_ENGINE_OPTIONS"]
 print(
     "[BOOT] veritabani havuzu size="
     + str(_havuz.get("pool_size"))
     + " overflow="
-    + str(_havuz.get("max_overflow")),
+    + str(_havuz.get("max_overflow"))
+    + " pool_timeout="
+    + str(_havuz.get("pool_timeout")),
     flush=True,
 )
 
@@ -284,12 +310,12 @@ db.init_app(app)
 
 
 def _sqlite_baglanti_kilidini_ayarlar(dbapi_connection, _connection_record):
-    """Yerel dosyada yazıcılar birbirini 30 sn bekler. WAL okuma ile yazmayı ayırır."""
+    """Yerel dosyada kilit beklemesi 5 sn ile sınırlandırılır; WAL okuma ile yazmayı ayırır."""
     imlec = dbapi_connection.cursor()
     try:
         imlec.execute("PRAGMA journal_mode=WAL")
         imlec.execute("PRAGMA synchronous=NORMAL")
-        imlec.execute("PRAGMA busy_timeout=30000")
+        imlec.execute("PRAGMA busy_timeout=5000")
     finally:
         imlec.close()
 
@@ -299,7 +325,7 @@ if IS_SQLITE:
 
     with app.app_context():
         event.listen(db.engine, "connect", _sqlite_baglanti_kilidini_ayarlar)
-    print("[BOOT] sqlite WAL ve 30sn kilit beklemesi acik", flush=True)
+    print("[BOOT] sqlite WAL ve 5sn kilit beklemesi acik", flush=True)
 
 try:
     import diger_canli_sahne as _kumbara_deposu

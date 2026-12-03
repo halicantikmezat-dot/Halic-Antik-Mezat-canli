@@ -1066,8 +1066,63 @@
 <script>
 window.__ADMIN_CONFIG__ = {
     sunucuDukkanlar: {{ (dukkanlar or {}) | tojson }},
-    seciliDukkan: {{ (secili_dukkan or 'diger') | tojson }}
+    seciliDukkan: {{ (secili_dukkan or 'diger') | tojson }},
+    oturumBilgisi: {{ (oturum_bilgisi or {'is_admin': true, 'admin_2fa_ok': true}) | tojson }}
 };
+(function () {
+    var sonIstekNo = 0;
+    function siradakiLotuCek(kod) {
+        var lotGirdi = document.getElementById("lot");
+        if (!lotGirdi || lotGirdi.dataset.elleDegisti === "1") return;
+        var hedef = String(kod || (document.getElementById("formDukkan") && document.getElementById("formDukkan").value) || window.__ADMIN_CONFIG__.seciliDukkan || "diger");
+        var istekNo = ++sonIstekNo;
+        var ctrl = typeof AbortController !== "undefined" ? new AbortController() : null;
+        var zamanlayici = ctrl ? setTimeout(function () { ctrl.abort(); }, 1500) : null;
+        fetch("/api/admin/siradaki-lot?dukkan=" + encodeURIComponent(hedef), {
+            credentials: "same-origin",
+            cache: "no-store",
+            signal: ctrl ? ctrl.signal : undefined
+        })
+            .then(function (r) { return r.ok ? r.json() : null; })
+            .then(function (veri) {
+                if (istekNo !== sonIstekNo || !veri || !veri.siradaki_lot) return;
+                if (lotGirdi.dataset.elleDegisti !== "1") {
+                    lotGirdi.value = veri.siradaki_lot;
+                }
+            })
+            .catch(function () {})
+            .finally(function () {
+                if (zamanlayici) clearTimeout(zamanlayici);
+            });
+    }
+    window.adminSiradakiLotuYenile = siradakiLotuCek;
+    document.addEventListener("DOMContentLoaded", function () {
+        var lotGirdi = document.getElementById("lot");
+        if (lotGirdi) {
+            lotGirdi.addEventListener("input", function () {
+                lotGirdi.dataset.elleDegisti = lotGirdi.value ? "1" : "0";
+            });
+        }
+        var ustSecici = document.getElementById("adminUstDukkanSecici");
+        if (ustSecici) {
+            ustSecici.addEventListener("change", function () {
+                if (lotGirdi) lotGirdi.dataset.elleDegisti = "0";
+                siradakiLotuCek(ustSecici.value);
+            });
+        }
+        var shopBar = document.getElementById("shopBar");
+        if (shopBar) {
+            shopBar.addEventListener("click", function (ev) {
+                var sekme = ev.target && ev.target.closest ? ev.target.closest(".shop-tab") : null;
+                if (!sekme || !sekme.id || sekme.id === "tab_yeni_urunler") return;
+                var kod = sekme.id.replace(/^tab_/, "");
+                if (lotGirdi) lotGirdi.dataset.elleDegisti = "0";
+                setTimeout(function () { siradakiLotuCek(kod); }, 0);
+            });
+        }
+        siradakiLotuCek(window.__ADMIN_CONFIG__.seciliDukkan);
+    });
+})();
 </script>
 <script src="/static/js/admin/01_admin_cekirdek_ve_dukkanlar.js?v={{ static_v or '20261203' }}"></script>
 <script src="/static/js/admin/02_reji_ve_yayin_havuzu.js?v={{ static_v or '20261203' }}"></script>
