@@ -141,23 +141,32 @@ def _ilk_canli_yayin_gomu():
 
 def _anasayfa_html_uret(dukkan):
     oda = odalar.get(dukkan) or {}
-    durum = oda.get("durum") or {}
-    ilk_sahne = {
-        "durum": durum.get("durum") or "Bekliyor",
-        "pey": durum.get("pey") or 0,
-        "kazanan": durum.get("kazanan") or "Yok",
-        "aktif_urun": None,
-    }
+    aktif_urun_dict = None
     try:
+        urun = None
         urun_id = oda.get("aktif_urun_id")
         if urun_id:
             urun = db.session.get(Urun, urun_id)
-            if urun and not urun.silindi_mi:
-                ilk_sahne["aktif_urun"] = urun.to_dict()
+            if urun and (urun.silindi_mi or (urun.durum or "") in ("Satıldı", "satildi", "Pasif")):
+                urun = None
+        if urun is None:
+            from moduller.yayin_koprusu.canli_rotalar import sahneye_siradaki_urunu_hazirla
+
+            urun = sahneye_siradaki_urunu_hazirla(dukkan)
+        if urun and not urun.silindi_mi:
+            aktif_urun_dict = urun.to_dict()
     except Exception:
         db.session.rollback()
     finally:
         db.session.remove()
+    oda = odalar.get(dukkan) or {}
+    durum = oda.get("durum") or {}
+    ilk_sahne = {
+        "durum": durum.get("durum") or "Bekliyor",
+        "pey": durum.get("pey") or (aktif_urun_dict.get("guncel_fiyat") if aktif_urun_dict else 0),
+        "kazanan": durum.get("kazanan") or (aktif_urun_dict.get("kazanan") if aktif_urun_dict else "Yok"),
+        "aktif_urun": aktif_urun_dict,
+    }
     return render_template(
         "index.html",
         secili_dukkan=dukkan,

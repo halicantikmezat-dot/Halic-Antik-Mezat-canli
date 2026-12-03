@@ -180,14 +180,14 @@
     </div>
     {% include 'kampanya_vitrin.html' ignore missing %}
     <div class="dukkan-serit-kutu" id="dukkanMenu">
-        <nav class="shop-nav-bar" id="shopNavBar" aria-label="Dükkanlar"></nav>
+        <nav class="shop-nav-bar" id="shopNavBar" aria-label="Dükkanlar">{% if dukkanlar is defined and dukkanlar %}{% for kod, bilgi in dukkanlar.items() %}<a class="shop-nav-btn{% if secili_dukkan is defined and kod == secili_dukkan %} active{% endif %}" href="/?dukkan={{ kod }}" data-dukkan="{{ kod }}" onclick="if (typeof dukkanDegistir === 'function') { event.preventDefault(); dukkanDegistir('{{ kod }}'); }">{{ bilgi.ad }}</a>{% endfor %}{% endif %}</nav>
     </div>
     <div id="menuPerde" class="menu-perde" hidden onclick="genelMenuAcKapa()"></div>
     <aside id="genelMenu" class="genel-menu" aria-label="Genel Menü">
         <button type="button" class="menu-oge" onclick="genelMenuAcKapa()" aria-label="Menüyü kapat">✕ Kapat</button>
         <div style="font-size:12px; margin-top:8px;">İzleyici: <b id="aktifKullaniciGosterge">Misafir</b></div>
         <h4>Dükkanlar</h4>
-        <div id="menuDukkanlar"></div>
+        <div id="menuDukkanlar">{% if dukkanlar is defined and dukkanlar %}{% for kod, bilgi in dukkanlar.items() %}<a class="{% if secili_dukkan is defined and kod == secili_dukkan %}active{% endif %}" href="/?dukkan={{ kod }}" data-dukkan="{{ kod }}" onclick="if (typeof dukkanDegistir === 'function') { event.preventDefault(); dukkanDegistir('{{ kod }}'); }">{{ bilgi.ad }}</a>{% endfor %}{% endif %}</div>
         <h4>Kullanıcı İşlemleri</h4>
         <button type="button" class="menu-oge pwa-indir-menu pwa-indir-tetik" id="pwaIndirMenu" onclick="menuIslem(pwaUygulamayiIndir)">📲 Uygulamayı İndir</button>
         <button type="button" class="menu-oge" id="btnBildirimMenu" hidden onclick="menuIslem(bildirimAboneliginiAc)">🔔 Bildirim Aç</button>

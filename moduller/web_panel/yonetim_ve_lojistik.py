@@ -28,6 +28,7 @@ from moduller.cekirdek import (
     basedir,
     db,
     dukkan_dogrula,
+    gevent_dongu_nefes,
     gevent_nefes_al,
     kategori_ad_temizle,
     medyayi_kaydet,
@@ -506,14 +507,51 @@ def kurumsal_bilgiler_kaydet_api():
     return jsonify(cevap)
 
 
+_URUN_HAVUZ_INDEKS_HAZIR = False
+
+
+def _urun_havuzu_indeksi_garantile():
+    global _URUN_HAVUZ_INDEKS_HAZIR
+    if _URUN_HAVUZ_INDEKS_HAZIR:
+        return
+    _URUN_HAVUZ_INDEKS_HAZIR = True
+    try:
+        db.session.execute(
+            text(
+                "CREATE INDEX IF NOT EXISTS idx_urun_dukkan_aktif_lot "
+                "ON urun (dukkan_kodu, silindi_mi, durum, lot_no)"
+            )
+        )
+        db.session.commit()
+    except Exception:
+        db.session.rollback()
+
+
 @app.route("/admin/urun-ara", methods=["GET"])
 @admin_required
 def admin_urun_ara_api():
     try:
+        _urun_havuzu_indeksi_garantile()
+        if not IS_SQLITE:
+            db.session.execute(text("SET LOCAL lock_timeout = '1500ms'"))
+            db.session.execute(text("SET LOCAL statement_timeout = '3000ms'"))
         dukkan = dukkan_dogrula(request.args.get("dukkan", "gumus"))
         arama = (request.args.get("arama") or "").strip()
         kategori = (request.args.get("kategori") or "").strip()
-        sorgu = Urun.query.filter(Urun.dukkan_kodu == dukkan, Urun.durum != "Satıldı", Urun.silindi_mi.is_(False))
+        try:
+            limit = max(1, min(100, int(request.args.get("limit", 100) or 100)))
+        except (TypeError, ValueError):
+            limit = 100
+        try:
+            sayfa = max(1, int(request.args.get("sayfa", 1) or 1))
+        except (TypeError, ValueError):
+            sayfa = 1
+        offset = (sayfa - 1) * limit
+        sorgu = Urun.query.filter(
+            Urun.dukkan_kodu == dukkan,
+            or_(Urun.silindi_mi.is_(False), Urun.silindi_mi.is_(None)),
+            or_(Urun.durum.is_(None), ~Urun.durum.in_(("Satıldı", "satildi"))),
+        )
         if kategori and kategori != "Tüm Kategoriler":
             sorgu = sorgu.filter(or_(Urun.kategori == kategori, Urun.kategori.ilike(f"%{kategori}%")))
         if arama:
@@ -521,9 +559,21 @@ def admin_urun_ara_api():
                 sorgu = sorgu.filter(or_(Urun.lot_no == int(arama), Urun.urun_adi.ilike(f"%{arama}%")))
             else:
                 sorgu = sorgu.filter(Urun.urun_adi.ilike(f"%{arama}%"))
-        urunler = sorgu.order_by(Urun.lot_no.asc()).limit(50).all()
-        return jsonify({"success": True, "dukkan": dukkan, "urunler": [u.to_dict(hafif=False) for u in urunler]})
+        urunler = sorgu.order_by(Urun.lot_no.asc(), Urun.id.asc()).offset(offset).limit(limit).all()
+        gevent_nefes_al()
+        cikti = []
+        for idx_u, u in enumerate(urunler, 1):
+            gevent_dongu_nefes(idx_u, 50)
+            cikti.append(u.to_dict(hafif=False))
+        return jsonify({
+            "success": True,
+            "dukkan": dukkan,
+            "sayfa": sayfa,
+            "limit": limit,
+            "urunler": cikti,
+        })
     except Exception as e:
+        db.session.rollback()
         print(f"[VITRIN_API] katalog listeleme hatasi: {e}", flush=True)
         return jsonify({"success": False, "urunler": [], "hata": "Ürünler yüklenemedi."}), 200
     finally:
@@ -1399,7 +1449,8 @@ def cop_kutusunu_kalici_bosalt():
         urunler = Urun.query.filter(Urun.silindi_mi.is_(True)).all()
         adet = 0
         for urun in urunler:
-            if adet and adet % 20 == 0:
+            if adet and adet % 50 == 0:
+                db.session.commit()
                 gevent_nefes_al()
             dukkan = urun.dukkan_kodu or "gumus"
             Teklif.query.filter_by(urun_id=urun.id).delete()
@@ -1944,13 +1995,23 @@ def excel_indir():
         import pandas as pd
 
         satilanlar = Urun.query.filter(Urun.durum == "Satıldı", Urun.silindi_mi.is_(False)).all()
+        gevent_nefes_al()
         musteriler = Kullanici.query.filter(Kullanici.silindi_mi.is_(False)).all()
+        gevent_nefes_al()
         output = io.BytesIO()
         with pd.ExcelWriter(output, engine="openpyxl") as writer:
             if satilanlar:
-                pd.DataFrame([{"Dükkan": s.dukkan_kodu, "Lot No": s.lot_no, "Ürün Adı": s.urun_adi, "Satış Fiyatı (TL)": s.guncel_fiyat, "Alan Müşteri": s.kazanan_adi} for s in satilanlar]).to_excel(writer, sheet_name="Satilan_Urunler", index=False)
+                satis_satirlari = []
+                for idx_s, s in enumerate(satilanlar, 1):
+                    gevent_dongu_nefes(idx_s, 50)
+                    satis_satirlari.append({"Dükkan": s.dukkan_kodu, "Lot No": s.lot_no, "Ürün Adı": s.urun_adi, "Satış Fiyatı (TL)": s.guncel_fiyat, "Alan Müşteri": s.kazanan_adi})
+                pd.DataFrame(satis_satirlari).to_excel(writer, sheet_name="Satilan_Urunler", index=False)
             if musteriler:
-                pd.DataFrame([{"Ad Soyad": getattr(m, "ad_soyad", "-"), "Telefon": getattr(m, "telefon", "-"), "E-posta": getattr(m, "email", "-"), "Adres": getattr(m, "adres", "-"), "Durum": getattr(m, "durum", "-")} for m in musteriler]).to_excel(writer, sheet_name="Musteriler", index=False)
+                musteri_satirlari = []
+                for idx_m, m in enumerate(musteriler, 1):
+                    gevent_dongu_nefes(idx_m, 50)
+                    musteri_satirlari.append({"Ad Soyad": getattr(m, "ad_soyad", "-"), "Telefon": getattr(m, "telefon", "-"), "E-posta": getattr(m, "email", "-"), "Adres": getattr(m, "adres", "-"), "Durum": getattr(m, "durum", "-")})
+                pd.DataFrame(musteri_satirlari).to_excel(writer, sheet_name="Musteriler", index=False)
         output.seek(0)
         return send_file(output, as_attachment=True, download_name=f"mezat_raporu_{suan_utc().strftime('%Y%m%d_%H%M%S')}.xlsx", mimetype="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
     except Exception as e:

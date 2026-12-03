@@ -162,11 +162,75 @@ def api_dukkanlar():
         _oturumu_birak()
 
 
+def sahneye_siradaki_urunu_hazirla(dukkan):
+    """Sahne boşsa o dükkandaki sıradaki aktif ürünü (sayacı tetiklemeden) sahneye alır."""
+    dukkan = dukkan_dogrula(dukkan)
+    oda = odalar.get(dukkan)
+    if not oda:
+        return None
+    mevcut_id = oda.get("aktif_urun_id")
+    if mevcut_id:
+        mevcut = db.session.get(Urun, mevcut_id)
+        if mevcut and not mevcut.silindi_mi and (mevcut.durum or "") not in ("Satıldı", "satildi", "Pasif"):
+            return mevcut
+    if oda.get("sayac_aktif"):
+        return None
+    kilit = oda_kilitleri.get(dukkan)
+    if kilit is None:
+        return None
+    with kilit:
+        mevcut_id = oda.get("aktif_urun_id")
+        if mevcut_id:
+            mevcut = db.session.get(Urun, mevcut_id)
+            if mevcut and not mevcut.silindi_mi and (mevcut.durum or "") not in ("Satıldı", "satildi", "Pasif"):
+                return mevcut
+        if oda.get("sayac_aktif"):
+            return None
+        adaylar = (
+            Urun.query.filter(
+                Urun.dukkan_kodu == dukkan,
+                or_(Urun.silindi_mi.is_(False), Urun.silindi_mi.is_(None)),
+                or_(Urun.durum.is_(None), ~Urun.durum.in_(("Satıldı", "satildi", "Pasif"))),
+            )
+            .order_by(Urun.lot_no.asc(), Urun.id.asc())
+            .limit(10)
+            .all()
+        )
+        secilen = None
+        for aday in adaylar:
+            uygun, _ = stok_satisa_uygun_mu(aday)
+            if uygun:
+                secilen = aday
+                break
+        if secilen is None and adaylar:
+            secilen = adaylar[0]
+        if secilen is None:
+            return None
+        acilis = float(secilen.acilis_fiyati or 0.0)
+        guncel = float(secilen.guncel_fiyat if secilen.guncel_fiyat is not None else acilis)
+        if guncel <= 0 and acilis > 0:
+            guncel = acilis
+        oda["aktif_urun_id"] = secilen.id
+        oda["durum"] = {
+            "durum": "Bekliyor",
+            "sure_bitis": 0,
+            "pey": guncel,
+            "kazanan": secilen.kazanan_adi or "Yok",
+            "kazanan_id": secilen.kazanan_id,
+        }
+        return secilen
+
+
 @bp.route("/canli-durum", methods=["GET"])
 def canli_durum():
     dukkan = dukkan_dogrula(request.args.get("dukkan", "diger"))
     try:
         oda = odalar.get(dukkan) or {}
+        if not oda.get("aktif_urun_id"):
+            try:
+                sahneye_siradaki_urunu_hazirla(dukkan)
+            except Exception:
+                db.session.rollback()
         if oda.get("otonom_aktif") and not oda.get("aktif_urun_id") and not _otonom_dongu_calisiyor.get(dukkan):
             try:
                 _otonom_donguyu_garantile(dukkan)
@@ -176,6 +240,7 @@ def canli_durum():
         aktif_urun_obj = paket.get("aktif_urun")
         return jsonify({
             "dukkan": dukkan,
+            "dukkanlar": [{"kod": k, "ad": v.get("ad", k)} for k, v in DUKKANLAR.items()],
             "durum": paket.get("durum"),
             "sure_bitis": (odalar.get(dukkan) or {}).get("durum", {}).get("sure_bitis"),
             "pey": paket.get("pey"),

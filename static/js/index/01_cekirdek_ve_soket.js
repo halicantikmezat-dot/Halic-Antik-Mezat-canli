@@ -244,9 +244,12 @@
 
     async function dukkanMenuYukle() {
         try {
-            const res = await fetch('/api/dukkanlar');
+            const res = await fetch('/api/dukkanlar', { cache: 'no-store' });
+            if (!res.ok) return;
             const data = await res.json();
-            dukkanlar = data.dukkanlar || {};
+            const gelen = (data && data.dukkanlar) ? data.dukkanlar : {};
+            if (!Object.keys(gelen).length) return;
+            dukkanlar = gelen;
 
             const navBar = document.getElementById('menuDukkanlar');
             const serit = document.getElementById('shopNavBar');

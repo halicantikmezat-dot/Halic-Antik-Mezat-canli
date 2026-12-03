@@ -729,7 +729,11 @@
         let mevcutUrun = (tumArsivUrunleri || []).find(u => String(u.id) === String(urunId) || String(u.lot) === String(urunId));
         if (mevcutUrun) return formDoldurVeAc(mevcutUrun);
 
-        fetch(`/admin/urun-ara?dukkan=${seciliDukkan}&arama=`)
+        fetch(`/admin/urun-ara?dukkan=${encodeURIComponent(seciliDukkan || 'gumus')}&arama=&limit=100`, {
+            credentials: 'same-origin',
+            cache: 'no-store',
+            headers: { 'Accept': 'application/json' }
+        })
         .then(r => r.json())
         .then(res => {
             let urunler = res.urunler || [];

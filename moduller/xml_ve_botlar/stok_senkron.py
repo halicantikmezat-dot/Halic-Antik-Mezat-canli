@@ -17,6 +17,8 @@ from moduller.cekirdek import (
     admin_required,
     app,
     db,
+    gevent_dongu_nefes,
+    gevent_nefes_al,
     kategori_ad_temizle,
     odalar,
     socketio,
@@ -120,14 +122,19 @@ def xml_hemen_al_bosluklarini_doldur():
         Urun.acilis_fiyati > 0,
         or_(Urun.silindi_mi.is_(False), Urun.silindi_mi.is_(None)),
     ).all()
-    doldu = False
-    for urun in kayitlar:
+    doldu = 0
+    for idx, urun in enumerate(kayitlar, 1):
+        gevent_dongu_nefes(idx, 50)
         if (urun.durum or "") in ("Satıldı", "satildi", "Pasif"):
             continue
         urun.hemen_al_fiyati = _xml_hemen_al_fiyati(urun.acilis_fiyati)
-        doldu = True
-    if doldu:
+        doldu += 1
+        if doldu % 50 == 0:
+            db.session.commit()
+            gevent_nefes_al()
+    if doldu % 50 != 0:
         db.session.commit()
+        gevent_nefes_al()
 
 
 def _stok_onbellek_anahtari(ad, url=""):
@@ -171,19 +178,24 @@ def _onbellek_stok_yaz(ad, adet, url=""):
 def _onbellege_yukle(url, zaman, harita):
     global XML_STOK_CACHE
     url_k = str(url or "").strip()
+    yeni_girdiler = {}
+    for idx, paket in enumerate(harita.values(), 1):
+        gevent_dongu_nefes(idx, 50)
+        anahtar = _stok_onbellek_anahtari(paket.get("ad") or paket.get("anahtar"), url_k)
+        if anahtar:
+            yeni_girdiler[anahtar] = paket
     _XML_STOK_CACHE_KILIT.acquire()
     try:
-        kalan = {a: k for a, k in XML_STOK_CACHE.items() if not str(a).startswith(url_k + "\n")}
-        for paket in harita.values():
-            anahtar = _stok_onbellek_anahtari(paket.get("ad") or paket.get("anahtar"), url_k)
-            if anahtar:
-                kalan[anahtar] = paket
+        onek = url_k + "\n"
+        kalan = {a: k for a, k in XML_STOK_CACHE.items() if not str(a).startswith(onek)}
+        kalan.update(yeni_girdiler)
         XML_STOK_CACHE = kalan
         XML_STOK_CACHE_META["url"] = url_k
         XML_STOK_CACHE_META["zaman"] = zaman
         XML_STOK_CACHE_META["hazir"] = True
     finally:
         _XML_STOK_CACHE_KILIT.release()
+    gevent_nefes_al()
 
 
 def stok_satisa_uygun_mu(urun, haric_musteri_id=None):
@@ -230,7 +242,8 @@ def _xml_stok_kayitlarini_oku(ham):
     except Exception:
         kok = None
     if kok is not None:
-        for eleman in kok.iter():
+        for idx_k, eleman in enumerate(kok.iter(), 1):
+            gevent_dongu_nefes(idx_k, 50)
             if _xml_yerel_ad(eleman.tag) not in _XML_URUN_ETIKETLERI:
                 continue
             if any(_xml_yerel_ad(cocuk.tag) in _XML_URUN_ETIKETLERI for cocuk in list(eleman)):
@@ -238,13 +251,15 @@ def _xml_stok_kayitlarini_oku(ham):
             elemanlar.append(eleman)
     if not elemanlar:
         parcalar = re.findall(r"<(?:item|urun|product|entry|offer)\b[\s\S]*?</(?:item|urun|product|entry|offer)>", metin or "", flags=re.IGNORECASE)
-        for blok in parcalar:
+        for idx_b, blok in enumerate(parcalar, 1):
+            gevent_dongu_nefes(idx_b, 50)
             try:
                 elemanlar.append(ET.fromstring(blok))
             except Exception:
                 continue
     kayitlar = []
-    for eleman in elemanlar:
+    for idx_e, eleman in enumerate(elemanlar, 1):
+        gevent_dongu_nefes(idx_e, 50)
         paket = _xml_bloktan_urun(eleman, kurallar)
         if not paket:
             continue
@@ -298,15 +313,22 @@ def _xml_stok_veritabanina_uygula(url, harita):
     hedef_url = (url or "").strip()[:500]
     kar_orani = _xml_kar_orani(hedef_url)
     xml_urunler = Urun.query.filter(Urun.kaynak_tipi == "xml", Urun.xml_kaynak_url == hedef_url).all()
+    gevent_nefes_al()
     indeks = {}
-    for urun in xml_urunler:
+    for idx_i, urun in enumerate(xml_urunler, 1):
+        gevent_dongu_nefes(idx_i, 50)
         indeks.setdefault(_xml_metin_sade(urun.urun_adi), []).append(urun)
     on_teklif_idler = {satir[0] for satir in db.session.query(OnTeklif.urun_id).distinct() if satir[0]}
+    gevent_nefes_al()
     manuel_adlar = set()
-    for ad_metin, dukkan_kodu in db.session.query(Urun.urun_adi, Urun.dukkan_kodu).filter(
-        or_(Urun.kaynak_tipi.is_(None), Urun.kaynak_tipi != "xml"),
-        or_(Urun.silindi_mi.is_(False), Urun.silindi_mi.is_(None)),
+    for idx_m, (ad_metin, dukkan_kodu) in enumerate(
+        db.session.query(Urun.urun_adi, Urun.dukkan_kodu).filter(
+            or_(Urun.kaynak_tipi.is_(None), Urun.kaynak_tipi != "xml"),
+            or_(Urun.silindi_mi.is_(False), Urun.silindi_mi.is_(None)),
+        ),
+        1,
     ):
+        gevent_dongu_nefes(idx_m, 50)
         manuel_adlar.add((_xml_metin_sade(ad_metin), dukkan_kodu or "gumus"))
     lot_sayaclari = {}
     islem = 0
@@ -321,11 +343,12 @@ def _xml_stok_veritabanina_uygula(url, harita):
     def kaydet():
         nonlocal islem
         islem += 1
-        if islem % 25 == 0:
+        if islem % 50 == 0:
             db.session.commit()
-            socketio.sleep(0)
+            gevent_nefes_al()
 
-    for paket in harita.values():
+    for idx_p, paket in enumerate(harita.values(), 1):
+        gevent_dongu_nefes(idx_p, 50)
         try:
             ad = _xml_etiket_temizle(paket.get("ad"))[:200]
             anahtar = paket.get("anahtar")
@@ -397,7 +420,8 @@ def _xml_stok_veritabanina_uygula(url, harita):
             db.session.rollback()
             print(f"XML stok satırı atlandı: {hata}")
 
-    for urun in xml_urunler:
+    for idx_u, urun in enumerate(xml_urunler, 1):
+        gevent_dongu_nefes(idx_u, 50)
         try:
             if (urun.dukkan_kodu or "") in _XML_OTOMATIK_HARIC:
                 continue
@@ -415,6 +439,7 @@ def _xml_stok_veritabanina_uygula(url, harita):
             db.session.rollback()
             print(f"XML stok düşümü atlandı: {hata}")
     db.session.commit()
+    gevent_nefes_al()
 
 
 def _xml_kota_kalan_saniye(kaynak):
@@ -580,17 +605,24 @@ def xml_stok_senkron_calistir(yalniz_id=None, zorla=False):
                         if zorla and kalan:
                             kaynak["kota_bitis"] = 0
                         _oturumu_birak()
-                        ham = _xml_kaynagi_indir(url)
+                        gevent_nefes_al()
+                        ham = _xml_ayri_is(lambda: _xml_kaynagi_indir(url), 45)
+                        gevent_nefes_al()
                         if not _xml_govde_urun_icerir(ham):
                             raise ValueError("İndirilen gövdede ürün kaydı yok.")
-                        kayitlar = _xml_ayri_is(lambda: _xml_stok_kayitlarini_oku(ham), 180)
+                        kayitlar = _xml_ayri_is(lambda: _xml_stok_kayitlarini_oku(ham), 60)
+                        gevent_nefes_al()
                         if not kayitlar:
                             raise ValueError("XML indirildi ama ürün satırı ayıklanamadı.")
-                        harita = {p["anahtar"]: p for p in kayitlar if p.get("anahtar")}
+                        harita = {}
+                        for idx_h, p in enumerate(kayitlar, 1):
+                            gevent_dongu_nefes(idx_h, 50)
+                            if p.get("anahtar"):
+                                harita[p["anahtar"]] = p
                         if not harita:
                             raise ValueError("XML ürün adları ayıklanamadı.")
                         zaman = _stok_zaman_metni()
-                        ozet = _xml_govde_ozeti(ham)
+                        ozet = _xml_ayri_is(lambda: _xml_govde_ozeti(ham), 15)
                         _onbellege_yukle(url, zaman, harita)
                         if not zorla and _XML_STOK_GOVDE_OZET.get(url) == ozet:
                             kaynak["son_senkron"] = zaman
@@ -758,7 +790,8 @@ def manuel_kar_api():
             if not satirlar:
                 return jsonify({"success": False, "mesaj": "Geri alınacak fiyat kaydı yok."})
             donen = 0
-            for kayit in satirlar:
+            for idx_g, kayit in enumerate(satirlar, 1):
+                gevent_dongu_nefes(idx_g, 50)
                 if not isinstance(kayit, dict):
                     continue
                 try:
@@ -771,6 +804,9 @@ def manuel_kar_api():
                 urun.guncel_fiyat = float(kayit.get("guncel") or 0)
                 urun.hemen_al_fiyati = float(kayit.get("hemen_al") or 0)
                 donen += 1
+                if donen % 50 == 0:
+                    db.session.commit()
+                    gevent_nefes_al()
             _ayar_yaz(_MANUEL_FIYAT_YEDEK, "")
             db.session.commit()
             return jsonify({"success": True, "mesaj": f"Son fiyat artışı geri alındı. {donen} manuel ürün eski fiyatına döndü."})
@@ -782,7 +818,8 @@ def manuel_kar_api():
         on_teklif_idler = {s[0] for s in db.session.query(OnTeklif.urun_id).distinct() if s[0]}
         urunler = Urun.query.filter(Urun.kaynak_tipi == "manuel", or_(Urun.silindi_mi.is_(False), Urun.silindi_mi.is_(None))).all()
         yedek, uygulanan, atlanan = [], 0, 0
-        for urun in urunler:
+        for idx_mk, urun in enumerate(urunler, 1):
+            gevent_dongu_nefes(idx_mk, 50)
             if (urun.durum or "") in ("Satıldı", "satildi", "Pasif"):
                 continue
             if _stok_senkron_dokunulmaz(urun, on_teklif_idler):
@@ -798,6 +835,9 @@ def manuel_kar_api():
             urun.guncel_fiyat = _manuel_fiyata_oran(guncel, carpan)
             urun.hemen_al_fiyati = _manuel_fiyata_oran(hemen, carpan) if hemen > 0 else _xml_hemen_al_fiyati(urun.acilis_fiyati)
             uygulanan += 1
+            if uygulanan % 50 == 0:
+                db.session.commit()
+                gevent_nefes_al()
         if not yedek:
             return jsonify({"success": False, "mesaj": "Fiyat uygulanacak manuel ürün yok. XML ürünlerine dokunulmadı."})
         _ayar_yaz(_MANUEL_FIYAT_YEDEK, json.dumps({"oran": oran, "zaman": _stok_zaman_metni(), "urunler": yedek}, ensure_ascii=False))

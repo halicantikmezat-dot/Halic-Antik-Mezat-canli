@@ -1967,45 +1967,95 @@
         }
     });
 
-    function adminUrunAra() {
+    let _adminAramaController = null;
+
+    function _adminHavuzEsc(metin) {
+        if (typeof htmlKacis === 'function') return htmlKacis(metin);
+        return String(metin === undefined || metin === null ? '' : metin)
+            .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+    }
+
+    function adminUrunAra(deneme) {
         clearTimeout(adminAramaTimer);
+        const gecikme = deneme ? 350 : 200;
         adminAramaTimer = setTimeout(() => {
-            const arama = (document.getElementById('adminAramaInput').value || '').trim();
-            const seciliKategori = (document.getElementById('kategoriFiltre').value || '').trim();
+            const aramaEl = document.getElementById('adminAramaInput');
+            const katEl = document.getElementById('kategoriFiltre');
             const liste = document.getElementById('urunlerArsivListesi');
+            if (!liste) return;
+
+            const arama = aramaEl ? (aramaEl.value || '').trim() : '';
+            const seciliKategori = katEl ? (katEl.value || '').trim() : '';
+            const aktifKod = encodeURIComponent(seciliDukkan || 'gumus');
+
+            if (_adminAramaController) {
+                try { _adminAramaController.abort(); } catch (e) {}
+            }
+            _adminAramaController = (typeof AbortController !== 'undefined') ? new AbortController() : null;
+            const sinyal = _adminAramaController ? _adminAramaController.signal : undefined;
 
             liste.innerHTML = '<div style="color: #94a3b8; font-size: 12px; padding: 6px;">Aranıyor...</div>';
 
-            fetch(`/admin/urun-ara?dukkan=${seciliDukkan}&arama=${encodeURIComponent(arama)}&kategori=${encodeURIComponent(seciliKategori)}`)
-                .then(res => res.json())
+            const url = `/admin/urun-ara?dukkan=${aktifKod}&arama=${encodeURIComponent(arama)}&kategori=${encodeURIComponent(seciliKategori)}&limit=100`;
+            fetch(url, {
+                credentials: 'same-origin',
+                cache: 'no-store',
+                headers: { 'Accept': 'application/json' },
+                signal: sinyal
+            })
+                .then(async res => {
+                    const icerikTipi = (res.headers && res.headers.get('content-type')) || '';
+                    if (res.status === 401 || res.status === 403 || res.redirected || icerikTipi.indexOf('application/json') === -1) {
+                        throw new Error(res.status === 401 || res.status === 403 ? 'Oturum süresi doldu, sayfayı yenileyin.' : `Sunucu geçersiz yanıt döndü (HTTP ${res.status}).`);
+                    }
+                    const data = await res.json();
+                    if (!res.ok) {
+                        throw new Error((data && (data.hata || data.mesaj)) || `HTTP ${res.status}`);
+                    }
+                    return data;
+                })
                 .then(data => {
                     liste.innerHTML = "";
-                    if (!data.urunler || data.urunler.length === 0) {
+                    if (!data || data.success === false) {
+                        const hataMetni = (data && (data.hata || data.mesaj)) || 'Ürünler yüklenemedi.';
+                        liste.innerHTML = `<div style="color: #f59e0b; font-size: 12px; padding: 6px;">${_adminHavuzEsc(hataMetni)}</div>`;
+                        tumArsivUrunleri = [];
+                        return;
+                    }
+                    const urunler = Array.isArray(data.urunler) ? data.urunler : [];
+                    if (urunler.length === 0) {
                         liste.innerHTML = '<div style="color: #94a3b8; font-size: 12px; padding: 6px;">Bu dükkanda ürün bulunamadı.</div>';
                         tumArsivUrunleri = [];
                         return;
                     }
-                    tumArsivUrunleri = data.urunler;
+                    tumArsivUrunleri = urunler;
 
-                    data.urunler.forEach(u => {
+                    urunler.forEach(u => {
                         let div = document.createElement('div');
                         div.className = 'item-row';
+                        const stokSayisi = (u.stok_adedi === undefined || u.stok_adedi === null) ? 1 : u.stok_adedi;
                         div.innerHTML = `
-                            <span><b>Lot #${u.lot}</b> - ${u.ad} (${u.fiyat} TL) <small style="color:#94a3b8;">[${u.kategori || 'Genel'}]</small> <small style="color:#86efac;">Stok: ${(u.stok_adedi === undefined || u.stok_adedi === null) ? 1 : u.stok_adedi} Adet</small></span>
+                            <span><b>Lot #${_adminHavuzEsc(u.lot)}</b> - ${_adminHavuzEsc(u.ad)} (${_adminHavuzEsc(u.fiyat)} TL) <small style="color:#94a3b8;">[${_adminHavuzEsc(u.kategori || 'Genel')}]</small> <small style="color:#86efac;">Stok: ${_adminHavuzEsc(stokSayisi)} Adet</small></span>
                             <div class="actions">
-                                <button class="btn btn-sm" style="background:#0284c7; color:#fff;" onclick="urunOnizleModalAc(${u.id})">👁️ Gör</button>
-                                <button class="btn btn-blue btn-sm" onclick="sahneyeAl(${u.id})">🎬 Sahneye Al</button>
-                                <button class="btn btn-yellow btn-sm" onclick="duzenleModalAc(${u.id})">✏️ Düzenle</button>
-                                <button class="btn btn-red btn-sm" onclick="urunSil(${u.id})">Sil</button>
+                                <button class="btn btn-sm" style="background:#0284c7; color:#fff;" onclick="urunOnizleModalAc(${Number(u.id)})">👁️ Gör</button>
+                                <button class="btn btn-blue btn-sm" onclick="sahneyeAl(${Number(u.id)})">🎬 Sahneye Al</button>
+                                <button class="btn btn-yellow btn-sm" onclick="duzenleModalAc(${Number(u.id)})">✏️ Düzenle</button>
+                                <button class="btn btn-red btn-sm" onclick="urunSil(${Number(u.id)})">Sil</button>
                             </div>
                         `;
                         liste.appendChild(div);
                     });
                 })
-                .catch(() => {
-                    liste.innerHTML = '<div style="color: #ef4444; font-size: 12px; padding: 6px;">Arama hatası!</div>';
+                .catch(err => {
+                    if (err && err.name === 'AbortError') return;
+                    if (!deneme) {
+                        adminUrunAra(1);
+                        return;
+                    }
+                    const mesaj = (err && err.message) ? err.message : 'Arama hatası!';
+                    liste.innerHTML = `<div style="color: #ef4444; font-size: 12px; padding: 6px;">${_adminHavuzEsc(mesaj)}</div>`;
                 });
-        }, 250);
+        }, gecikme);
     }
 
     function isVideoUrl(url) {

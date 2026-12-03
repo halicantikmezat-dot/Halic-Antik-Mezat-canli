@@ -45,6 +45,12 @@ def gevent_nefes_al():
             _gevent.sleep(0)
         except Exception:
             pass
+
+
+def gevent_dongu_nefes(indeks, adim=50):
+    """Uzun döngülerde her `adim` öğede bir event loop'a nefes aldırır."""
+    if indeks and adim > 0 and indeks % adim == 0:
+        gevent_nefes_al()
 from flask_socketio import SocketIO
 from flask_sqlalchemy import SQLAlchemy
 from gevent.lock import BoundedSemaphore
