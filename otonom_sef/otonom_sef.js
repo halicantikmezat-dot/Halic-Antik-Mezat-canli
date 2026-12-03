@@ -16,10 +16,7 @@ const HAVUZ_API_URL = (
   "https://hamidocanli.com"
 ).replace(/\/+$/, "");
 const ENTEGRASYON_TOKEN = (
-  process.env.ENTEGRASYON_TOKEN ||
-  process.env.MEZAT_API_KEY ||
-  process.env.VDS_SYNC_TOKEN ||
-  ""
+  process.env.ENTEGRASYON_TOKEN || process.env.WEBHOOK_SECRET || process.env.CANLI_WEBHOOK_SECRET || ""
 ).trim();
 const WEBHOOK_SECRET = (process.env.CANLI_WEBHOOK_SECRET || process.env.WEBHOOK_SECRET || "").trim();
 const AKTIF_DUKKAN = (process.env.OTONOM_SEF_DUKKAN || "diger").trim();
@@ -110,6 +107,9 @@ function webhookYorumGonder(platform, kullanici, mesaj) {
       timeout: 5000,
     },
     (res) => {
+      if (res.statusCode >= 400) {
+        console.error(`[OTONOM-SEF] Webhook hata kodu: ${res.statusCode} (${platform})`);
+      }
       res.resume();
     }
   );
