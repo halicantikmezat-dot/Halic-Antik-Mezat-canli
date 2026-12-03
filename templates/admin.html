@@ -2601,7 +2601,8 @@
 
     function kopruMedyasiGerekli() {
         const alan = restreamAlanlari();
-        return !!(alan.restream_rtmp_url && alan.restream_stream_key) || sosyalHavuzSecili();
+        const digerCanli = typeof iriunCanliMi === 'function' && iriunCanliMi();
+        return !!(alan.restream_rtmp_url && alan.restream_stream_key) || sosyalHavuzSecili() || digerCanli;
     }
 
     const SYH_DURUM = {
@@ -3627,7 +3628,7 @@
         const acik = iriunCanliMi();
         const alan = restreamAlanlari();
         const restreamHazir = !!(alan.restream_rtmp_url && alan.restream_stream_key);
-        const medyaGerekli = restreamHazir || sosyalHavuzSecili();
+        const medyaGerekli = kopruMedyasiGerekli();
         const imza = String(ayar.restream_imza || '');
         if (!acik) {
             iriunBeklemeyiDurdur();

@@ -371,6 +371,8 @@ def _yayin_hedefleri():
     for kayit in _oku():
         if not kayit.get("dahil"):
             continue
+        if _instagram_adresi(kayit.get("rtmp_url")):
+            continue
         hedef = _hedef_url(kayit)
         if hedef:
             hedefler.append({"id": kayit["id"], "hedef": hedef})
@@ -479,7 +481,15 @@ def liste():
     for kayit in hesaplar:
         durum = "pasif"
         hata = ""
-        if kayit.get("dahil") and yayin:
+        vds_yansisi = yayin and _instagram_adresi(kayit.get("rtmp_url"))
+        if vds_yansisi:
+            slot = slotlar.get("vds")
+            if slot is None or slot["durum"] == "pasif":
+                durum = "bekliyor"
+            else:
+                durum = slot["durum"] if slot["durum"] in ("bekliyor", "yayinda", "hata") else "bekliyor"
+                hata = slot["hata"] if durum == "hata" else ""
+        elif kayit.get("dahil") and yayin:
             slot = slotlar.get(kayit["id"])
             if slot is None or slot["durum"] == "pasif":
                 durum = "bekliyor"
@@ -1842,6 +1852,11 @@ def _kayit_temizle(ham):
         "stream_key": anahtar,
         "dahil": bool(ham.get("dahil")),
     }
+
+
+def _instagram_adresi(url):
+    adres = str(url or "").lower()
+    return "fbcdn.net" in adres or "instagram.com" in adres
 
 
 def _hedef_url(hesap):
