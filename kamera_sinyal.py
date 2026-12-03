@@ -64,9 +64,14 @@ def bagla(socketio, admin_mi):
         socketio.emit("kamera_buz", {"candidate": gelen.get("candidate"), "sid": request.sid}, room=hedef)
 
     @socketio.on("disconnect")
-    def kamera_kop():
+    def kamera_kop(*args):
         global _yayinci
-        sid = request.sid
+        sid = args[0] if args and isinstance(args[0], str) else ""
+        if not sid:
+            try:
+                sid = request.sid
+            except Exception:
+                sid = ""
         if sid and sid == _yayinci:
             _yayinci = ""
             socketio.emit("kamera_yayin_bitti", {"dukkan": _DUKKAN}, room=_DUKKAN)

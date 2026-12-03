@@ -264,23 +264,46 @@ def restream_anahtar_temizle(deger):
 
 
 def restream_url_ve_anahtar(url, anahtar):
-    """Restream adresi ve 1500 karaktere kadar anahtar."""
+    """Restream, VDS ve özel rtmp/rtmps yayın adresi ile yayın anahtarını çözer."""
     adres = str(url or "").strip()
     temiz_anahtar = restream_anahtar_temizle(anahtar)
-    if not adres:
+    if not adres or ".." in adres:
         return "", temiz_anahtar
     eslesme = re.fullmatch(
-        r"(rtmps?)://live\.restream\.io/live(?:/([^\s\"'\\]{4,1500}))?/?",
+        r"(rtmps?)://([a-z0-9.-]+(?::(\d{1,5}))?)(/[^\s\"'\\?#]*)?",
         adres,
         flags=re.IGNORECASE,
     )
     if not eslesme:
         return "", temiz_anahtar
     sema = "rtmps" if eslesme.group(1).lower() == "rtmps" else "rtmp"
-    yol_anahtar = restream_anahtar_temizle(eslesme.group(2) or "")
-    if not temiz_anahtar and yol_anahtar:
-        temiz_anahtar = yol_anahtar
-    return sema + "://live.restream.io/live", temiz_anahtar
+    host = eslesme.group(2).lower()
+    port_ham = eslesme.group(3)
+    if port_ham is not None:
+        port_sayi = int(port_ham)
+        if port_sayi < 1 or port_sayi > 65535:
+            return "", temiz_anahtar
+    yol = (eslesme.group(4) or "").rstrip("/")
+    restream_eslesme = re.fullmatch(
+        r"/live(?:/([^\s\"'\\]{4,1500}))?",
+        yol,
+        flags=re.IGNORECASE,
+    )
+    if host == "live.restream.io":
+        if not restream_eslesme:
+            return "", temiz_anahtar
+        yol_anahtar = restream_anahtar_temizle(restream_eslesme.group(1) or "")
+        if not temiz_anahtar and yol_anahtar:
+            temiz_anahtar = yol_anahtar
+        return f"{sema}://live.restream.io/live", temiz_anahtar
+    if not temiz_anahtar and yol:
+        parcalar = [p for p in yol.split("/") if p]
+        if len(parcalar) >= 2:
+            aday_anahtar = restream_anahtar_temizle(parcalar[-1])
+            if aday_anahtar:
+                temiz_anahtar = aday_anahtar
+                yol = "/" + "/".join(parcalar[:-1])
+    return f"{sema}://{host}{yol}", temiz_anahtar
 
 
 def restream_hedef(url, anahtar):

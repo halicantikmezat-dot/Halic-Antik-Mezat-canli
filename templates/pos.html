@@ -148,12 +148,12 @@
                 var ara = 0;
                 liste.forEach(function (u) { ara += Number(u.fiyat) || 0; });
                 sepet.ara_toplam = ara;
-                sepet.kdv_tutari = Math.round(ara * 0.20 * 100) / 100;
+                sepet.kdv_tutari = 0;
                 sepet.kargo_ucreti = ara > 0 ? 150 : 0;
                 sepet.kargo_destegi = 0;
                 sepet.kargo_destek_yuzde = 0;
                 sepet.kargo_destek_etiket = "Paylaşım ve beğeni kargo desteği (kargo bedeli)";
-                sepet.genel_toplam = Math.round((ara + sepet.kdv_tutari + sepet.kargo_ucreti) * 100) / 100;
+                sepet.genel_toplam = Math.round((ara + sepet.kargo_ucreti - (Number(sepet.kargo_destegi) || 0)) * 100) / 100;
             }
         }
 
@@ -170,7 +170,7 @@
             }
             document.getElementById("ozet").innerHTML =
                 "<div><span>Ara toplam</span><b>" + para(sepet.ara_toplam) + "</b></div>" +
-                "<div><span>KDV (%20)</span><b>" + para(sepet.kdv_tutari) + "</b></div>" +
+                "<div><span>KDV (Dahil)</span><b>" + para(sepet.kdv_tutari || 0) + "</b></div>" +
                 "<div><span>Kargo ücreti</span><b>" + para(sepet.kargo_ucreti) + "</b></div>" +
                 "<div><span>" + (sepet.kargo_destek_etiket || "Paylaşım ve beğeni kargo desteği (kargo bedeli)") + "</span><b>- " + para(sepet.kargo_destegi || 0) + "</b></div>" +
                 '<div class="genel"><span>Genel Toplam</span><span>' + para(sepet.genel_toplam) + "</span></div>";
@@ -181,7 +181,7 @@
         function sunucudanSepet() {
             var id = Number(sepet.musteri_id) || 0;
             var url = id > 0 ? "/sepet-getir/" + id : "/sepet-getir/0?ad=" + encodeURIComponent(sepet.ad || "");
-            return fetch(url, { cache: "no-store" })
+            return fetch(url, { cache: "no-store", credentials: "same-origin" })
                 .then(function (r) { return r.json(); })
                 .then(function (res) {
                     if (!res || !res.success || !Array.isArray(res.urunler) || !res.urunler.length) return;

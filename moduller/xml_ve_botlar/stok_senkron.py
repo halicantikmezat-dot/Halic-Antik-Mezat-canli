@@ -213,6 +213,7 @@ def stok_satis_sonrasi_dus(urun):
         adet = 1
     adet = 0 if adet <= 0 else adet - 1
     urun.stok_adedi = adet
+    urun.durum = "Aktif" if adet > 0 else "Satıldı"
     if (getattr(urun, "kaynak_tipi", None) or "manuel") == "xml":
         _onbellek_stok_yaz(urun.urun_adi, adet, getattr(urun, "xml_kaynak_url", "") or "")
 

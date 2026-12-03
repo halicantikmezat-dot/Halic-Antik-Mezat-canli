@@ -1,6 +1,8 @@
 """Canlı sahne, pey, 17 dükkan durumu, sohbet, ses ve Diğer sahne havuzu rotaları (`moduller/yayin_koprusu`)."""
 
+import hmac
 import os
+import re
 import time
 import traceback
 
@@ -11,8 +13,10 @@ from sqlalchemy import or_
 
 from moduller.cekirdek import (
     BOT_API_URL,
+    Config,
     DUKKANLAR,
     IS_SQLITE,
+    _entegrasyon_tokeni_gecerli,
     _oturumu_birak,
     _rate_limit_kontrol,
     admin_required,
@@ -64,6 +68,7 @@ from moduller.yayin_koprusu.mezat_motoru import (
     _gizli_pazarligi_kapat,
     _havuz_ham_satir,
     _havuz_kaynagini_dusur,
+    _havuz_odunc_pas,
     _kopru_kabul,
     _kumbara_capraz_kayitlari,
     _nabiz_dokun,
@@ -264,6 +269,67 @@ def tiktok_kopru_durdur():
     return jsonify({"success": True, "aktif": False, "mesaj": "TikTok köprüsü arka planda durduruluyor."})
 
 
+_TR_KUCUK_HARITA = str.maketrans("Iİ", "ıi")
+
+
+def _tr_kucuk(metin):
+    temiz = re.sub(r"\[.*?\]", "", str(metin or "")).strip()
+    temiz = " ".join(temiz.split())
+    return temiz.translate(_TR_KUCUK_HARITA).lower()
+
+
+def _tr_kullanici_bul(ham_ad):
+    hedef = _tr_kucuk(ham_ad)
+    if not hedef:
+        return None
+    duz = " ".join(re.sub(r"\[.*?\]", "", str(ham_ad or "")).split())
+    kayit = Kullanici.query.filter(
+        Kullanici.silindi_mi.is_(False),
+        Kullanici.ad_soyad == duz,
+    ).first()
+    if kayit is not None:
+        return kayit
+    for sat_id, sat_ad in db.session.query(Kullanici.id, Kullanici.ad_soyad).filter(
+        Kullanici.silindi_mi.is_(False)
+    ).all():
+        if _tr_kucuk(sat_ad) == hedef:
+            return db.session.get(Kullanici, sat_id)
+    return None
+
+
+def _bot_ses_servisi_kapali_mi():
+    adres = str(BOT_API_URL or "").strip().lower()
+    if not adres:
+        return True
+    if os.environ.get("RENDER_FFMPEG_KAPALI") == "1" and (
+        "127.0.0.1" in adres or "localhost" in adres
+    ):
+        return True
+    return False
+
+
+def _bot_istegi_yetkili_mi():
+    if session.get("is_admin") is True and session.get("admin_2fa_ok") is True:
+        return True
+    if _entegrasyon_tokeni_gecerli():
+        return True
+    beklenen = str(
+        os.environ.get("MEZAT_API_KEY") or getattr(Config, "MEZAT_API_KEY", "") or ""
+    ).strip()
+    if not beklenen:
+        return False
+    auth = str(request.headers.get("Authorization") or "").strip()
+    bearer = auth[7:].strip() if auth.lower().startswith("bearer ") else ""
+    gelen = str(
+        request.headers.get("X-Mezat-Key")
+        or request.headers.get("X-Api-Key")
+        or request.headers.get("X-Entegrasyon-Token")
+        or bearer
+        or ""
+    ).strip()
+    return bool(gelen) and hmac.compare_digest(gelen, beklenen)
+
+
 @bp.route("/api/chat/mesaj-gonder", methods=["POST"])
 def chat_mesaj_gonder():
     veri = request.json or {}
@@ -272,21 +338,40 @@ def chat_mesaj_gonder():
     else:
         dukkan = _aktif_yayin_dukkani() or "gumus"
     platform = str(veri.get("platform", "Web") or "Web").strip()
-    if platform.lower() in ("web", ""):
-        kullanici_id_raw = (
-            veri.get("kullanici_id")
-            or veri.get("musteri_id")
-            or session.get("kullanici_id")
-            or session.get("musteri_id")
-        )
-    else:
-        kullanici_id_raw = veri.get("kullanici_id") or veri.get("musteri_id")
-    kullanici_id = None
-    if kullanici_id_raw not in (None, "", "null"):
+    try:
+        oturum_kid = int(session.get("kullanici_id") or session.get("musteri_id") or 0) or None
+    except (TypeError, ValueError):
+        oturum_kid = None
+    govde_ham = veri.get("kullanici_id") or veri.get("musteri_id")
+    govde_kid = None
+    if govde_ham not in (None, "", "null"):
         try:
-            kullanici_id = int(kullanici_id_raw)
+            govde_kid = int(govde_ham)
         except (TypeError, ValueError):
-            kullanici_id = None
+            govde_kid = None
+    web_yetkili = (
+        (session.get("is_admin") is True and session.get("admin_2fa_ok") is True)
+        or _entegrasyon_tokeni_gecerli()
+    )
+    kopru_yetkili = web_yetkili or (
+        _kopru_kabul() and not request.headers.get("X-Forwarded-For")
+    )
+    if platform.lower() in ("web", ""):
+        if oturum_kid:
+            if govde_kid and govde_kid != oturum_kid and not web_yetkili:
+                return jsonify({"success": False, "mesaj": "Başka bir üye adına işlem yapılamaz."}), 403
+            kullanici_id = oturum_kid
+        elif govde_kid and not web_yetkili:
+            return jsonify({"success": False, "oturum_gerekli": True, "mesaj": "Oturumunuz sona erdi, lütfen tekrar giriş yapın."}), 401
+        else:
+            kullanici_id = govde_kid if web_yetkili else None
+    else:
+        if kopru_yetkili:
+            kullanici_id = govde_kid if (web_yetkili or not govde_kid) else None
+        else:
+            if govde_kid and (not oturum_kid or govde_kid != oturum_kid):
+                return jsonify({"success": False, "oturum_gerekli": True, "mesaj": "Yetkisiz kullanıcı kimliği."}), 401
+            kullanici_id = oturum_kid
     kullanici = (veri.get("kullanici") or veri.get("username") or veri.get("user") or "Ziyaretçi").strip()
     mesaj = (veri.get("mesaj") or veri.get("message") or veri.get("comment") or "").strip()
 
@@ -295,6 +380,8 @@ def chat_mesaj_gonder():
 
     if kullanici_id:
         k_obj = db.session.get(Kullanici, kullanici_id)
+        if k_obj and not web_yetkili and platform.lower() in ("web", ""):
+            kullanici = (k_obj.ad_soyad or kullanici).strip()
         if k_obj and kullanici_banli_mi(k_obj):
             return jsonify({"success": False, "ban": True, "mesaj": BAN_MESAJI}), 403
         if k_obj and metin_uygunsuz_mu(mesaj):
@@ -485,6 +572,7 @@ def api_hemen_al_tetikle():
         OnTeklif.query.filter_by(urun_id=urun.id).delete()
         db.session.add(urun)
         db.session.commit()
+        _havuz_kaynagini_dusur(urun, etiket_ad, None, fiyat)
         urunu_kazanana_sepete_ekle(urun.id, etiket_ad, None)
         _diger_canli_satis_kaydet(dukkan, urun, etiket_ad, None, fiyat, platform=platform)
     _kopru_paket = {
@@ -524,14 +612,27 @@ def api_hemen_al_tetikle():
 
 @bp.route("/api/izleyici/bas-konus-ses", methods=["POST"])
 def izleyici_bas_konus_ses():
-    ham_kid = request.form.get("kullanici_id")
     dukkan = dukkan_dogrula(request.form.get("dukkan", "gumus"))
-    kullanici_id = None
+    yonetici = session.get("is_admin") is True and session.get("admin_2fa_ok") is True
+    try:
+        oturum_kid = int(session.get("kullanici_id") or session.get("musteri_id") or 0) or None
+    except (TypeError, ValueError):
+        oturum_kid = None
+    ham_kid = request.form.get("kullanici_id")
+    istenen_kid = None
     if ham_kid not in (None, "", "null", "undefined"):
         try:
-            kullanici_id = int(ham_kid)
+            istenen_kid = int(ham_kid)
         except (TypeError, ValueError):
             return jsonify({"success": False, "mesaj": "Geçersiz kullanıcı kimliği."}), 400
+    if not yonetici:
+        if not oturum_kid:
+            return jsonify({"success": False, "oturum_gerekli": True, "mesaj": "Ses göndermek için üye girişi gereklidir."}), 401
+        if istenen_kid and istenen_kid != oturum_kid:
+            return jsonify({"success": False, "mesaj": "Başka bir kullanıcı adına ses gönderilemez."}), 403
+        kullanici_id = oturum_kid
+    else:
+        kullanici_id = istenen_kid or oturum_kid
     kullanici = db.session.get(Kullanici, kullanici_id) if kullanici_id else None
     if not kullanici or kullanici.silindi_mi:
         return jsonify({"success": False, "mesaj": "Kullanıcı kaydı bulunamadı."}), 403
@@ -540,6 +641,8 @@ def izleyici_bas_konus_ses():
     ses_dosyasi = request.files.get("ses")
     if not ses_dosyasi:
         return jsonify({"success": False, "mesaj": "Ses verisi alınamadı."}), 400
+    if _bot_ses_servisi_kapali_mi():
+        return jsonify({"success": True, "fallback": True, "mesaj": "Sesli komut servisi şu an pasif."})
     tam_yol = ""
     try:
         _url, dosya_adi = kaydet_guvenli_dosya(ses_dosyasi)
@@ -553,8 +656,10 @@ def izleyici_bas_konus_ses():
                             f"{BOT_API_URL}/izleyici_ses_isle",
                             files={"ses": f},
                             data={"dukkan": dukkan, "kullanici": kullanici.ad_soyad},
-                            timeout=8.0,
+                            timeout=3.0,
                         )
+            except requests.exceptions.RequestException:
+                pass
             except Exception as ex:
                 print(f"⚠️ İzleyici Ses İletim Hatası: {ex}", flush=True)
             finally:
@@ -583,6 +688,8 @@ def admin_bas_konus_ses():
     dukkan = dukkan_dogrula(request.form.get("dukkan", "gumus"))
     if not ses_dosyasi:
         return jsonify({"success": False, "mesaj": "Ses verisi alınamadı."}), 400
+    if _bot_ses_servisi_kapali_mi():
+        return jsonify({"success": True, "fallback": True, "mesaj": "Yerel ses köprüsü pasif."})
     tam_yol = ""
     try:
         os.makedirs(app.config["UPLOAD_FOLDER"], exist_ok=True)
@@ -597,8 +704,10 @@ def admin_bas_konus_ses():
                             f"{BOT_API_URL}/admin_ses_isle",
                             files={"ses": f},
                             data={"dukkan": dukkan},
-                            timeout=8.0,
+                            timeout=3.0,
                         )
+            except requests.exceptions.RequestException:
+                pass
             except Exception as ex:
                 print(f"⚠️ Ses İletim Hatası: {ex}", flush=True)
             finally:
@@ -622,6 +731,8 @@ def admin_bas_konus_ses():
 
 @bp.route("/api/bot/ahmet-usta-yanit", methods=["POST"])
 def bot_ahmet_usta_yanit():
+    if not _bot_istegi_yetkili_mi():
+        return jsonify({"success": False, "mesaj": "Yetkisiz erişim."}), 403
     veri = request.json or {}
     dukkan = dukkan_dogrula(veri.get("dukkan", "gumus"))
     yanit = veri.get("yanit", "")
@@ -637,12 +748,36 @@ def pey_ver():
     dukkan = dukkan_dogrula(veri.get("dukkan", "gumus"))
     oda = odalar[dukkan]
 
-    musteri_id = (
-        veri.get("musteri_id")
-        or veri.get("kullanici_id")
-        or session.get("kullanici_id")
-        or session.get("musteri_id")
+    yetkili_istek = (
+        (session.get("is_admin") is True and session.get("admin_2fa_ok") is True)
+        or _entegrasyon_tokeni_gecerli()
     )
+    try:
+        oturum_kid = int(session.get("kullanici_id") or session.get("musteri_id") or 0) or None
+    except (TypeError, ValueError):
+        oturum_kid = None
+    govde_ham = veri.get("musteri_id") or veri.get("kullanici_id")
+    govde_kid = None
+    if govde_ham not in (None, "", "null"):
+        try:
+            govde_kid = int(govde_ham)
+        except (ValueError, TypeError):
+            return jsonify({"success": False, "mesaj": "Geçersiz müşteri bilgisi."}), 400
+
+    if not yetkili_istek:
+        if not oturum_kid:
+            return jsonify({
+                "success": False,
+                "oturum_gerekli": True,
+                "kayit_gerekli": True,
+                "mesaj": KAYIT_PEY_MESAJI,
+            }), 401
+        if govde_kid and govde_kid != oturum_kid:
+            return jsonify({"success": False, "mesaj": "Başka bir üye adına pey verilemez."}), 403
+        musteri_id = oturum_kid
+    else:
+        musteri_id = govde_kid or oturum_kid
+
     if not _rate_limit_kontrol("pey:" + str(musteri_id or "yok") + ":" + client_ip, 3, 2):
         return jsonify({
             "success": False,
@@ -657,13 +792,10 @@ def pey_ver():
             kullanici = db.session.get(Kullanici, int(musteri_id))
         except (ValueError, TypeError):
             return jsonify({"success": False, "mesaj": "Geçersiz müşteri bilgisi."}), 400
-    elif telefon:
+    elif yetkili_istek and telefon:
         kullanici = Kullanici.query.filter_by(telefon=telefon).first()
-    elif musteri_adi:
-        saf_istek = saf_isim_temizle(musteri_adi)
-        kullanici = Kullanici.query.filter(
-            Kullanici.silindi_mi.is_(False), Kullanici.ad_soyad.ilike(saf_istek)
-        ).first()
+    elif yetkili_istek and musteri_adi:
+        kullanici = _tr_kullanici_bul(musteri_adi)
 
     if not kullanici or kullanici.silindi_mi:
         return jsonify({"success": False, "kayit_gerekli": True, "mesaj": KAYIT_PEY_MESAJI})
@@ -760,7 +892,7 @@ def pey_ver():
                     OnTeklif.query.filter_by(urun_id=urun.id).delete()
                     _satisi_kesinlestir(urun, etiket_ad, kullanici.id, hemen_al_fiyat)
                     db.session.commit()
-                    _havuz_kaynagini_dusur(urun)
+                    _havuz_kaynagini_dusur(urun, etiket_ad, kullanici.id, hemen_al_fiyat)
                     urunu_kazanana_sepete_ekle(urun.id, etiket_ad, kullanici.id)
                     _diger_canli_satis_kaydet(
                         dukkan, urun, etiket_ad, kullanici.id, hemen_al_fiyat, platform="Web",
@@ -800,7 +932,7 @@ def pey_ver():
                 OnTeklif.query.filter_by(urun_id=urun.id).delete()
                 _satisi_kesinlestir(urun, etiket_ad, kullanici.id, hemen_al_fiyat)
                 db.session.commit()
-                _havuz_kaynagini_dusur(urun)
+                _havuz_kaynagini_dusur(urun, etiket_ad, kullanici.id, hemen_al_fiyat)
                 urunu_kazanana_sepete_ekle(urun.id, etiket_ad, kullanici.id)
                 _diger_canli_satis_kaydet(
                     dukkan, urun, etiket_ad, kullanici.id, hemen_al_fiyat, platform="Web",
@@ -1202,81 +1334,134 @@ def satis_bitir():
     with oda_kilitleri[dukkan]:
         oda["sayac_aktif"] = False
         oda["sayac_gorev_id"] += 1
-        oda["durum"]["durum"] = "Satıldı"
         oda["durum"]["sure_bitis"] = 0
         biten_urun_id = oda["aktif_urun_id"]
         oda["aktif_urun_id"] = None
-        _son_satisi_yaz(oda, oda["durum"].get("kazanan"), oda["durum"].get("pey"), biten_urun_id)
 
-        urun = None
-        satis_lot = ""
-        satis_ad = "Eser"
+        kazanan = str(oda["durum"].get("kazanan") or "").strip()
+        kazanan_id = oda["durum"].get("kazanan_id")
         try:
             satis_fiyat = float(oda["durum"].get("pey") or 0)
         except (TypeError, ValueError):
             satis_fiyat = 0.0
+        satis_gecerli = bool(
+            kazanan
+            and kazanan not in ("Yok", "Kimse", "None", "-")
+            and (satis_fiyat > 0 or kazanan_id is not None)
+        )
+
+        urun = None
+        satis_lot = ""
+        satis_ad = "Eser"
         if biten_urun_id:
             urun = db.session.get(Urun, biten_urun_id)
             if urun:
                 satis_lot = urun.lot_no
                 satis_ad = urun.urun_adi or "Eser"
-                fiyat = (
-                    float(oda["durum"]["pey"])
-                    if float(oda["durum"]["pey"] or 0) > 0
-                    else float(urun.acilis_fiyati or 0)
-                )
-                satis_fiyat = fiyat
-                _satisi_kesinlestir(
-                    urun, oda["durum"]["kazanan"], oda["durum"].get("kazanan_id"), fiyat,
-                )
-                db.session.add(urun)
-                OnTeklif.query.filter_by(urun_id=biten_urun_id).delete()
-                db.session.commit()
-                _havuz_kaynagini_dusur(urun)
-                urunu_kazanana_sepete_ekle(
-                    biten_urun_id, oda["durum"]["kazanan"], oda["durum"].get("kazanan_id"),
-                )
+                if satis_gecerli:
+                    fiyat = (
+                        satis_fiyat
+                        if satis_fiyat > 0
+                        else float(urun.acilis_fiyati or 0)
+                    )
+                    satis_fiyat = fiyat
+                    _satisi_kesinlestir(urun, kazanan, kazanan_id, fiyat)
+                    db.session.add(urun)
+                    OnTeklif.query.filter_by(urun_id=biten_urun_id).delete()
+                    db.session.commit()
+                    _havuz_kaynagini_dusur(urun, kazanan, kazanan_id, fiyat)
+                    urunu_kazanana_sepete_ekle(biten_urun_id, kazanan, kazanan_id)
+                else:
+                    urun.durum = "Aktif"
+                    urun.kazanan_adi = "Yok"
+                    urun.kazanan_id = None
+                    db.session.add(urun)
+                    db.session.commit()
+                    if dukkan == "diger":
+                        _havuz_odunc_pas(biten_urun_id)
+            elif not satis_gecerli and dukkan == "diger":
+                _havuz_odunc_pas(biten_urun_id)
 
-        _diger_canli_satis_kaydet(
-            dukkan,
-            urun,
-            oda["durum"].get("kazanan"),
-            oda["durum"].get("kazanan_id"),
-            satis_fiyat,
-            urun_adi=satis_ad,
-            lot_no=satis_lot,
-        )
-        _bitir_paket = {
-            "dukkan": dukkan,
-            "urun_id": biten_urun_id,
-            "satildi_mi": True,
-            "kazanan": oda["durum"]["kazanan"],
-            "kazanan_id": oda["durum"].get("kazanan_id"),
-            "fiyat": oda["durum"]["pey"],
-        }
-        _bitir_paket.update(
-            _satis_olay_alanlari(
+        if satis_gecerli:
+            oda["durum"]["durum"] = "Satıldı"
+            _son_satisi_yaz(oda, kazanan, satis_fiyat, biten_urun_id)
+            _diger_canli_satis_kaydet(
+                dukkan,
                 urun,
-                oda["durum"]["kazanan"],
-                oda["durum"].get("kazanan_id"),
+                kazanan,
+                kazanan_id,
                 satis_fiyat,
                 urun_adi=satis_ad,
                 lot_no=satis_lot,
             )
-        )
-        _iki_odayi("sayac_bitti", _bitir_paket, dukkan)
-        bota_haber_ver(
-            "satis_bitti",
-            {"dukkan": dukkan, "kazanan": oda["durum"]["kazanan"], "fiyat": oda["durum"]["pey"]},
-        )
-        _sahneyi_bosa_al(dukkan, "satildi")
-        ahmet_usta_anons_yap(
-            dukkan, ahmet_satis_cumlesi(satis_lot, satis_ad, oda["durum"]["kazanan"]), tur="satis",
-        )
-        bota_haber_ver("ahmet_sifirla", {"dukkan": dukkan})
-        _admin_satisi_duyur(
-            dukkan, biten_urun_id, oda["durum"]["kazanan"], oda["durum"]["pey"], "satis_bitir",
-        )
+            _bitir_paket = {
+                "dukkan": dukkan,
+                "urun_id": biten_urun_id,
+                "satildi_mi": True,
+                "kazanan": kazanan,
+                "kazanan_id": kazanan_id,
+                "fiyat": satis_fiyat,
+            }
+            _bitir_paket.update(
+                _satis_olay_alanlari(
+                    urun,
+                    kazanan,
+                    kazanan_id,
+                    satis_fiyat,
+                    urun_adi=satis_ad,
+                    lot_no=satis_lot,
+                )
+            )
+            _iki_odayi("sayac_bitti", _bitir_paket, dukkan)
+            bota_haber_ver(
+                "satis_bitti",
+                {"dukkan": dukkan, "kazanan": kazanan, "fiyat": satis_fiyat},
+            )
+            _sahneyi_bosa_al(dukkan, "satildi")
+            ahmet_usta_anons_yap(
+                dukkan, ahmet_satis_cumlesi(satis_lot, satis_ad, kazanan), tur="satis",
+            )
+            bota_haber_ver("ahmet_sifirla", {"dukkan": dukkan})
+            _admin_satisi_duyur(
+                dukkan, biten_urun_id, kazanan, satis_fiyat, "satis_bitir",
+            )
+        else:
+            oda["durum"]["durum"] = "Pas"
+            oda["durum"]["kazanan"] = "Yok"
+            oda["durum"]["kazanan_id"] = None
+            oda["durum"]["pey"] = 0
+            _bitir_paket = {
+                "dukkan": dukkan,
+                "urun_id": biten_urun_id,
+                "satildi_mi": False,
+                "kazanan": "Yok",
+                "kazanan_id": None,
+                "fiyat": 0,
+                "mesaj": "Mezat satılmadan sonlandırıldı.",
+            }
+            _bitir_paket.update(
+                _satis_olay_alanlari(
+                    urun,
+                    "Yok",
+                    None,
+                    0,
+                    urun_adi=satis_ad,
+                    lot_no=satis_lot,
+                )
+            )
+            _iki_odayi("sayac_bitti", _bitir_paket, dukkan)
+            bota_haber_ver(
+                "satis_bitti",
+                {"dukkan": dukkan, "kazanan": "Yok", "fiyat": 0},
+            )
+            _sahneyi_bosa_al(dukkan, "pas")
+            ahmet_usta_anons_yap(
+                dukkan,
+                "Mezat tamamlandı, alıcı çıkmadığı için ürün ayrılmıştır.",
+                tur="sayac",
+                kesinti=True,
+            )
+            bota_haber_ver("ahmet_sifirla", {"dukkan": dukkan})
     return jsonify({"success": True, "dukkan": dukkan})
 
 
@@ -1702,7 +1887,6 @@ def diger_satis_kayitlari():
 @bp.route("/api/diger/musteri-sepeti", methods=["GET"])
 def diger_musteri_sepeti():
     from diger_canli_sahne import kumbara_gece_birlestir, musteri_sepeti_bul, satis_kayitlari
-    from moduller.cekirdek import saf_isim_temizle
 
     yonetici = session.get("is_admin") is True and session.get("admin_2fa_ok") is True
     try:
@@ -1722,8 +1906,8 @@ def diger_musteri_sepeti():
         oturum_kullanici = db.session.get(Kullanici, oturum_id)
         if not oturum_kullanici or oturum_kullanici.silindi_mi:
             return jsonify({"success": False, "oturum_gerekli": True, "mesaj": "Oturum geçersiz.", "kayitlar": []}), 401
-        kendi_adi = saf_isim_temizle(oturum_kullanici.ad_soyad or "").casefold()
-        if istenen_isim and saf_isim_temizle(istenen_isim).casefold() != kendi_adi:
+        kendi_adi = _tr_kucuk(oturum_kullanici.ad_soyad or "")
+        if istenen_isim and _tr_kucuk(istenen_isim) != kendi_adi:
             return jsonify({"success": False, "mesaj": "Başka bir müşterinin sepet bilgisine erişemezsiniz."}), 403
         istenen_isim = oturum_kullanici.ad_soyad or ""
 

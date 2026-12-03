@@ -315,8 +315,9 @@ def register_routes(app, db, admin_required_decorator):
                         <td>
                             <select onchange="durumDegistir(${s.id}, this.value)">
                                 <option value="Odeme_Bekliyor" ${s.durum === 'Odeme_Bekliyor' ? 'selected' : ''}>Ödeme Bekliyor</option>
-                                <option value="Kargoda" ${s.durum === 'Kargoda' ? 'selected' : ''}>Kargoya Verildi</option>
-                                <option value="Teslim_Edildi" ${s.durum === 'Teslim_Edildi' ? 'selected' : ''}>Teslim Edildi</option>
+                                <option value="Onaylandi" ${s.durum === 'Onaylandi' || s.durum === 'Onaylandı' ? 'selected' : ''}>Onaylandı</option>
+                                <option value="Kargoda" ${s.durum === 'Kargoda' || s.durum === 'Kargolandi' ? 'selected' : ''}>Kargoya Verildi</option>
+                                <option value="Teslim_Edildi" ${s.durum === 'Teslim_Edildi' || s.durum === 'Teslim Edildi' ? 'selected' : ''}>Teslim Edildi</option>
                                 <option value="Tamamlandi" ${s.durum === 'Tamamlandi' ? 'selected' : ''}>Tedarikçiye Ödendi (Bitti)</option>
                             </select>
                         </td>
@@ -502,6 +503,14 @@ def register_routes(app, db, admin_required_decorator):
     def pazaryeri_paneli():
         return render_template_string(PAZARYERI_HTML)
 
+    def _pazaryeri_tel_norm(ham):
+        rakam = "".join(c for c in str(ham or "") if c.isdigit())
+        if rakam.startswith("90") and len(rakam) >= 12:
+            rakam = rakam[2:]
+        if rakam.startswith("0") and len(rakam) >= 11:
+            rakam = rakam[1:]
+        return rakam[:20]
+
     def _tedarikci_havuzunu_esitle():
         try:
             hesap_rows = (
@@ -520,25 +529,24 @@ def register_routes(app, db, admin_required_decorator):
                 .all()
             )
             mevcut_tel = {
-                "".join(c for c in str(r.get("telefon") or "") if c.isdigit())[-10:]
+                _pazaryeri_tel_norm(r.get("telefon"))
                 for r in mevcut_rows
-                if r.get("telefon")
+                if _pazaryeri_tel_norm(r.get("telefon"))
             }
             degisti = False
             for h in hesap_rows:
-                tel = str(h.get("telefon") or "").strip()
-                anahtar = "".join(c for c in tel if c.isdigit())[-10:]
+                norm_tel = _pazaryeri_tel_norm(h.get("telefon"))
                 ad = str(h.get("ad_soyad") or "").strip() or "Tedarikçi"
-                if not anahtar or anahtar in mevcut_tel:
+                if not norm_tel or norm_tel in mevcut_tel:
                     continue
                 db.session.execute(
                     text(
                         "INSERT INTO tedarikci (ad_soyad, telefon, iban, komisyon_orani) "
                         "VALUES (:ad, :tel, :iban, 20.0)"
                     ),
-                    {"ad": ad, "tel": tel, "iban": str(h.get("iban") or "").strip()},
+                    {"ad": ad, "tel": norm_tel, "iban": str(h.get("iban") or "").strip()},
                 )
-                mevcut_tel.add(anahtar)
+                mevcut_tel.add(norm_tel)
                 degisti = True
             if degisti:
                 db.session.commit()
@@ -560,14 +568,31 @@ def register_routes(app, db, admin_required_decorator):
                     text("UPDATE tedarikci_urunleri SET kargo_takip_no = :takip WHERE id = :tid"),
                     {"takip": str(takip or ""), "tid": t_id},
                 )
-            if durum == "Kargolandi":
+            norm_durum = str(durum or "").strip().lower()
+            if norm_durum in ("kargoda", "kargolandi"):
                 db.session.execute(
-                    text("UPDATE tedarikci_urunleri SET durum = 'kargoda' WHERE id = :tid"),
+                    text("UPDATE tedarikci_urunleri SET durum = 'kargolandi' WHERE id = :tid"),
                     {"tid": t_id},
                 )
-            elif durum == "Teslim_Edildi":
+            elif norm_durum in ("teslim_edildi", "teslim edildi", "teslim"):
                 db.session.execute(
-                    text("UPDATE tedarikci_urunleri SET durum = 'teslim' WHERE id = :tid"),
+                    text("UPDATE tedarikci_urunleri SET durum = 'teslim_edildi' WHERE id = :tid"),
+                    {"tid": t_id},
+                )
+            elif norm_durum in ("onaylandı", "onaylandi", "odeme_bekliyor"):
+                db.session.execute(
+                    text(
+                        "UPDATE tedarikci_urunleri SET durum = 'satildi_kargo_bekliyor' "
+                        "WHERE id = :tid AND durum NOT IN ('silindi', 'reddedildi')"
+                    ),
+                    {"tid": t_id},
+                )
+            elif norm_durum == "tamamlandi":
+                db.session.execute(
+                    text(
+                        "UPDATE tedarikci_urunleri SET durum = 'teslim_edildi', hakedis_odendi = TRUE "
+                        "WHERE id = :tid"
+                    ),
                     {"tid": t_id},
                 )
         except Exception:
@@ -688,7 +713,8 @@ def register_routes(app, db, admin_required_decorator):
     def api_tedarikci_ekle():
         v = request.json or {}
         ad = str(v.get("ad_soyad", "")).strip()
-        tel = str(v.get("telefon", "")).strip()
+        ham_tel = str(v.get("telefon", "")).strip()
+        norm_tel = _pazaryeri_tel_norm(ham_tel) or ham_tel
         iban = str(v.get("iban", "")).strip()
         kom = float(v.get("komisyon") or 15.0)
         db.session.execute(
@@ -696,39 +722,49 @@ def register_routes(app, db, admin_required_decorator):
                 INSERT INTO tedarikci (ad_soyad, telefon, iban, komisyon_orani)
                 VALUES (:ad, :tel, :iban, :komisyon)
             """),
-            {"ad": ad, "tel": tel, "iban": iban, "komisyon": kom},
+            {"ad": ad, "tel": norm_tel, "iban": iban, "komisyon": kom},
         )
+        yeni_pin = None
         try:
             import hashlib
             import secrets
 
-            rakam = "".join(c for c in tel if c.isdigit())
-            norm_tel = rakam[-10:] if len(rakam) >= 10 else rakam
             if norm_tel:
+                aday_teller = [norm_tel, "0" + norm_tel] if len(norm_tel) == 10 else [norm_tel]
                 var = db.session.execute(
-                    text("SELECT id FROM tedarikci_hesaplari WHERE telefon = :tel LIMIT 1"),
-                    {"tel": "0" + norm_tel if len(norm_tel) == 10 else norm_tel},
+                    text("SELECT id FROM tedarikci_hesaplari WHERE telefon = :t1 OR telefon = :t2 LIMIT 1"),
+                    {"t1": aday_teller[0], "t2": aday_teller[-1]},
                 ).first()
                 if var is None:
-                    tuz = secrets.token_hex(8)
+                    tuz = secrets.token_hex(16)
                     pin = f"{secrets.randbelow(1000000):06d}"
-                    ozet = tuz + "$" + hashlib.sha256((tuz + ":" + pin).encode("utf-8")).hexdigest()
+                    ozet = (
+                        tuz
+                        + "$"
+                        + hashlib.pbkdf2_hmac(
+                            "sha256", pin.encode("utf-8"), tuz.encode("utf-8"), 120000
+                        ).hex()
+                    )
                     db.session.execute(
                         text(
                             "INSERT INTO tedarikci_hesaplari (telefon, pin_hash, ad_soyad, iban, askida) "
                             "VALUES (:tel, :pin, :ad, :iban, FALSE)"
                         ),
                         {
-                            "tel": "0" + norm_tel if len(norm_tel) == 10 else norm_tel,
+                            "tel": norm_tel,
                             "pin": ozet,
                             "ad": ad,
                             "iban": iban,
                         },
                     )
+                    yeni_pin = pin
         except Exception:
             pass
         db.session.commit()
-        return jsonify({"success": True})
+        sonuc = {"success": True}
+        if yeni_pin:
+            sonuc["pin"] = yeni_pin
+        return jsonify(sonuc)
 
     @pazaryeri_bp.route("/api/durum-guncelle", methods=["POST"])
     @admin_required_decorator
@@ -780,6 +816,8 @@ def register_routes(app, db, admin_required_decorator):
     @pazaryeri_bp.route("/api/siparis-iptal", methods=["POST"])
     @admin_required_decorator
     def api_siparis_iptal():
+        from sqlalchemy import inspect as _sa_inspect
+
         v = request.json or {}
         db.session.execute(
             text(
@@ -788,10 +826,20 @@ def register_routes(app, db, admin_required_decorator):
             ),
             {"urun_id": v.get("urun_id")},
         )
-        db.session.execute(
-            text("DELETE FROM sepet_item WHERE urun_id = :urun_id"),
-            {"urun_id": v.get("urun_id")},
-        )
+        try:
+            tablolar = set(_sa_inspect(db.engine).get_table_names())
+        except Exception:
+            tablolar = {"sepet_item"}
+        if "sepet" in tablolar:
+            db.session.execute(
+                text("DELETE FROM sepet WHERE urun_id = :urun_id"),
+                {"urun_id": v.get("urun_id")},
+            )
+        if "sepet_item" in tablolar:
+            db.session.execute(
+                text("DELETE FROM sepet_item WHERE urun_id = :urun_id"),
+                {"urun_id": v.get("urun_id")},
+            )
         db.session.commit()
         return jsonify({"success": True})
 

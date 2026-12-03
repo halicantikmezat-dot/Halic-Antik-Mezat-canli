@@ -115,12 +115,22 @@ def _bizimhesap_siparis_aktar_govde(alici_ad, telefon, email, adres, urun_adi, l
     }
 
     try:
-        kuyruk_dosyasi = "bizimhesap_kuyruk.json"
+        yerel_kuyruk = os.path.join(os.path.dirname(os.path.abspath(__file__)), "bizimhesap_kuyruk.json")
+        if os.path.isdir("/var/data"):
+            os.makedirs("/var/data", exist_ok=True)
+            kuyruk_dosyasi = "/var/data/bizimhesap_kuyruk.json"
+        else:
+            kuyruk_dosyasi = yerel_kuyruk
         kuyruk = []
         if os.path.exists(kuyruk_dosyasi):
             with open(kuyruk_dosyasi, "r", encoding="utf-8") as f:
                 kuyruk = json.load(f)
-        
+        elif kuyruk_dosyasi != yerel_kuyruk and os.path.exists(yerel_kuyruk):
+            with open(yerel_kuyruk, "r", encoding="utf-8") as f:
+                kuyruk = json.load(f)
+        if not isinstance(kuyruk, list):
+            kuyruk = []
+
         kuyruk.append(kayit_satiri)
         with open(kuyruk_dosyasi, "w", encoding="utf-8") as f:
             json.dump(kuyruk, f, ensure_ascii=False, indent=2)

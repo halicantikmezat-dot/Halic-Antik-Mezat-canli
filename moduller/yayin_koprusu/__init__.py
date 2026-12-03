@@ -23,7 +23,10 @@ def yayin_koprusu_bagla():
     try:
         from kamera_sinyal import bagla as _kamera_sinyal_bagla
 
-        _kamera_sinyal_bagla(socketio, lambda: bool(session.get("is_admin")))
+        _kamera_sinyal_bagla(
+            socketio,
+            lambda: bool(session.get("is_admin") is True and session.get("admin_2fa_ok") is True),
+        )
     except Exception as hata:
         print(f"[BOOT] kamera sinyal atlandi: {hata}", flush=True)
 

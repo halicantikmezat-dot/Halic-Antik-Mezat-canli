@@ -741,14 +741,22 @@ def soketleri_bagla():
     @socketio.on("disconnect")
     def handle_disconnect(*args):
         try:
+            sid = args[0] if args and isinstance(args[0], str) else getattr(request, "sid", "")
             if callable(onceki_disconnect):
                 try:
-                    onceki_disconnect(*args)
+                    if sid:
+                        onceki_disconnect(sid)
+                    else:
+                        onceki_disconnect(*args)
                 except TypeError:
-                    onceki_disconnect()
+                    try:
+                        onceki_disconnect(*args)
+                    except TypeError:
+                        onceki_disconnect()
                 except Exception as hata:
                     print(f"[SOKET] kamera kopma atlandi: {hata}", flush=True)
-            _izleyici_sid_sil(request.sid)
+            if sid:
+                _izleyici_sid_sil(sid)
             izleyici_sayisini_yayinla()
         finally:
             db.session.remove()
@@ -917,7 +925,7 @@ def soketleri_bagla():
             veri = data or {}
             dukkan = dukkan_dogrula(veri.get("dukkan", "diger"))
             if veri.get("dinle"):
-                if session.get("is_admin") and dukkan == "diger":
+                if _reji_yetkili_mi() and dukkan == "diger":
                     join_room(dukkan)
                 return
             ad = str(veri.get("isim") or "").strip()[:40] or "Misafir"
@@ -941,7 +949,7 @@ def soketleri_bagla():
                 oturum_kid = 0
             if oturum_kid > 0:
                 join_room(f"kullanici_{oturum_kid}")
-            if dukkan == "diger" and not session.get("is_admin"):
+            if dukkan == "diger" and not _reji_yetkili_mi():
                 if diger_canli_kapi.dokun(
                     request.sid, veri.get("oturum"), veri.get("nesil"), ad, kayit_no,
                 ):
@@ -979,7 +987,7 @@ def soketleri_bagla():
     @socketio.on("diger_izleyici_nabiz")
     def diger_izleyici_nabiz(veri):
         try:
-            if session.get("is_admin"):
+            if _reji_yetkili_mi():
                 return
             veri = veri or {}
             if str(veri.get("dukkan") or "").strip().lower() != "diger":
@@ -1138,6 +1146,8 @@ def soketleri_bagla():
     @socketio.on("anons_bitti")
     def anons_bitti(veri):
         try:
+            if not _reji_yetkili_mi():
+                return
             veri = veri or {}
             if str(veri.get("tur") or "") not in ("satis", "zafer"):
                 return

@@ -5,6 +5,7 @@ NOT: Mevcut tablo yapıları ve sütun adları birebir korunur.
 
 import json
 import os
+import re
 import threading
 import time
 from datetime import datetime
@@ -310,6 +311,34 @@ def icerik_maddelerini_oku(tur):
         return [{"id": 0, "tur": tur, "sira": sira, "baslik": baslik, "metin": metin} for sira, (baslik, metin) in enumerate(yedek, start=1)]
 
 
+_TR_KUCUK_HARITA = str.maketrans("Iİ", "ıi")
+
+
+def _tr_kucuk_ad(metin):
+    temiz = re.sub(r"\[.*?\]", "", str(metin or "")).strip()
+    temiz = " ".join(temiz.split())
+    return temiz.translate(_TR_KUCUK_HARITA).lower()
+
+
+def _tr_kullanici_bul_model(ham_ad):
+    hedef = _tr_kucuk_ad(ham_ad)
+    if not hedef:
+        return None
+    duz = " ".join(re.sub(r"\[.*?\]", "", str(ham_ad or "")).split())
+    kayit = Kullanici.query.filter(
+        Kullanici.silindi_mi.is_(False),
+        Kullanici.ad_soyad == duz,
+    ).first()
+    if kayit is not None:
+        return kayit
+    for sat_id, sat_ad in db.session.query(Kullanici.id, Kullanici.ad_soyad).filter(
+        Kullanici.silindi_mi.is_(False)
+    ).all():
+        if _tr_kucuk_ad(sat_ad) == hedef:
+            return db.session.get(Kullanici, sat_id)
+    return None
+
+
 def urunu_kazanana_sepete_ekle(urun_id, kazanan_adi, kazanan_id=None):
     if not kazanan_adi or kazanan_adi in ["Yok", "None", "-", ""]:
         return
@@ -318,18 +347,27 @@ def urunu_kazanana_sepete_ekle(urun_id, kazanan_adi, kazanan_id=None):
         kazanan_id = int(kazanan_id) if kazanan_id.isdigit() else None
     hedef_kullanici = db.session.get(Kullanici, kazanan_id) if kazanan_id else None
     if not hedef_kullanici:
-        temiz_ad = saf_isim_temizle(kazanan_adi)
-        if not temiz_ad:
-            return
-        hedef_kullanici = Kullanici.query.filter(
-            Kullanici.silindi_mi.is_(False), Kullanici.ad_soyad.ilike(temiz_ad)
-        ).first()
+        hedef_kullanici = _tr_kullanici_bul_model(kazanan_adi)
+    urun = db.session.get(Urun, urun_id)
+    if urun is not None:
+        try:
+            from tedarikci_havuzu import tedarikci_satis_senkronla
+
+            tedarikci_satis_senkronla(
+                urun,
+                kazanan_adi=kazanan_adi,
+                kazanan_id=hedef_kullanici.id if hedef_kullanici else kazanan_id,
+                satis_fiyati=float(urun.guncel_fiyat or urun.acilis_fiyati or 0),
+                kullanici=hedef_kullanici,
+                commit=True,
+            )
+        except Exception as hata:
+            print(f"[TEDARIKCI] sepet senkronu atlandi: {hata}", flush=True)
     if hedef_kullanici:
         var_mi = SepetItem.query.filter_by(musteri_id=hedef_kullanici.id, urun_id=urun_id).first()
         if not var_mi:
             db.session.add(SepetItem(musteri_id=hedef_kullanici.id, urun_id=urun_id))
             db.session.commit()
-        urun = db.session.get(Urun, urun_id)
         if urun:
             from bizimhesap_service import bizimhesap_siparis_aktar
 

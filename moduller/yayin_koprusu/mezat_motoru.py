@@ -510,20 +510,32 @@ def _satisi_kesinlestir(urun, kazanan_adi, kazanan_id, fiyat):
     ad = str(kazanan_adi or "").strip() or "Yok"
     an = datetime.now(timezone.utc)
 
-    def _muhurle():
-        urun.durum = "Satıldı"
-        urun.kazanan_adi = ad
-        urun.kazanan_id = kazanan_id
-        urun.guncel_fiyat = tutar
-
-    _muhurle()
+    urun.kazanan_adi = ad
+    urun.kazanan_id = kazanan_id
+    urun.guncel_fiyat = tutar
     stok_satis_sonrasi_dus(urun)
-    _muhurle()
+    try:
+        kalan_stok = int(getattr(urun, "stok_adedi", 0) or 0)
+    except (TypeError, ValueError):
+        kalan_stok = 0
+    urun.durum = "Aktif" if kalan_stok > 0 else "Satıldı"
     if "satis_tarihi" in _urun_kolon_adlari():
         db.session.execute(
             text("UPDATE urun SET satis_tarihi = :an WHERE id = :id"),
             {"an": an, "id": urun.id},
         )
+    try:
+        from tedarikci_havuzu import tedarikci_satis_senkronla
+
+        tedarikci_satis_senkronla(
+            urun,
+            kazanan_adi=ad,
+            kazanan_id=kazanan_id,
+            satis_fiyati=tutar,
+            commit=False,
+        )
+    except Exception as hata:
+        print(f"[TEDARIKCI] satis kesinlestirme senkronu atlandi: {hata}", flush=True)
 
 
 def _satis_olay_alanlari(urun, kazanan_adi, kazanan_id, fiyat, urun_adi=None, lot_no=None):
@@ -681,7 +693,7 @@ def _pazarlik_erken_sat(dukkan, oda, urun, etiket_ad, kullanici_id, tutar, konus
         db.session.add(urun)
         OnTeklif.query.filter_by(urun_id=urun.id).delete()
         db.session.commit()
-        _havuz_kaynagini_dusur(urun)
+        _havuz_kaynagini_dusur(urun, etiket_ad, kullanici_id, tutar)
         urunu_kazanana_sepete_ekle(urun.id, etiket_ad, kullanici_id)
 
     _diger_canli_satis_kaydet(dukkan, urun, etiket_ad, kullanici_id, tutar)
@@ -851,8 +863,9 @@ def _dukkan_geri_sayim_ic(dukkan, gorev_id, akis="standart"):
         )
         _oturumu_birak()
         socketio.sleep(1)
-        gizli_sayac -= 1
-        oda["sayac_kalan"] = 60 + gizli_sayac
+        with oda_kilitleri[dukkan]:
+            gizli_sayac -= 1
+            oda["sayac_kalan"] = 60 + gizli_sayac
 
     if not (oda["sayac_aktif"] and oda["sayac_gorev_id"] == gorev_id):
         return
@@ -952,7 +965,12 @@ def _gorunur_karar_sayaci(dukkan, gorev_id, giris="tanitim", yalniz_kapat=False)
                     db.session.add(urun)
                     OnTeklif.query.filter_by(urun_id=biten_urun_id).delete()
                     db.session.commit()
-                    _havuz_kaynagini_dusur(urun)
+                    _havuz_kaynagini_dusur(
+                        urun,
+                        kapanis["kazanan"],
+                        kapanis["kazanan_id"],
+                        kapanis["pey"],
+                    )
                     urunu_kazanana_sepete_ekle(
                         biten_urun_id,
                         kapanis["kazanan"],
@@ -1895,7 +1913,7 @@ def _aktif_on_teklif_haritasi():
     return harita
 
 
-def _havuz_kaynagini_dusur(sahne_urun):
+def _havuz_kaynagini_dusur(sahne_urun, kazanan_adi="", kazanan_id=None, satis_fiyati=None):
     try:
         from diger_canli_sahne import odunc_birak, odunc_sahne_mi
     except Exception:
@@ -1909,11 +1927,33 @@ def _havuz_kaynagini_dusur(sahne_urun):
         kaynak = db.session.get(Urun, int(kaynak_id))
         if kaynak is None or kaynak.silindi_mi or _otonom_urun_satildi(kaynak):
             return
-        kaynak.durum = "Satıldı"
-        kaynak.kazanan_adi = "Yok"
-        kaynak.kazanan_id = None
+        ad = str(kazanan_adi or "").strip() or "Yok"
+        kaynak.kazanan_adi = ad
+        kaynak.kazanan_id = kazanan_id
+        if satis_fiyati not in (None, "", 0, 0.0):
+            try:
+                kaynak.guncel_fiyat = float(satis_fiyati)
+            except (TypeError, ValueError):
+                pass
         stok_satis_sonrasi_dus(kaynak)
+        try:
+            kalan_stok = int(getattr(kaynak, "stok_adedi", 0) or 0)
+        except (TypeError, ValueError):
+            kalan_stok = 0
+        kaynak.durum = "Aktif" if kalan_stok > 0 else "Satıldı"
         OnTeklif.query.filter_by(urun_id=kaynak.id).delete(synchronize_session=False)
+        try:
+            from tedarikci_havuzu import tedarikci_satis_senkronla
+
+            tedarikci_satis_senkronla(
+                kaynak,
+                kazanan_adi=ad,
+                kazanan_id=kazanan_id,
+                satis_fiyati=satis_fiyati or getattr(kaynak, "guncel_fiyat", None),
+                commit=False,
+            )
+        except Exception as hata:
+            print(f"[TEDARIKCI] odunc kaynak senkronu atlandi: {hata}", flush=True)
         db.session.add(kaynak)
         db.session.commit()
     except Exception:

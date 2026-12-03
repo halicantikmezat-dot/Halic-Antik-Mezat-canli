@@ -127,10 +127,7 @@ def _dukkan(ham):
 
 
 def _kimlik_ham(veri=None):
-    veri = veri or {}
     ham = session.get("kullanici_id") or session.get("musteri_id")
-    if ham in (None, "", "null"):
-        ham = veri.get("kullanici_id") or veri.get("musteri_id")
     try:
         kimlik = int(ham)
     except (TypeError, ValueError):
@@ -642,7 +639,9 @@ def kazan():
         urun_id = int(veri.get("urun_id") or 0)
     except (TypeError, ValueError):
         urun_id = 0
-    if not kimlik or urun_id <= 0:
+    if not kimlik:
+        return jsonify({"success": False, "oturum_gerekli": True, "mesaj": "Oturum gerekli."}), 401
+    if urun_id <= 0:
         return jsonify({"success": False})
     dukkan = _dukkan(veri.get("dukkan"))
     try:

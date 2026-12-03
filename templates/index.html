@@ -6784,13 +6784,14 @@
         const kayitTel = localStorage.getItem('kullanici_tel') || sessionStorage.getItem('kullanici_tel') || localStorage.getItem('halic_antik_tel');
         const kayitMail = localStorage.getItem('halic_antik_mail') || sessionStorage.getItem('halic_antik_mail');
         const girisVar = localStorage.getItem('giris_yapildi') === 'true' || sessionStorage.getItem('giris_yapildi') === 'true';
+        const dogrulanmisBayrak = localStorage.getItem('halic_antik_dogrulandi') || sessionStorage.getItem('halic_antik_dogrulandi');
         if ((kayitAd && kayitAd !== "null" && kayitAd !== "undefined") || (girisVar && kayitId)) {
             kullaniciAdi = (kayitAd || "").replace(/^\[.*?\]\s*/, '').trim();
             kullaniciId = kayitId ? parseInt(kayitId, 10) : null;
             if (!kullaniciId) kullaniciId = null;
             kullaniciTel = kayitTel || "";
             kullaniciMail = kayitMail || "";
-            kullaniciDogrulandi = true;
+            kullaniciDogrulandi = (dogrulanmisBayrak === '1');
             const gosterge = document.getElementById('aktifKullaniciGosterge');
             if (gosterge && kullaniciAdi) gosterge.innerText = kullaniciAdi;
             sepetAdediGuncelle();
@@ -6800,7 +6801,10 @@
                         banEkrani(d.mesaj);
                         return;
                     }
-                    if (d && d.success && d.is_verified) kullaniciDogrulandi = true;
+                    if (d && d.success) {
+                        kullaniciDogrulandi = !!d.is_verified;
+                        try { localStorage.setItem('halic_antik_dogrulandi', kullaniciDogrulandi ? '1' : '0'); } catch (e) {}
+                    }
                 }).catch(function () {});
             }
         }
@@ -8234,9 +8238,23 @@
 
     function sepetVerileriniGetir() {
         const targetUrl = kullaniciId ? `/sepet-getir/${kullaniciId}` : `/sepet-getir/0?ad=${encodeURIComponent(kullaniciAdi)}`;
-        fetch(targetUrl, { cache: "no-store", credentials: "same-origin" }).then(r => r.json()).then(res => {
+        fetch(targetUrl, { cache: "no-store", credentials: "same-origin" }).then(async r => {
+            const res = await r.json().catch(() => ({}));
+            return { ok: r.ok, status: r.status, res };
+        }).then(({ ok, status, res }) => {
             const listDiv = document.getElementById('sepetUrunlerListesi');
-            if (!res.success || !res.urunler || res.urunler.length === 0) {
+            if (status === 401 || (res && res.oturum_gerekli)) {
+                listDiv.innerHTML = '<p style="color:#f59e0b; font-size:10px; padding:8px 0;">Oturumunuz sona erdi, lütfen tekrar giriş yapın.</p>';
+                document.getElementById('sepetAraToplam').innerText = formatFiyat(0);
+                document.getElementById('sepetKargoDestek').innerText = formatFiyat(0);
+                document.getElementById('sepetKargoDestekEtiket').innerText = 'Paylaşım ve beğeni kargo desteği (kargo bedeli):';
+                document.getElementById('sepetKargo').innerText = formatFiyat(0);
+                document.getElementById('sepetGenelToplam').innerText = formatFiyat(0);
+                document.getElementById('sepetAdet').innerText = "0";
+                if (typeof kargoCubugunuYaz === "function") kargoCubugunuYaz(kumbaraYerel(0, 0));
+                return;
+            }
+            if (!ok || !res.success || !res.urunler || res.urunler.length === 0) {
                 listDiv.innerHTML = '<p style="color:var(--text-muted); font-size:9px; padding:8px 0;">Sepetiniz boş.</p>';
                 document.getElementById('sepetAraToplam').innerText = formatFiyat(0);
                 document.getElementById('sepetKargoDestek').innerText = formatFiyat(0);
@@ -8276,10 +8294,18 @@
     
     function gecmisVerileriniGetir() {
         const targetUrl = kullaniciId ? `/siparis-gecmisi/${kullaniciId}` : `/siparis-gecmisi/0?ad=${encodeURIComponent(kullaniciAdi)}`;
-        fetch(targetUrl, { cache: "no-store", credentials: "same-origin" }).then(r => r.json()).then(res => {
+        fetch(targetUrl, { cache: "no-store", credentials: "same-origin" }).then(async r => {
+            const res = await r.json().catch(() => ({}));
+            return { ok: r.ok, status: r.status, res };
+        }).then(({ ok, status, res }) => {
             const listDiv = document.getElementById('gecmisUrunlerListesi');
+            if (status === 401 || (res && res.oturum_gerekli)) {
+                listDiv.innerHTML = '<p style="color:#f59e0b; font-size:10px; padding:8px 0;">Oturumunuz sona erdi, lütfen tekrar giriş yapın.</p>';
+                document.getElementById('gecmisToplamHarcama').innerText = formatFiyat(0);
+                return;
+            }
             const liste = (res && (res.siparisler || res.urunler)) || [];
-            if (!res || !res.success || liste.length === 0) {
+            if (!ok || !res || !res.success || liste.length === 0) {
                 listDiv.innerHTML = '<p style="color:var(--text-muted); font-size:9px; padding:8px 0;">Tamamlanmış sipariş geçmişiniz bulunmuyor.</p>';
                 document.getElementById('gecmisToplamHarcama').innerText = formatFiyat(0);
                 return;
@@ -8507,21 +8533,26 @@
     function hesabiTamamenSil() {
         if (!confirm("Hesabınızı sıfırlayıp yeniden kayıt olmak istiyor musunuz?")) return;
         const id = kullaniciId;
-        localStorage.clear();
-        sessionStorage.clear();
-        document.cookie.split(";").forEach(function (parca) {
-            const ad = parca.split("=")[0].trim();
-            if (!ad) return;
-            document.cookie = ad + "=;expires=Thu, 01 Jan 1970 00:00:00 GMT;path=/";
-        });
         const istek = id
             ? fetch('/hesap_sifirla', {
                 method: 'POST',
                 headers: {'Content-Type': 'application/json'},
+                credentials: 'same-origin',
                 body: JSON.stringify({ musteri_id: id })
             })
-            : Promise.resolve();
-        istek.finally(function () { window.location.reload(); });
+            : Promise.resolve({ ok: true, json: () => Promise.resolve({ success: true }) });
+        istek
+            .then(async function (r) {
+                const veri = r && typeof r.json === 'function' ? await r.json().catch(() => ({})) : {};
+                if (r && r.ok === false && (!veri || !veri.success)) {
+                    throw new Error((veri && veri.mesaj) || "Hesap sıfırlanamadı.");
+                }
+                oturumKalintilariniSil();
+                window.location.reload();
+            })
+            .catch(function (err) {
+                alert((err && err.message) || "Hesap sıfırlanırken bağlantı hatası oluştu.");
+            });
     }
 
     function elestiriGonder() {
@@ -8605,23 +8636,54 @@
         playUserClickSound();
         if (!kullaniciGirisKontrol()) return;
 
-        fetch('/odeme-baslat', {
-            method: 'POST',
-            headers: {'Content-Type': 'application/json'},
-            body: JSON.stringify({
-                musteri_id: kullaniciId,
-                ad: kullaniciAdi,
-                tel: kullaniciTel
+        const sepetUrl = kullaniciId ? `/sepet-getir/${kullaniciId}` : `/sepet-getir/0?ad=${encodeURIComponent(kullaniciAdi)}`;
+        fetch(sepetUrl, { cache: "no-store", credentials: "same-origin" })
+            .then(r => r.json().catch(() => ({})))
+            .then(sepet => {
+                if (sepet && sepet.success) {
+                    const liste = Array.isArray(sepet.urunler) ? sepet.urunler : [];
+                    const ara = Number(sepet.toplam_tutar != null ? sepet.toplam_tutar : (sepet.ara_toplam || 0)) || 0;
+                    const kargo = Number(sepet.kargo_ucreti || 0) || 0;
+                    const destek = Number(sepet.kargo_destegi || 0) || 0;
+                    const net = Number(sepet.net_odenecek != null ? sepet.net_odenecek : (sepet.genel_toplam != null ? sepet.genel_toplam : (ara + kargo - destek))) || 0;
+                    try {
+                        localStorage.setItem('halic_pos_sepet', JSON.stringify({
+                            musteri_id: kullaniciId,
+                            ad: kullaniciAdi,
+                            tel: kullaniciTel,
+                            urunler: liste,
+                            ara_toplam: ara,
+                            kdv_tutari: 0,
+                            kargo_ucreti: kargo,
+                            kargo_destegi: destek,
+                            kargo_destek_yuzde: Number(sepet.kargo_destek_yuzde || 0) || 0,
+                            kargo_destek_etiket: sepet.kargo_destek_etiket || 'Paylaşım ve beğeni kargo desteği (kargo bedeli)',
+                            genel_toplam: net
+                        }));
+                    } catch (e) {}
+                }
             })
-        }).then(r => r.json()).then(res => {
-            if (res.success && res.yonlendir) {
-                window.location.href = res.yonlendir;
-            } else {
-                alert(res.mesaj || "Ödeme başlatılamadı.");
-            }
-        }).catch(() => {
-            alert("Ödeme servisiyle bağlantı kurulamadı.");
-        });
+            .catch(() => {})
+            .finally(() => {
+                fetch('/odeme-baslat', {
+                    method: 'POST',
+                    headers: {'Content-Type': 'application/json'},
+                    credentials: 'same-origin',
+                    body: JSON.stringify({
+                        musteri_id: kullaniciId,
+                        ad: kullaniciAdi,
+                        tel: kullaniciTel
+                    })
+                }).then(r => r.json()).then(res => {
+                    if (res.success && res.yonlendir) {
+                        window.location.href = res.yonlendir;
+                    } else {
+                        alert(res.mesaj || "Ödeme başlatılamadı.");
+                    }
+                }).catch(() => {
+                    alert("Ödeme servisiyle bağlantı kurulamadı.");
+                });
+            });
     }
 
     function closeModal(id) {

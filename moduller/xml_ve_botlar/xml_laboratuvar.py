@@ -9,7 +9,7 @@ from datetime import datetime
 import requests
 import urllib3
 from flask import jsonify, request
-from sqlalchemy import func, or_
+from sqlalchemy import and_, func, or_
 
 from moduller.cekirdek import (
     DUKKANLAR,
@@ -123,6 +123,19 @@ def _havuzda_calistir(islem, zaman_asimi):
 
 
 def _xml_kural_yolu():
+    if os.path.isdir("/var/data"):
+        os.makedirs("/var/data", exist_ok=True)
+        kalici = "/var/data/xml_laboratuvar_kurallar.json"
+        if os.path.isfile(kalici):
+            return kalici
+        yerel = os.path.join(basedir, "instance", "xml_laboratuvar_kurallar.json")
+        if os.path.isfile(yerel):
+            try:
+                import shutil
+                shutil.copy2(yerel, kalici)
+            except OSError:
+                return yerel
+        return kalici
     os.makedirs(os.path.join(basedir, "instance"), exist_ok=True)
     return os.path.join(basedir, "instance", "xml_laboratuvar_kurallar.json")
 
@@ -1215,8 +1228,11 @@ def _xml_kaynakli_urun_kosulu():
     kod_kolonu = getattr(Urun, "xml_kodu", None)
     if kod_kolonu is not None:
         kosullar.append(func.length(func.coalesce(kod_kolonu, "")) > 0)
-    kosullar.append((Urun.tedarikci_id.isnot(None)) & (func.lower(func.coalesce(Urun.kaynak_tipi, "manuel")) != "manuel"))
-    return or_(*kosullar)
+    return and_(
+        or_(*kosullar),
+        Urun.tedarikci_id.is_(None),
+        ~func.lower(func.coalesce(Urun.kaynak_tipi, "")).like("tedarikci:%"),
+    )
 
 
 @app.route("/api/xml-urunleri-temizle", methods=["POST"])

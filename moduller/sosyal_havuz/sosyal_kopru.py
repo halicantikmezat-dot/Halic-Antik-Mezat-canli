@@ -510,12 +510,24 @@ def coklu_yorum_isle(veri):
     platform_adi = _PLATFORMLAR.get(platform_kodu, platform_kodu)
     if current_app.extensions.get("socketio") is None:
         return {"success": False, "kod": 503, "mesaj": "Sohbet hattı hazır değil."}
-    from moduller.sosyal_havuz.canli_durum_ve_pey import mukerrer_kapisi
+    from moduller.sosyal_havuz.canli_durum_ve_pey import havuz_yorumu_isle
 
-    if mukerrer_kapisi(platform_kodu, ad, metin):
+    sonuc = havuz_yorumu_isle(
+        oda,
+        platform_kodu,
+        ad,
+        metin,
+        yerel_kopru=True,
+        hedef_zorunlu=True,
+    )
+    if not sonuc.get("success"):
+        return {
+            "success": False,
+            "kod": int(sonuc.get("kod") or 400),
+            "mesaj": sonuc.get("mesaj") or "Yorum işlenemedi.",
+        }
+    if sonuc.get("tip") == "mukerrer":
         return {"success": True, "kod": 200, "tip": "mukerrer", "dukkan": oda, "mesaj": "Mükerrer yorum yutuldu."}
-    if not _sohbete_yaz(oda, platform_adi, kanal.get("sayfa_adi") or "", ad, metin):
-        return {"success": False, "kod": 503, "mesaj": "Sohbet hattı hazır değil."}
     try:
         _son_etkinlik(kanal.get("id"))
     except Exception as hata:
@@ -527,8 +539,10 @@ def coklu_yorum_isle(veri):
     return {
         "success": True,
         "kod": 200,
-        "tip": "yorum",
-        "dukkan": oda,
+        "tip": sonuc.get("tip") or "yorum",
+        "pey": bool(sonuc.get("pey")),
+        "tutar": sonuc.get("tutar"),
+        "dukkan": sonuc.get("dukkan") or oda,
         "kanal_id": int(kanal.get("id") or 0),
         "rozet": etiket_metni(platform_adi, kanal.get("sayfa_adi") or ""),
     }
@@ -691,7 +705,19 @@ def tumunu_baslat():
         return jsonify({"success": False, "mesaj": "Kanallar başlatılamadı."}), 500
     from hata_izolasyonu import arkaplanda
 
-    arkaplanda("kopru-baslat", lambda: _tum_kanallari_uygula(True))
+    uygulama = current_app._get_current_object()
+
+    def _baslat_isi():
+        with uygulama.app_context():
+            try:
+                _tum_kanallari_uygula(True)
+            finally:
+                try:
+                    _db().session.remove()
+                except Exception:
+                    pass
+
+    arkaplanda("kopru-baslat", _baslat_isi)
     return jsonify({"success": True, "mesaj": "Kanallar arka planda başlatılıyor."})
 
 
@@ -709,7 +735,19 @@ def tumunu_durdur():
         return jsonify({"success": False, "mesaj": "Kanallar durdurulamadı."}), 500
     from hata_izolasyonu import arkaplanda
 
-    arkaplanda("kopru-durdur", lambda: _tum_kanallari_uygula(False))
+    uygulama = current_app._get_current_object()
+
+    def _durdur_isi():
+        with uygulama.app_context():
+            try:
+                _tum_kanallari_uygula(False)
+            finally:
+                try:
+                    _db().session.remove()
+                except Exception:
+                    pass
+
+    arkaplanda("kopru-durdur", _durdur_isi)
     return jsonify({"success": True, "mesaj": "Kanallar arka planda durduruluyor."})
 
 

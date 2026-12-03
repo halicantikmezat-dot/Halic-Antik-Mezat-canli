@@ -58,6 +58,34 @@ def _iban_maskele(deger):
     return metin[:4] + ("*" * (len(metin) - 8)) + metin[-4:]
 
 
+_TR_KUCUK_HARITA = str.maketrans("Iİ", "ıi")
+
+
+def _tr_kucuk(metin):
+    temiz = re.sub(r"\[.*?\]", "", str(metin or "")).strip()
+    temiz = " ".join(temiz.split())
+    return temiz.translate(_TR_KUCUK_HARITA).lower()
+
+
+def _tr_kullanici_bul(ham_ad):
+    hedef = _tr_kucuk(ham_ad)
+    if not hedef:
+        return None
+    ad_duz = " ".join(re.sub(r"\[.*?\]", "", str(ham_ad or "")).split())
+    kayit = Kullanici.query.filter(
+        Kullanici.silindi_mi.is_(False),
+        Kullanici.ad_soyad == ad_duz,
+    ).first()
+    if kayit is not None:
+        return kayit
+    for sat_id, sat_ad in db.session.query(Kullanici.id, Kullanici.ad_soyad).filter(
+        Kullanici.silindi_mi.is_(False)
+    ).all():
+        if _tr_kucuk(sat_ad) == hedef:
+            return db.session.get(Kullanici, sat_id)
+    return None
+
+
 def _tedarikci_ve_katalog_senkronla(urun, silindi=False):
     kaynak = str(getattr(urun, "kaynak_tipi", "") or "")
     if not kaynak.startswith("tedarikci:"):
@@ -67,9 +95,10 @@ def _tedarikci_ve_katalog_senkronla(urun, silindi=False):
     except (TypeError, ValueError):
         return
     try:
-        from tedarikci_modeller import TedarikciUrunleri
+        import tedarikci_havuzu as _th
 
-        satir = db.session.get(TedarikciUrunleri, t_id)
+        _th._sema_emin_ol()
+        satir = db.session.get(_th.TedarikciUrunleri, t_id)
         if satir is None:
             return
         if silindi:
@@ -860,7 +889,7 @@ def musteri_dosya_sil():
     try:
         hedef_kullanici = db.session.get(Kullanici, int(musteri_id)) if musteri_id else None
         if not hedef_kullanici and ham_ad:
-            hedef_kullanici = Kullanici.query.filter(Kullanici.silindi_mi.is_(False), Kullanici.ad_soyad.ilike(saf_isim_temizle(ham_ad))).first()
+            hedef_kullanici = _tr_kullanici_bul(ham_ad)
         if hedef_kullanici:
             SepetItem.query.filter_by(musteri_id=hedef_kullanici.id).delete()
             satilanlar = Urun.query.filter(or_(Urun.durum == "Satıldı", Urun.durum == "satildi"), Urun.silindi_mi.is_(False), Urun.kazanan_id == hedef_kullanici.id).all()
@@ -1689,7 +1718,11 @@ def excel_indir():
 @app.route("/admin/bizimhesap-aktarim-excel", methods=["GET"])
 @admin_required
 def bizimhesap_aktarim_excel():
-    kuyruk_dosyasi = "bizimhesap_kuyruk.json"
+    kuyruk_dosyasi = (
+        "/var/data/bizimhesap_kuyruk.json"
+        if os.path.isdir("/var/data") and os.path.isfile("/var/data/bizimhesap_kuyruk.json")
+        else "bizimhesap_kuyruk.json"
+    )
     satirlar = []
     if os.path.exists(kuyruk_dosyasi):
         try:
@@ -1874,18 +1907,13 @@ def itiraz_duzelt_bildir():
         return jsonify({"success": False, "mesaj": "Kayıt bulunamadı."})
     kayit.durum = "Düzeltildi"
     db.session.commit()
-    musteri_adi = saf_isim_temizle(getattr(kayit, "musteri_adi", "") or "")
-    kullanici = None
-    if musteri_adi:
-        kullanici = Kullanici.query.filter(
-            Kullanici.silindi_mi.is_(False),
-            func.lower(Kullanici.ad_soyad) == musteri_adi.lower(),
-        ).first()
+    ham_musteri = re.sub(r"\[.*?\]", "", str(getattr(kayit, "musteri_adi", "") or "")).strip()
+    kullanici = _tr_kullanici_bul(ham_musteri) if ham_musteri else None
     bildirim = {
         "id": kayit.id,
         "kaynak": kaynak,
         "musteri_id": kullanici.id if kullanici else None,
-        "musteri_adi": musteri_adi or (getattr(kayit, "musteri_adi", "") or ""),
+        "musteri_adi": (kullanici.ad_soyad if kullanici else ham_musteri) or (getattr(kayit, "musteri_adi", "") or ""),
         "mesaj": "İtirazınız incelendi ve yönetici tarafından düzeltildi.",
     }
     bildirildi = False
@@ -1909,9 +1937,10 @@ def itiraz_duzelt_bildir():
 def admin_sms_gonder():
     import smtplib
     from email.mime.text import MIMEText
+    from moduller.web_panel.guvenlik import _smtp_gercek_socket, _smtp_is_kilidi
 
     veri = request.json or {}
-    musteri_adi = saf_isim_temizle(veri.get("musteri_adi") or veri.get("musteri") or "")
+    musteri_adi = re.sub(r"\[.*?\]", "", str(veri.get("musteri_adi") or veri.get("musteri") or "")).strip()
     urunler_metni = str(veri.get("urunler_metni") or veri.get("urunler") or "").strip()[:500]
     try:
         tutar = round(float(veri.get("tutar") or 0), 2)
@@ -1923,10 +1952,7 @@ def admin_sms_gonder():
         musteri_id = 0
     kullanici = db.session.get(Kullanici, musteri_id) if musteri_id > 0 else None
     if kullanici is None and musteri_adi:
-        kullanici = Kullanici.query.filter(
-            Kullanici.silindi_mi.is_(False),
-            func.lower(Kullanici.ad_soyad) == musteri_adi.lower(),
-        ).first()
+        kullanici = _tr_kullanici_bul(musteri_adi)
     if kullanici is None:
         return jsonify({"success": False, "mesaj": "Müşteri kaydı bulunamadı."}), 404
 
@@ -1971,22 +1997,33 @@ def admin_sms_gonder():
     smtp_host = (os.environ.get("SMTP_HOST") or "").strip()
     smtp_port = int(os.environ.get("SMTP_PORT") or 587)
     smtp_user = (os.environ.get("SMTP_USER") or "").strip()
-    smtp_pass = (os.environ.get("SMTP_PASS") or "").strip()
+    smtp_pass = (os.environ.get("SMTP_PASSWORD") or os.environ.get("SMTP_PASS") or "").strip()
     if smtp_host and kullanici.email:
         try:
             msg = MIMEText(mesaj_metni, "plain", "utf-8")
             msg["Subject"] = "HAMİDOCANLI Mezat Ödeme Hatırlatması"
-            msg["From"] = smtp_user or "no-reply@hamidocanli.com"
+            msg["From"] = (os.environ.get("SMTP_FROM") or "").strip() or smtp_user or "no-reply@hamidocanli.com"
             msg["To"] = kullanici.email
-            with smtplib.SMTP(smtp_host, smtp_port, timeout=6) as s:
-                s.ehlo()
+            gercek_socket = _smtp_gercek_socket()
+            eski_socket = smtplib.socket
+            with _smtp_is_kilidi():
+                if gercek_socket is not None:
+                    smtplib.socket = gercek_socket
                 try:
-                    s.starttls()
-                except Exception:
-                    pass
-                if smtp_user and smtp_pass:
-                    s.login(smtp_user, smtp_pass)
-                s.send_message(msg)
+                    with smtplib.SMTP(smtp_host, smtp_port, timeout=8) as s:
+                        s.ehlo()
+                        if os.environ.get("SMTP_TLS", "1") != "0":
+                            try:
+                                s.starttls()
+                                if getattr(s, "sock", None) is not None:
+                                    s.sock.settimeout(8)
+                            except Exception:
+                                pass
+                        if smtp_user and smtp_pass:
+                            s.login(smtp_user, smtp_pass)
+                        s.send_message(msg)
+                finally:
+                    smtplib.socket = eski_socket
             kanallar.append("E-posta")
         except Exception as hata:
             print(f"[BILDIRIM] SMTP hatasi: {hata}", flush=True)

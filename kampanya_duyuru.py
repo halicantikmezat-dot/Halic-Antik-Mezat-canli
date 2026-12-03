@@ -11,7 +11,8 @@ from flask import Blueprint, current_app, jsonify, request, session
 bp = Blueprint("kampanya_duyuru", __name__)
 
 _KOK = os.path.dirname(os.path.abspath(__file__))
-_JSON = os.path.join(_KOK, "data", "active_campaign.json")
+_YEREL_JSON = os.path.join(_KOK, "data", "active_campaign.json")
+_JSON = "/var/data/active_campaign.json" if os.path.isdir("/var/data") else _YEREL_JSON
 _UZANTILAR = {".jpg", ".jpeg", ".png", ".webp"}
 _DURUMLAR = {"draft", "published", "archived"}
 _KONTROL = re.compile(r"[\x00-\x1f\x7f]")
@@ -74,7 +75,7 @@ def _gorsel_klasoru():
     except Exception:
         kok = ""
     if not kok:
-        kok = os.path.join(_KOK, "static", "uploads")
+        kok = "/var/data/uploads" if os.path.isdir("/var/data") else os.path.join(_KOK, "static", "uploads")
     klasor = os.path.join(kok, "campaigns")
     os.makedirs(klasor, exist_ok=True)
     return klasor
@@ -173,9 +174,10 @@ def _normalize(ham):
 
 def oku():
     try:
-        if not os.path.isfile(_JSON):
+        kaynak = _JSON if os.path.isfile(_JSON) else (_YEREL_JSON if os.path.isfile(_YEREL_JSON) else "")
+        if not kaynak:
             return bos_kayit()
-        with open(_JSON, "r", encoding="utf-8") as dosya:
+        with open(kaynak, "r", encoding="utf-8") as dosya:
             return _normalize(json.load(dosya))
     except Exception:
         return bos_kayit()

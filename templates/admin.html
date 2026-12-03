@@ -1782,7 +1782,6 @@
             socket.emit("join_dukkan", { dukkan: "diger", isim: "Yonetici", dinle: true });
         }
         if (typeof kameraYayininiYenile === "function") kameraYayininiYenile();
-        if (typeof digerMikrofonDurumunuBildir === "function") digerMikrofonDurumunuBildir();
         if (typeof digerYayinSesIzleriniUygula === "function") digerYayinSesIzleriniUygula();
     }
     socket.on("connect", yoneticiOdayaGir);
@@ -1891,16 +1890,17 @@
 
     function digerMikrofonDurumunuBildir() {
         if (!digerMikrofonOdasiMi() || !socket) return;
+        const rejiKapali = typeof digerRejiMute !== "undefined" && !!digerRejiMute;
         socket.emit("diger_mikrofon_durum", {
             dukkan: "diger",
-            mic_kapali: !adminSesAcik
+            mic_kapali: rejiKapali
         });
     }
 
     function digerYayinSesIzleriniUygula() {
         if (!digerMikrofonOdasiMi()) return;
         const rejiKapali = typeof digerRejiMute !== "undefined" && !!digerRejiMute;
-        const acik = !!adminSesAcik && !rejiKapali;
+        const acik = !rejiKapali;
         let patronDahil = false;
         try { patronDahil = rejiHedefKodu() === "diger"; } catch (e) { patronDahil = false; }
         function yaz(akis) {
@@ -1922,13 +1922,6 @@
             adminSesDugmesi.textContent = adminSesAcik ? "Ses açık" : "Ses kapalı";
             adminSesDugmesi.style.background = adminSesAcik ? "#166534" : "";
             if (!adminSesAcik) calanSesiDurdur();
-            if (typeof patronYayinda !== "undefined" && patronYayinda) {
-                if (adminSesAcik) patronCanliSesiBaslat();
-                else patronCanliSesDurdur();
-            }
-            if (!digerMikrofonOdasiMi()) return;
-            digerYayinSesIzleriniUygula();
-            digerMikrofonDurumunuBildir();
         });
     }
 
@@ -4278,7 +4271,7 @@
             patronSesIslem = patronSesCtx.createScriptProcessor(4096, 1, 1);
             patronPcmSira = 0;
             patronSesIslem.onaudioprocess = function (ev) {
-                if (!patronYayinda || !adminSesAcik || moderatorBasili) return;
+                if (!patronYayinda || moderatorBasili) return;
                 const hedef = rejiHedefKodu();
                 if (hedef === "diger" && digerRejiMute) return;
                 const ornek = ev.inputBuffer.getChannelData(0);
@@ -4308,7 +4301,7 @@
     }
 
     function yayinDilimiBaslat() {
-        if (!patronYayinda || !adminSesAcik || !moderatorAkis || !window.MediaRecorder) return;
+        if (!patronYayinda || !moderatorAkis || !window.MediaRecorder) return;
         const mime = moderatorMime();
         let rec;
         try {
@@ -4321,10 +4314,10 @@
         rec.ondataavailable = function (ev) {
             if (!patronYayinda || !ev.data || !ev.data.size) return;
             const hedef = rejiHedefKodu();
-            if (hedef === "diger" && (digerRejiMute || !adminSesAcik)) return;
+            if (hedef === "diger" && digerRejiMute) return;
             blobBase64(ev.data).then(function (b64) {
                 const hedefSimdi = rejiHedefKodu();
-                if (hedefSimdi === "diger" && (digerRejiMute || !adminSesAcik)) return;
+                if (hedefSimdi === "diger" && digerRejiMute) return;
                 if (!b64 || !patronYayinda) return;
                 moderatorSira += 1;
                 socket.emit("moderator_ses_parcasi", {
@@ -4353,7 +4346,7 @@
             }
             if (typeof digerYayinSesIzleriniUygula === "function") digerYayinSesIzleriniUygula();
             patronTanimaDurdur();
-            if (adminSesAcik) patronCanliSesiBaslat();
+            patronCanliSesiBaslat();
         } catch (err) {
             patronYayinda = false;
             alert("Mikrofon erişim izni verilmedi: " + err);

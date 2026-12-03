@@ -3,16 +3,18 @@
 import gzip
 import json
 import os
+import re
 import threading
 import time
 import uuid
 from datetime import datetime
 
 from flask import Response, jsonify, render_template, request, send_from_directory, session
-from sqlalchemy import or_
+from sqlalchemy import or_, text
 
 from moduller.cekirdek import (
     DUKKANLAR,
+    IS_SQLITE,
     _ANASAYFA_TTL_SANIYE,
     _YUKLEME_MIME,
     _anasayfa_dukkan_kilidi,
@@ -56,6 +58,34 @@ from moduller.web_panel.modeller import (
     icerik_maddelerini_oku,
     kurumsal_bilgileri_oku,
 )
+
+
+_TR_KUCUK_HARITA = str.maketrans("Iİ", "ıi")
+
+
+def _tr_kucuk(metin):
+    temiz = re.sub(r"\[.*?\]", "", str(metin or "")).strip()
+    temiz = " ".join(temiz.split())
+    return temiz.translate(_TR_KUCUK_HARITA).lower()
+
+
+def _tr_kullanici_bul(ham_ad):
+    hedef = _tr_kucuk(ham_ad)
+    if not hedef:
+        return None
+    duz = " ".join(re.sub(r"\[.*?\]", "", str(ham_ad or "")).split())
+    kayit = Kullanici.query.filter(
+        Kullanici.silindi_mi.is_(False),
+        Kullanici.ad_soyad == duz,
+    ).first()
+    if kayit is not None:
+        return kayit
+    for sat_id, sat_ad in db.session.query(Kullanici.id, Kullanici.ad_soyad).filter(
+        Kullanici.silindi_mi.is_(False)
+    ).all():
+        if _tr_kucuk(sat_ad) == hedef:
+            return db.session.get(Kullanici, sat_id)
+    return None
 
 
 def _yetkili_musteri_kim(hedef_id=0):
@@ -344,13 +374,19 @@ def izleyici_fanus_tepkisi():
     simge = str(veri.get("simge") or "")
     if simge not in ("🔥", "👏", "💎"):
         return jsonify({"success": False, "puan": False}), 400
-    ham = session.get("kullanici_id") or session.get("musteri_id") or veri.get("kullanici_id")
     try:
-        kimlik = int(ham)
+        oturum_kid = int(session.get("kullanici_id") or session.get("musteri_id") or 0)
     except (TypeError, ValueError):
-        return jsonify({"success": True, "puan": False, "giris": False})
-    if kimlik <= 0:
-        return jsonify({"success": True, "puan": False, "giris": False})
+        oturum_kid = 0
+    try:
+        istenen_kid = int(veri.get("kullanici_id") or 0)
+    except (TypeError, ValueError):
+        istenen_kid = 0
+    if oturum_kid <= 0:
+        return jsonify({"success": False, "puan": False, "giris": False, "oturum_gerekli": True}), 401
+    if istenen_kid > 0 and istenen_kid != oturum_kid:
+        return jsonify({"success": False, "puan": False, "mesaj": "Başka bir üye adına işlem yapılamaz."}), 403
+    kimlik = oturum_kid
     dukkan = dukkan_dogrula(veri.get("dukkan"))
     try:
         from fanus_yarisi import _YORUM_ARALIGI, _odul_yaz, _son_yorum
@@ -482,8 +518,7 @@ def sepet_getir(musteri_id):
     kullanici = db.session.get(Kullanici, hedef_id) if hedef_id > 0 else None
     url_ad = request.args.get("ad", "").strip()
     if kim == "admin" and not kullanici and url_ad:
-        saf_ad = saf_isim_temizle(url_ad)
-        kullanici = Kullanici.query.filter(Kullanici.silindi_mi.is_(False), Kullanici.ad_soyad.ilike(saf_ad)).first()
+        kullanici = _tr_kullanici_bul(url_ad)
     items = SepetItem.query.filter_by(musteri_id=kullanici.id).all() if kullanici else []
     ekli_urun_idler = set()
     sepet_listesi = []
@@ -658,20 +693,164 @@ def odeme_baslat():
 
 
 _POS_KILIT = threading.Lock()
+_POS_TABLO_HAZIR = False
 
 
 def _pos_siparis_dosyasi():
+    if os.path.isdir("/var/data"):
+        os.makedirs("/var/data", exist_ok=True)
+        return "/var/data/pos_siparisler.json"
     os.makedirs(os.path.join(basedir, "instance"), exist_ok=True)
     return os.path.join(basedir, "instance", "pos_siparisler.json")
 
 
-def _pos_siparisleri_oku():
+def _pos_tabloyu_hazirla():
+    global _POS_TABLO_HAZIR
+    if _POS_TABLO_HAZIR:
+        return
+    kimlik = "id INTEGER PRIMARY KEY AUTOINCREMENT" if IS_SQLITE else "id SERIAL PRIMARY KEY"
+    db.session.execute(
+        text(
+            f"""
+            CREATE TABLE IF NOT EXISTS pos_siparisler (
+                {kimlik},
+                siparis_no VARCHAR(64) UNIQUE NOT NULL,
+                tarih VARCHAR(32) NOT NULL,
+                musteri_id INTEGER,
+                ad VARCHAR(160) NOT NULL,
+                telefon VARCHAR(40) NOT NULL,
+                adres TEXT NOT NULL,
+                urunler_json TEXT NOT NULL,
+                ara_toplam DOUBLE PRECISION NOT NULL DEFAULT 0,
+                kdv_tutari DOUBLE PRECISION NOT NULL DEFAULT 0,
+                kargo_ucreti DOUBLE PRECISION NOT NULL DEFAULT 0,
+                kargo_destegi DOUBLE PRECISION NOT NULL DEFAULT 0,
+                kargo_destek_yuzde INTEGER NOT NULL DEFAULT 0,
+                genel_toplam DOUBLE PRECISION NOT NULL DEFAULT 0,
+                odeme VARCHAR(40) NOT NULL DEFAULT 'Havale/EFT',
+                durum VARCHAR(64) NOT NULL DEFAULT 'Havale Bekleniyor'
+            )
+            """
+        )
+    )
+    db.session.commit()
+    _POS_TABLO_HAZIR = True
+
+
+def _pos_siparis_db_kaydet(kayit):
     try:
-        with open(_pos_siparis_dosyasi(), "r", encoding="utf-8") as f:
-            gelen = json.load(f)
-    except (OSError, ValueError):
-        return []
-    return gelen if isinstance(gelen, list) else []
+        _pos_tabloyu_hazirla()
+        db.session.execute(
+            text(
+                """
+                INSERT INTO pos_siparisler (
+                    siparis_no, tarih, musteri_id, ad, telefon, adres, urunler_json,
+                    ara_toplam, kdv_tutari, kargo_ucreti, kargo_destegi,
+                    kargo_destek_yuzde, genel_toplam, odeme, durum
+                ) VALUES (
+                    :siparis_no, :tarih, :musteri_id, :ad, :telefon, :adres, :urunler_json,
+                    :ara_toplam, :kdv_tutari, :kargo_ucreti, :kargo_destegi,
+                    :kargo_destek_yuzde, :genel_toplam, :odeme, :durum
+                )
+                """
+            ),
+            {
+                "siparis_no": str(kayit.get("siparis_no") or "")[:64],
+                "tarih": str(kayit.get("tarih") or "")[:32],
+                "musteri_id": int(kayit.get("musteri_id") or 0) or None,
+                "ad": str(kayit.get("ad") or "")[:160],
+                "telefon": str(kayit.get("telefon") or "")[:40],
+                "adres": str(kayit.get("adres") or ""),
+                "urunler_json": json.dumps(kayit.get("urunler") or [], ensure_ascii=False),
+                "ara_toplam": float(kayit.get("ara_toplam") or 0),
+                "kdv_tutari": float(kayit.get("kdv_tutari") or 0),
+                "kargo_ucreti": float(kayit.get("kargo_ucreti") or 0),
+                "kargo_destegi": float(kayit.get("kargo_destegi") or 0),
+                "kargo_destek_yuzde": int(kayit.get("kargo_destek_yuzde") or 0),
+                "genel_toplam": float(kayit.get("genel_toplam") or 0),
+                "odeme": str(kayit.get("odeme") or "Havale/EFT")[:40],
+                "durum": str(kayit.get("durum") or "Havale Bekleniyor")[:64],
+            },
+        )
+        db.session.commit()
+        return True
+    except Exception as hata:
+        try:
+            db.session.rollback()
+        except Exception:
+            pass
+        print(f"[POS] DB siparis kaydi atlandi: {hata}", flush=True)
+        return False
+
+
+def _pos_siparisleri_oku():
+    kayitlar = []
+    gorulen = set()
+    try:
+        _pos_tabloyu_hazirla()
+        satirlar = (
+            db.session.execute(
+                text(
+                    "SELECT siparis_no, tarih, musteri_id, ad, telefon, adres, urunler_json, "
+                    "ara_toplam, kdv_tutari, kargo_ucreti, kargo_destegi, "
+                    "kargo_destek_yuzde, genel_toplam, odeme, durum "
+                    "FROM pos_siparisler ORDER BY id ASC"
+                )
+            )
+            .mappings()
+            .all()
+        )
+        for s in satirlar:
+            try:
+                urunler = json.loads(s["urunler_json"] or "[]")
+            except (TypeError, ValueError):
+                urunler = []
+            no = s["siparis_no"]
+            gorulen.add(no)
+            kayitlar.append({
+                "siparis_no": no,
+                "tarih": s["tarih"],
+                "musteri_id": s["musteri_id"],
+                "ad": s["ad"],
+                "telefon": s["telefon"],
+                "adres": s["adres"],
+                "urunler": urunler if isinstance(urunler, list) else [],
+                "ara_toplam": float(s["ara_toplam"] or 0),
+                "kdv_tutari": float(s["kdv_tutari"] or 0),
+                "kargo_ucreti": float(s["kargo_ucreti"] or 0),
+                "kargo_destegi": float(s["kargo_destegi"] or 0),
+                "kargo_destek_yuzde": int(s["kargo_destek_yuzde"] or 0),
+                "genel_toplam": float(s["genel_toplam"] or 0),
+                "odeme": s["odeme"],
+                "durum": s["durum"],
+            })
+    except Exception:
+        try:
+            db.session.rollback()
+        except Exception:
+            pass
+    adaylar = [_pos_siparis_dosyasi()]
+    yerel = os.path.join(basedir, "instance", "pos_siparisler.json")
+    if yerel not in adaylar:
+        adaylar.append(yerel)
+    for yol in adaylar:
+        try:
+            with open(yol, "r", encoding="utf-8") as f:
+                gelen = json.load(f)
+        except (OSError, ValueError):
+            gelen = []
+        if not isinstance(gelen, list):
+            continue
+        for kayit in gelen:
+            if not isinstance(kayit, dict):
+                continue
+            no = str(kayit.get("siparis_no") or "")
+            if no and no in gorulen:
+                continue
+            if no:
+                gorulen.add(no)
+            kayitlar.append(kayit)
+    return kayitlar
 
 
 @app.route("/pos")
@@ -713,10 +892,7 @@ def pos_siparis_onayla():
     telefon = str(veri.get("telefon") or veri.get("tel") or "").strip()
     adres = str(veri.get("adres") or "").strip()
     urunler = veri.get("urunler") if isinstance(veri.get("urunler"), list) else []
-    try:
-        kdv_tutari = round(float(veri.get("kdv_tutari") or 0), 2)
-    except (TypeError, ValueError):
-        kdv_tutari = 0.0
+    kdv_tutari = 0.0
     if not ad or not telefon or not adres:
         return jsonify({"success": False, "mesaj": "Ad soyad, telefon ve teslimat adresi zorunludur."}), 400
     if not urunler:
@@ -750,8 +926,6 @@ def pos_siparis_onayla():
     if not isinstance(yazan, str):
         siparis_musteri = yazan
     kargo_ozet = kumbara_hesapla(sum(fiyatlar), komisyon_oranlari=komisyon_oranlarini_oku(idler), hak_edis=kargo_hak_edisi_var(siparis_musteri))
-    if kdv_tutari < 0:
-        kdv_tutari = 0.0
     siparis_no = "SIP-" + datetime.now().strftime("%Y%m%d") + "-" + uuid.uuid4().hex[:6].upper()
     kayit = {
         "siparis_no": siparis_no,
@@ -764,13 +938,24 @@ def pos_siparis_onayla():
         "genel_toplam": round(kargo_ozet["net_odenecek"] + kdv_tutari, 2),
         "odeme": "Havale/EFT", "durum": "Havale Bekleniyor",
     }
+    db_kaydedildi = _pos_siparis_db_kaydet(kayit)
+    dosya_kaydedildi = False
     try:
         with _POS_KILIT:
-            liste = _pos_siparisleri_oku()
+            try:
+                with open(_pos_siparis_dosyasi(), "r", encoding="utf-8") as f:
+                    liste = json.load(f)
+                if not isinstance(liste, list):
+                    liste = []
+            except (OSError, ValueError):
+                liste = []
             liste.append(kayit)
             with open(_pos_siparis_dosyasi(), "w", encoding="utf-8") as f:
                 json.dump(liste, f, ensure_ascii=False, indent=2)
+        dosya_kaydedildi = True
     except OSError:
+        pass
+    if not db_kaydedildi and not dosya_kaydedildi:
         return jsonify({"success": False, "mesaj": "Sipariş kaydedilemedi."}), 500
     try:
         hedef_idler = sorted({uid for uid in idler if uid > 0})
@@ -836,13 +1021,25 @@ def on_teklif_ver():
         urun_id = int(raw_uid)
     except Exception:
         return jsonify({"success": False, "mesaj": "Geçersiz ürün ID!"})
+    try:
+        hedef_mid = int(musteri_id or 0)
+    except (TypeError, ValueError):
+        hedef_mid = 0
+    kim, oturum_id = _yetkili_musteri_kim(hedef_mid)
+    if kim is None:
+        return jsonify({"success": False, "oturum_gerekli": True, "kayit_gerekli": True, "mesaj": "⚠️ Ön teklif verebilmek için üye girişi yapmanız zorunludur!"}), 401
+    if kim == "yasak":
+        return jsonify({"success": False, "mesaj": "Başka bir üye adına ön teklif verilemez."}), 403
     kullanici = None
-    if musteri_id:
-        kullanici = db.session.get(Kullanici, int(musteri_id))
-        if kullanici:
-            musteri_adi = kullanici.ad_soyad
-    elif musteri_adi:
-        kullanici = Kullanici.query.filter(Kullanici.silindi_mi.is_(False), Kullanici.ad_soyad.ilike(saf_isim_temizle(musteri_adi))).first()
+    if kim == "admin":
+        if hedef_mid > 0:
+            kullanici = db.session.get(Kullanici, hedef_mid)
+        elif musteri_adi:
+            kullanici = _tr_kullanici_bul(musteri_adi)
+    else:
+        kullanici = db.session.get(Kullanici, oturum_id)
+    if kullanici:
+        musteri_adi = kullanici.ad_soyad
     if not kullanici or not kullanici.email or not kullanici.telefon:
         return jsonify({"success": False, "kayit_gerekli": True, "mesaj": "⚠️ Ön teklif verebilmek için Ad, Telefon ve E-posta ile kayıt olmanız zorunludur!"})
     uygun, uyari, ek = pey_yetkisi(kullanici)

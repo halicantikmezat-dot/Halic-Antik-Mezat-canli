@@ -2,12 +2,14 @@
 
 import os
 import time
+import uuid
 
 from sqlalchemy import text
 
 _db = None
 _redis = None
 _kilit_sure = 45
+INSTANCE_UUID = uuid.uuid4().hex[:8]
 
 
 def bagla(db):
@@ -290,7 +292,7 @@ def lider_ol(dukkan, sure=None, zorla=False):
 
     zorla=True: "17 Salonu Başlat" takılı kalmış lider kilidini bu sürece devreder.
     """
-    pid = str(os.getpid())
+    pid = f"{os.getpid()}:{INSTANCE_UUID}"
     simdi = time.time()
     pencere = float(sure or _kilit_sure)
     if _redis is not None:
@@ -317,7 +319,7 @@ def lider_ol(dukkan, sure=None, zorla=False):
 
 
 def lider_birak(dukkan):
-    pid = str(os.getpid())
+    pid = f"{os.getpid()}:{INSTANCE_UUID}"
     if _redis is not None:
         try:
             anahtar = f"halic:dukkan:lider:{dukkan}"

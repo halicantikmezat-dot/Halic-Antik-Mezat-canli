@@ -13,9 +13,10 @@ from flask import Blueprint, jsonify, request, send_file
 
 _KOK = os.path.abspath(os.path.dirname(__file__))
 _INSTANCE = os.path.join(_KOK, "instance")
-_HAVUZ_YOL = os.path.join(_INSTANCE, "katalog_havuzu.json")
-_XML_YOL = os.path.join(_INSTANCE, "kendi_xml.json")
-_MEDYA = os.path.join(_INSTANCE, "katalog_havuzu_medya")
+_KALICI_KOK = "/var/data" if os.path.isdir("/var/data") else _INSTANCE
+_HAVUZ_YOL = os.path.join(_KALICI_KOK, "katalog_havuzu.json")
+_XML_YOL = os.path.join(_KALICI_KOK, "kendi_xml.json")
+_MEDYA = os.path.join(_KALICI_KOK, "katalog_havuzu_medya")
 _KILIT = threading.Lock()
 _TARAMA = {"id": ""}
 
@@ -66,7 +67,11 @@ def katalog_havuzu_bagla(app, admin_required, analiz_fn, siniflandir_fn, dukkanl
 
 def _oku(yol):
     if not os.path.isfile(yol):
-        return []
+        yedek = os.path.join(_INSTANCE, os.path.basename(yol))
+        if yedek != yol and os.path.isfile(yedek):
+            yol = yedek
+        else:
+            return []
     try:
         with open(yol, "r", encoding="utf-8") as dosya:
             veri = json.load(dosya)
@@ -76,7 +81,7 @@ def _oku(yol):
 
 
 def _yaz(yol, kayitlar):
-    os.makedirs(_INSTANCE, exist_ok=True)
+    os.makedirs(os.path.dirname(yol) or _INSTANCE, exist_ok=True)
     gecici = yol + ".tmp"
     with open(gecici, "w", encoding="utf-8") as dosya:
         json.dump(kayitlar, dosya, ensure_ascii=False)
@@ -468,6 +473,10 @@ def _medya(oge_id):
             return jsonify({"success": False, "mesaj": "Medya yok."}), 404
         ad = os.path.basename(kayit.get("dosya") or "")
     yol = os.path.join(_MEDYA, ad) if ad else ""
+    if ad and not os.path.isfile(yol):
+        yedek = os.path.join(_INSTANCE, "katalog_havuzu_medya", ad)
+        if os.path.isfile(yedek):
+            yol = yedek
     if not ad or not os.path.isfile(yol):
         return jsonify({"success": False, "mesaj": "Medya dosyası yok."}), 404
     return send_file(yol, mimetype=_UZANTI.get(_uzanti(ad), "application/octet-stream"), conditional=True)

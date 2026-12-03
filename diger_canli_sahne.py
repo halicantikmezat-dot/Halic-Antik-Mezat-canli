@@ -619,7 +619,7 @@ KARGO_UCRET_SABIT = 150.0
 KARGO_WEB_ORAN = 0.10
 KARGO_PUAN_ORAN = 0.10
 KARGO_PUAN_LIMIT = 750.0
-KARGO_ACIK_BAREMLER = (15.0, 25.0)
+KARGO_ACIK_BAREMLER = (15.0, 20.0, 25.0)
 
 
 def _donem_tarihi(an=None):
@@ -851,11 +851,13 @@ def kumbara_gece_birlestir(ram_kayitlari, donem=None):
 
 
 def _barem_acik(oran):
-    """Platform kargo desteği yalnız %15 ve %25 komisyonda açıktır."""
+    """Platform kargo desteği %15 ve %20+ (%20, %25 dahil) komisyonda açıktır."""
     try:
         deger = float(oran)
     except (TypeError, ValueError):
         return False
+    if deger >= 19.95:
+        return True
     for hedef in KARGO_ACIK_BAREMLER:
         if abs(deger - hedef) < 0.05:
             return True
@@ -863,7 +865,7 @@ def _barem_acik(oran):
 
 
 def barem_kargo_destegi_acik(komisyon_oranlari):
-    """Listedeki her ürün %15 veya %25 değilse destek kapalıdır. %5 ve %10 altı 0 TL."""
+    """Listedeki her ürün %15 veya %20+ değilse destek kapalıdır. %5 ve %10 altı 0 TL."""
     if not komisyon_oranlari:
         return False
     for oran in komisyon_oranlari:

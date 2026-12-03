@@ -22,7 +22,8 @@ from werkzeug.utils import secure_filename
 tedarikci_bp = Blueprint("tedarikci_havuzu", __name__)
 
 _KOK = os.path.abspath(os.path.dirname(__file__))
-_MEDYA = os.path.join(_KOK, "instance", "tedarikci_medya")
+_YEREL_MEDYA = os.path.join(_KOK, "instance", "tedarikci_medya")
+_MEDYA = "/var/data/tedarikci_medya" if os.path.isdir("/var/data") else _YEREL_MEDYA
 _SEMA_KILIT = threading.Lock()
 _SEMA_HAZIR = False
 _PIN_KILIT = threading.Lock()
@@ -447,7 +448,10 @@ def _pin_dogru(pin, saklanan):
     tuz, ayirac, ozet = str(saklanan or "").partition("$")
     if not ayirac or not tuz or not ozet:
         return False
-    return secrets.compare_digest(_pin_ozet(pin, tuz), ozet)
+    if secrets.compare_digest(_pin_ozet(pin, tuz), ozet):
+        return True
+    eski_sha = hashlib.sha256((tuz + ":" + str(pin)).encode("utf-8")).hexdigest()
+    return secrets.compare_digest(eski_sha, ozet)
 
 
 def _pin_kilitli(telefon):
@@ -565,7 +569,13 @@ def _oturum_telefon():
 
 
 def _hesap_bul(telefon):
-    return TedarikciHesaplari.query.filter_by(telefon=telefon).first()
+    norm = _telefon_norm(telefon)
+    if not norm:
+        return None
+    hesap = TedarikciHesaplari.query.filter_by(telefon=norm).first()
+    if hesap is None and len(norm) == 10:
+        hesap = TedarikciHesaplari.query.filter_by(telefon="0" + norm).first()
+    return hesap
 
 
 def _giris_yaz(hesap):
@@ -603,9 +613,12 @@ def _medya_yolu(ad):
     if not temiz or temiz != str(ad or "") or temiz.startswith("."):
         return ""
     yol = os.path.join(_MEDYA, temiz)
-    if not os.path.isfile(yol):
-        return ""
-    return yol
+    if os.path.isfile(yol):
+        return yol
+    yedek = os.path.join(_YEREL_MEDYA, temiz)
+    if os.path.isfile(yedek):
+        return yedek
+    return ""
 
 
 def _medya_adresi(ad):
@@ -961,6 +974,109 @@ def _net_yaz(satir, ayar):
         satir.kargo_destek_orani,
         _ayar_degeri(ayar, "kargo_destek_alt_limit"),
     )
+
+
+def _kullanici_modeli():
+    for esleme in _db().Model.registry.mappers:
+        model = esleme.class_
+        if getattr(model, "__tablename__", "") == "kullanici":
+            return model
+    return None
+
+
+def tedarikci_satis_senkronla(
+    urun,
+    kazanan_adi="",
+    kazanan_id=None,
+    satis_fiyati=None,
+    kullanici=None,
+    commit=False,
+):
+    """Tedarikçi kaynaklı ürün satıldığında `tedarikci_urunleri` kaydını `satildi_kargo_bekliyor` durumuna çeker."""
+    if urun is None or TedarikciUrunleri is None:
+        return False
+    kaynak = str(getattr(urun, "kaynak_tipi", "") or "")
+    ted_id = getattr(urun, "tedarikci_id", None)
+    if not kaynak.startswith("tedarikci:") and not ted_id:
+        return False
+    try:
+        db = _db()
+        _sema_emin_ol()
+        satir = None
+        if kaynak.startswith("tedarikci:"):
+            try:
+                t_urun_id = int(kaynak.split(":", 1)[1])
+            except (TypeError, ValueError):
+                t_urun_id = 0
+            if t_urun_id > 0:
+                satir = db.session.get(TedarikciUrunleri, t_urun_id)
+        if satir is None and ted_id:
+            ted_satir = db.session.execute(
+                text("SELECT ad_soyad, telefon FROM tedarikci WHERE id = :tid"),
+                {"tid": int(ted_id)},
+            ).first()
+            if ted_satir is not None:
+                ted_tel = _telefon_norm(ted_satir[1])
+                ted_ad = _metin(ted_satir[0], 120)
+                sorgu = TedarikciUrunleri.query.filter(
+                    TedarikciUrunleri.durum.in_(("vitrin", "onaylandi")),
+                    TedarikciUrunleri.urun_adi == _metin(getattr(urun, "urun_adi", ""), 200),
+                )
+                if ted_tel:
+                    satir = sorgu.filter(TedarikciUrunleri.telefon == ted_tel).first()
+                if satir is None and ted_ad:
+                    satir = sorgu.filter(TedarikciUrunleri.satici_ad_soyad == ted_ad).first()
+        if satir is None or (satir.durum or "") in ("reddedildi", "silindi"):
+            return False
+
+        if kullanici is None and kazanan_id:
+            try:
+                k_model = _kullanici_modeli()
+                if k_model is not None:
+                    kullanici = db.session.get(k_model, int(kazanan_id))
+            except (TypeError, ValueError):
+                kullanici = None
+
+        alici_ad = _metin(
+            getattr(kullanici, "ad_soyad", None) or kazanan_adi,
+            120,
+        )
+        alici_tel = _metin(getattr(kullanici, "telefon", None) or "", 20)
+        alici_adres = _metin(getattr(kullanici, "adres", None) or "", 1000)
+
+        if alici_ad and alici_ad not in ("Yok", "None", "-"):
+            satir.alici_ad_soyad = alici_ad
+        if alici_tel:
+            satir.alici_telefon = alici_tel
+        if alici_adres:
+            satir.alici_adres = alici_adres
+
+        tutar = _pozitif_sayi(
+            satis_fiyati
+            if satis_fiyati not in (None, "", 0, 0.0)
+            else (getattr(urun, "guncel_fiyat", 0) or getattr(urun, "acilis_fiyati", 0))
+        )
+        if tutar > 0:
+            satir.satis_fiyati = tutar
+        ayar = _ayar_satiri()
+        _net_yaz(satir, ayar)
+        if (satir.durum or "") in ("bekliyor", "onaylandi", "vitrin"):
+            satir.durum = "satildi_kargo_bekliyor"
+        if satir.satis_zamani is None:
+            satir.satis_zamani = simdi_utc()
+        if satir.kargo_son_tarih is None:
+            satir.kargo_son_tarih = kargo_son_tarih_hesapla(
+                satir.satis_zamani, ayar.kargo_suresi_saat
+            )
+        db.session.add(satir)
+        if commit:
+            db.session.commit()
+        else:
+            db.session.flush()
+        return True
+    except Exception as hata:
+        print(f"[TEDARIKCI] satis senkronu atlandi: {hata}", flush=True)
+        return False
 
 
 def _urun_bul(urun_id):
@@ -1762,7 +1878,7 @@ def _sekme_sorgusu(sekme):
     )
     if sekme == "kargo":
         return sorgu.filter(
-            TedarikciUrunleri.durum.in_(("satildi_kargo_bekliyor", "kargolandi", "iptal_talebi")),
+            TedarikciUrunleri.durum.in_(("satildi_kargo_bekliyor", "kargolandi", "teslim_edildi", "iptal_talebi")),
             odenmedi,
         )
     if sekme == "vitrin":
