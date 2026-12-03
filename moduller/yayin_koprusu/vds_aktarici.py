@@ -14,8 +14,8 @@ import time
 import requests
 from flask import Blueprint, jsonify, request, session
 
+from moduller.sosyal_havuz import durum_deposu as D
 from moduller.sosyal_havuz import yayin_hedefleri as YH
-from moduller.sosyal_havuz.durum_deposu import D
 
 vds_bp = Blueprint("vds_aktarici", __name__)
 
@@ -52,31 +52,58 @@ def _vds_yetkili_mi():
     return False
 
 
-def _tum_aktif_vds_hedefleri():
-    """Hem yayin_hedefleri hem D.platformlar + D.reji_duvari üzerinden birleşik VDS listesi üretir."""
-    sonuc = YH.vds_icin_hedefler(yalniz_dahil=True)
-    mevcut_adresler = {h.get("url") for h in sonuc if h.get("url")}
+def _hedef_adresi(hedef):
+    if not isinstance(hedef, dict):
+        return ""
+    return str(
+        hedef.get("hedef_url") or hedef.get("url") or hedef.get("rtmp_birlesik") or ""
+    ).strip()
 
-    if isinstance(D.platformlar, dict):
-        for kod, veri in list(D.platformlar.items()):
-            if not isinstance(veri, dict) or not veri.get("dahil"):
+
+def _birlesik_rtmp_url(url, anahtar):
+    temiz_url, temiz_anahtar = YH._url_ve_anahtar_ayikla(url, anahtar)
+    if not temiz_url or not temiz_anahtar:
+        return ""
+    return YH._hedef_url({"rtmp_url": temiz_url, "stream_key": temiz_anahtar})
+
+
+def _tum_aktif_vds_hedefleri():
+    """Hem yayin_hedefleri hem D.BELLEK['kanallar'] üzerinden birleşik VDS listesi üretir."""
+    sonuc = YH.vds_icin_hedefler(yalniz_dahil=True)
+    mevcut_adresler = {_hedef_adresi(h) for h in sonuc if _hedef_adresi(h)}
+
+    with D.KILIT:
+        kanallar = dict(D.BELLEK.get("kanallar") or {})
+
+    for kod, veri in list(kanallar.items()):
+        birlesik = ""
+        ad = str(kod)
+        if isinstance(veri, dict):
+            if not veri.get("dahil"):
                 continue
-            birlesik = YH.hedef_birlesik_url(veri.get("yayin_url") or "", veri.get("yayin_anahtari") or "", kod)
-            if not birlesik or birlesik in mevcut_adresler:
-                continue
-            mevcut_adresler.add(birlesik)
-            tls_yok = birlesik.lower().startswith("rtmps://") or kod == "instagram"
-            sonuc.append(
-                {
-                    "id": kod,
-                    "platform": kod,
-                    "ad": str(veri.get("ad") or kod),
-                    "url": birlesik,
-                    "rtmp_birlesik": birlesik,
-                    "tls_verify": not tls_yok,
-                    "ffmpeg_args": (["-tls_verify", "0"] if tls_yok else []) + ["-c", "copy", "-f", "flv", birlesik],
-                }
+            ad = str(veri.get("ad") or kod)
+            birlesik = _birlesik_rtmp_url(
+                veri.get("yayin_url") or veri.get("rtmp_url") or "",
+                veri.get("yayin_anahtari") or veri.get("stream_key") or "",
             )
+        elif isinstance(veri, str) and veri.strip().lower().startswith(("rtmp://", "rtmps://")):
+            birlesik = _birlesik_rtmp_url(veri.strip(), "")
+        if not birlesik or birlesik in mevcut_adresler:
+            continue
+        mevcut_adresler.add(birlesik)
+        tls_yok = birlesik.lower().startswith("rtmps://") or kod == "instagram"
+        sonuc.append(
+            {
+                "id": kod,
+                "platform": kod,
+                "ad": ad,
+                "hedef_url": birlesik,
+                "url": birlesik,
+                "rtmp_birlesik": birlesik,
+                "tls_verify": not tls_yok,
+                "ffmpeg_args": (["-tls_verify", "0"] if tls_yok else []) + ["-c", "copy", "-f", "flv", birlesik],
+            }
+        )
     return sonuc
 
 
@@ -98,9 +125,12 @@ def vds_hedefler_get():
     if not _vds_yetkili_mi():
         return jsonify({"success": False, "mesaj": "Yetkisiz erişim."}), 403
     hedefler = _tum_aktif_vds_hedefleri()
+    with D.KILIT:
+        aktif_dukkan = str(D.BELLEK.get("aktif_dukkan") or "")
     return jsonify({
         "success": True,
-        "aktif": bool(D.aktif),
+        "aktif": bool(aktif_dukkan),
+        "aktif_dukkan": aktif_dukkan,
         "vds_ip": VDS_IP,
         "kaynak_rtmp": VDS_RTMP_KAYNAK,
         "global_rtmp": VDS_GLOBAL_RTMP,
@@ -116,11 +146,21 @@ def vds_durum_post():
         return jsonify({"success": False, "mesaj": "Yetkisiz erişim."}), 403
     veri = request.get_json(silent=True) or {}
     if isinstance(veri.get("hedefler"), dict):
+        durum_haritasi = {}
         for kod, bilgi in veri["hedefler"].items():
             if isinstance(bilgi, dict):
-                YH.vds_durum_guncelle(kod, bool(bilgi.get("calisiyor")), bilgi.get("hata") or "")
+                aktif = bool(bilgi.get("calisiyor") or bilgi.get("aktif"))
+                hata = str(bilgi.get("hata") or "")
+                durum = str(bilgi.get("durum") or ("yayinda" if aktif else ("hata" if hata else "pasif")))
+                durum_haritasi[kod] = {"aktif": aktif, "durum": durum, "hata": hata}
+        if durum_haritasi:
+            YH.vds_durum_guncelle(durum_haritasi)
     elif veri.get("platform"):
-        YH.vds_durum_guncelle(veri.get("platform"), bool(veri.get("calisiyor")), veri.get("hata") or "")
+        kod = str(veri.get("platform"))
+        aktif = bool(veri.get("calisiyor") or veri.get("aktif"))
+        hata = str(veri.get("hata") or "")
+        durum = str(veri.get("durum") or ("yayinda" if aktif else ("hata" if hata else "pasif")))
+        YH.vds_durum_guncelle({kod: {"aktif": aktif, "durum": durum, "hata": hata}})
     return jsonify({"success": True})
 
 
@@ -129,7 +169,7 @@ def ffmpeg_komutu_olustur(hedef, kaynak_rtmp=VDS_RTMP_KAYNAK):
 
     Instagram/RTMPS çıkışlarında `-tls_verify 0` ve birleşik `rtmps://.../rtmp/KEY` kullanır.
     """
-    cikis_url = str(hedef.get("rtmp_birlesik") or hedef.get("url") or "").strip()
+    cikis_url = _hedef_adresi(hedef)
     tls_yok = (not bool(hedef.get("tls_verify", True))) or cikis_url.lower().startswith("rtmps://")
     cmd = [
         "ffmpeg",
@@ -168,12 +208,12 @@ def vds_dagitim_dongusu():
             if yanit.status_code == 200:
                 paket = yanit.json()
                 if paket.get("success") and isinstance(paket.get("hedefler"), list):
-                    yeni_harita = {str(h.get("id")): h for h in paket["hedefler"] if h.get("url")}
+                    yeni_harita = {str(h.get("id")): h for h in paket["hedefler"] if _hedef_adresi(h)}
                     son_bilinen_hedefler = yeni_harita
                     for kod in list(surecler.keys()):
                         eski = surecler[kod]
                         yeni = yeni_harita.get(kod)
-                        if not yeni or yeni.get("url") != eski.get("url"):
+                        if not yeni or _hedef_adresi(yeni) != eski.get("url"):
                             try:
                                 eski["proc"].terminate()
                             except Exception:
@@ -186,11 +226,14 @@ def vds_dagitim_dongusu():
             mevcut = surecler.get(kod)
             if mevcut and mevcut["proc"].poll() is None:
                 continue
+            hedef_url = _hedef_adresi(hedef)
+            if not hedef_url:
+                continue
             komut = ffmpeg_komutu_olustur(hedef, kaynak)
             try:
                 proc = subprocess.Popen(komut, stdin=subprocess.DEVNULL)
-                surecler[kod] = {"proc": proc, "url": hedef.get("url")}
-                print(f"[VDS-AKTARICI] Başlatıldı [{kod}] -> {len(str(hedef.get('url') or ''))} karakter hedef", flush=True)
+                surecler[kod] = {"proc": proc, "url": hedef_url}
+                print(f"[VDS-AKTARICI] Başlatıldı [{kod}] -> {len(hedef_url)} karakter hedef", flush=True)
             except Exception as hata:
                 print(f"[VDS-AKTARICI] FFmpeg başlatılamadı [{kod}]: {hata}", flush=True)
 

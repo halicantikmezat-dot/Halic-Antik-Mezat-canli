@@ -148,6 +148,45 @@ RESTREAM_KILIT = threading.RLock()
 RESTREAM_ISTEK = False
 RESTREAM_HEDEF = ""
 RESTREAM_SON_HATA = ""
+RESTREAM_BASLIK = ""
+RESTREAM_MIME = ""
+MUKERRER_YORUM = {}
+YORUM_ZAMANLARI = {}
+
+_KISA_ROZET = {
+    "web": "WEB",
+    "site": "WEB",
+    "mezat": "WEB",
+    "facebook": "FB",
+    "fb": "FB",
+    "instagram": "IG",
+    "ig": "IG",
+    "tiktok": "TT",
+    "tt": "TT",
+    "youtube": "YT",
+    "yt": "YT",
+}
+
+
+def kisa_rozet(platform):
+    """Ortak yorum ve pey etiketini kısa koda çevirir."""
+    temiz = str(platform or "").strip().strip("[]").strip().lower()
+    kok = temiz.split("-")[0].split(":")[0].strip()
+    kod = _KISA_ROZET.get(kok) or _KISA_ROZET.get(temiz)
+    if not kod:
+        if "facebook" in temiz:
+            kod = "FB"
+        elif "instagram" in temiz:
+            kod = "IG"
+        elif "tiktok" in temiz:
+            kod = "TT"
+        elif "youtube" in temiz:
+            kod = "YT"
+        elif kok in ("web", "site", "mezat", ""):
+            kod = "WEB"
+        else:
+            return "[" + str(platform or "WEB").strip().strip("[]")[:12] + "]"
+    return "[" + kod + "]"
 
 
 def kopya():
