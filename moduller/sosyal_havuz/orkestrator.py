@@ -123,16 +123,43 @@ def _karar():
         fh.close()
 
 
+_MAIN_HUB = None
+_MAIN_HUB_TID = None
+
+
+def _ana_hub_kaydet():
+    global _MAIN_HUB, _MAIN_HUB_TID
+    if _MAIN_HUB is not None:
+        return
+    try:
+        import gevent
+
+        _MAIN_HUB = gevent.get_hub()
+        _MAIN_HUB_TID = threading.get_ident()
+    except Exception:
+        pass
+
+
 def _yesil_hatta_mi():
     try:
         import gevent
 
-        return type(gevent.getcurrent()).__name__ == "Greenlet"
+        cur = gevent.getcurrent()
+        if isinstance(cur, gevent.Greenlet):
+            return True
+        if _MAIN_HUB_TID is not None and threading.get_ident() == _MAIN_HUB_TID:
+            return True
+        return False
     except Exception:
         return False
 
 
 def _hubda_calistir(islem, zaman):
+    if _yesil_hatta_mi():
+        return islem()
+    if _MAIN_HUB is None or not hasattr(_MAIN_HUB.loop, "run_callback_threadsafe"):
+        return islem()
+
     import gevent
 
     try:
@@ -153,7 +180,8 @@ def _hubda_calistir(islem, zaman):
             olay.set()
 
     try:
-        gevent.get_hub().loop.run_callback(_is)
+        # Ana gevent hub'ında ayrı bir Greenlet başlat; asla hub callback içinde bloklama yapma.
+        _MAIN_HUB.loop.run_callback_threadsafe(gevent.spawn, _is)
     except Exception:
         return islem()
     if not olay.wait(float(zaman)):
@@ -251,8 +279,13 @@ def _db_hedef_oku():
                 except Exception:
                     pass
                 return None
+            finally:
+                try:
+                    db.session.remove()
+                except Exception:
+                    pass
 
-    return _hubu_bekletmeden(_govde, 5)
+    return _hubu_bekletmeden(_govde, 3)
 
 
 def _db_hedef_oturumu_geri_al():
@@ -840,10 +873,16 @@ def _gelen_hedefler(veri):
 
 
 def _gozetci_dongu():
+    try:
+        from gevent.monkey import get_original
+
+        _uyut = get_original("time", "sleep")
+    except Exception:
+        _uyut = time.sleep
     while True:
-        time.sleep(3)
+        _uyut(5)
         try:
-            _hubu_bekletmeden(_gozetci_turu, 8)
+            _gozetci_turu()
         except Exception as hata:
             print("[SOSYAL ORKESTRATOR] gozetci: %s" % hata, flush=True)
 
@@ -954,17 +993,25 @@ def _gozetci_coklu(simdi):
 
 
 def _havuz_aktiflerini_bagla():
-    try:
-        from moduller.cekirdek import app
-        from moduller.sosyal_havuz import sosyal_kopru as kopru
-    except Exception:
-        return
-    with app.app_context():
+    def _satirlari_oku():
         try:
-            satirlar = list(kopru._satirlar())
-        except Exception as hata:
-            print("[SOSYAL ORKESTRATOR] kanallar okunamadi: %s" % hata, flush=True)
-            return
+            from moduller.cekirdek import app, db
+            from moduller.sosyal_havuz import sosyal_kopru as kopru
+        except Exception:
+            return []
+        with app.app_context():
+            try:
+                return list(kopru._satirlar())
+            except Exception as hata:
+                print("[SOSYAL ORKESTRATOR] kanallar okunamadi: %s" % hata, flush=True)
+                return []
+            finally:
+                try:
+                    db.session.remove()
+                except Exception:
+                    pass
+
+    satirlar = _hubu_bekletmeden(_satirlari_oku, 3) or []
     kart_alindi = set()
     for satir in satirlar:
         if int(satir.get("aktif") or 0) != 1:
@@ -996,6 +1043,7 @@ def _havuz_aktiflerini_bagla():
 
 def _gozetci_baslat():
     global _LIDER, _GOZETCI
+    _ana_hub_kaydet()
     if _GOZETCI:
         return
     sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
@@ -1007,7 +1055,13 @@ def _gozetci_baslat():
         return
     _LIDER = sock
     _GOZETCI = True
-    threading.Thread(target=_gozetci_dongu, name="sosyal-orkestrator-gozetci", daemon=True).start()
+    try:
+        from gevent.monkey import get_original
+
+        Thread = get_original("threading", "Thread")
+    except Exception:
+        Thread = threading.Thread
+    Thread(target=_gozetci_dongu, name="sosyal-orkestrator-gozetci", daemon=True).start()
 
 
 @bp.record_once
