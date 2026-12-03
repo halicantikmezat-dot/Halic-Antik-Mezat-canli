@@ -12,26 +12,24 @@ _kilit_sure = 45
 INSTANCE_UUID = uuid.uuid4().hex[:8]
 _BELLEK_CACHE = {}
 _BELLEK_TS = 0.0
-_BELLEK_TTL = 2.0
+_ANAHTAR_TS = {}
+_BELLEK_TTL = 4.0
 
 
 def bagla(db):
-    """Şemayı açar ve REDIS_URL varsa aynı bayrakları Redis'e de yazar."""
+    """Şemayı açar ve merkezi Redis havuzu varsa aynı bayrakları Redis'e de yazar."""
     global _db, _redis
     _db = db
     _redis = None
-    adres = (os.environ.get("REDIS_URL") or "").strip()
-    if adres:
-        try:
-            import redis
+    try:
+        from moduller.redis_havuzu import redis_istemci_al
 
-            istemci = redis.Redis.from_url(adres, decode_responses=True, socket_timeout=1.5)
-            istemci.ping()
-            _redis = istemci
-            print("[DUKKAN DURUM] Redis baglandi", flush=True)
-        except Exception as hata:
-            _redis = None
-            print(f"[DUKKAN DURUM] Redis atlandi: {hata}", flush=True)
+        _redis = redis_istemci_al()
+        if _redis is not None:
+            print("[DUKKAN DURUM] Merkezi Redis havuzu baglandi", flush=True)
+    except Exception as hata:
+        _redis = None
+        print(f"[DUKKAN DURUM] Redis atlandi: {hata}", flush=True)
     semayi_hazirla()
 
 
@@ -224,19 +222,29 @@ def tumunu_oku(zorla=False):
     _BELLEK_CACHE.clear()
     _BELLEK_CACHE.update(sonuc)
     _BELLEK_TS = simdi
+    _ANAHTAR_TS.clear()
+    for kod in sonuc:
+        _ANAHTAR_TS[kod] = simdi
     return dict(sonuc)
 
 
 def oku(dukkan):
-    """Önce kısa RAM önbelleği, sonra Redis, yoksa veritabanı."""
-    if _BELLEK_CACHE and (time.monotonic() - _BELLEK_TS) < _BELLEK_TTL:
+    """Önce kısa RAM önbelleği, sonra merkezi Redis, yoksa veritabanı."""
+    simdi = time.monotonic()
+    if _BELLEK_CACHE and (simdi - _BELLEK_TS) < _BELLEK_TTL:
         if dukkan in _BELLEK_CACHE:
             return dict(_BELLEK_CACHE[dukkan])
         return _bos()
+    if dukkan in _BELLEK_CACHE and (simdi - _ANAHTAR_TS.get(dukkan, 0.0)) < _BELLEK_TTL:
+        return dict(_BELLEK_CACHE[dukkan])
     onbellek = _redis_oku(dukkan)
     if onbellek is not None:
+        _BELLEK_CACHE[dukkan] = dict(onbellek)
+        _ANAHTAR_TS[dukkan] = simdi
         return onbellek
     kayit = _db_oku(dukkan)
+    _BELLEK_CACHE[dukkan] = dict(kayit)
+    _ANAHTAR_TS[dukkan] = simdi
     _redis_yaz(dukkan, kayit)
     return kayit
 
@@ -276,8 +284,11 @@ def kaydet(dukkan, otonom_aktif=None, canli_durum=None, son_hata=None):
         },
     )
     _oturum().commit()
+    simdi = time.monotonic()
     _BELLEK_CACHE[dukkan] = dict(mevcut)
-    _BELLEK_TS = time.monotonic()
+    _ANAHTAR_TS[dukkan] = simdi
+    if _BELLEK_TS:
+        _BELLEK_TS = simdi
     _redis_yaz(dukkan, mevcut)
     return mevcut
 

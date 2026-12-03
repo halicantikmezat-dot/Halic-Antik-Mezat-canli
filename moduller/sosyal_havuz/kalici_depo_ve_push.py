@@ -9,12 +9,17 @@ import html
 import json
 import os
 import re
+import time
 from datetime import datetime, timezone
 
 from flask import jsonify, request
 from sqlalchemy import text
 
 from moduller.sosyal_havuz import durum_deposu as D
+
+_REDIS_RAM_TTL = 3.0
+_DURUM_REDIS_CACHE = {"ts": 0.0, "veri": None, "dolu": False}
+_SOSYAL_REDIS_CACHE = {"ts": 0.0, "veri": None, "dolu": False}
 
 
 def _arkaplanda(fn, *args):
@@ -49,16 +54,12 @@ def _durdurma_kaydi_kapali(kayit):
 
 def _redis_bagla():
     D.REDIS = None
-    adres = (os.environ.get("REDIS_URL") or "").strip()
-    if not adres:
-        return
     try:
-        import redis
+        from moduller.redis_havuzu import redis_istemci_al
 
-        istemci = redis.Redis.from_url(adres, decode_responses=True, socket_timeout=1.5)
-        istemci.ping()
-        D.REDIS = istemci
-        print("[CANLI YAYIN] Redis baglandi", flush=True)
+        D.REDIS = redis_istemci_al()
+        if D.REDIS is not None:
+            print("[CANLI YAYIN] Merkezi Redis havuzu baglandi", flush=True)
     except Exception as hata:
         D.REDIS = None
         print(f"[CANLI YAYIN] Redis atlandi: {hata}", flush=True)
@@ -175,24 +176,39 @@ def _kalici_yaz(kayit):
                     pass
 
 
-def _redis_oku():
+def _redis_oku(zorla=False):
     if D.REDIS is None:
         return None
+    simdi = time.monotonic()
+    if not zorla and _DURUM_REDIS_CACHE["dolu"] and (simdi - _DURUM_REDIS_CACHE["ts"]) < _REDIS_RAM_TTL:
+        veri = _DURUM_REDIS_CACHE["veri"]
+        return dict(veri) if isinstance(veri, dict) else None
     try:
         ham = D.REDIS.get(D.REDIS_ANAHTAR)
     except Exception as hata:
         print(f"[CANLI YAYIN] Redis okunamadi: {hata}", flush=True)
         return None
     if not ham:
+        _DURUM_REDIS_CACHE["ts"] = simdi
+        _DURUM_REDIS_CACHE["veri"] = None
+        _DURUM_REDIS_CACHE["dolu"] = True
         return None
     try:
         veri = json.loads(ham)
     except ValueError:
         return None
-    return veri if isinstance(veri, dict) else None
+    if isinstance(veri, dict):
+        _DURUM_REDIS_CACHE["ts"] = simdi
+        _DURUM_REDIS_CACHE["veri"] = dict(veri)
+        _DURUM_REDIS_CACHE["dolu"] = True
+        return veri
+    return None
 
 
 def _redis_yaz(kayit):
+    _DURUM_REDIS_CACHE["ts"] = time.monotonic()
+    _DURUM_REDIS_CACHE["veri"] = dict(kayit) if isinstance(kayit, dict) else None
+    _DURUM_REDIS_CACHE["dolu"] = True
     if D.REDIS is None:
         return
     D.REDIS.set(D.REDIS_ANAHTAR, json.dumps(kayit, ensure_ascii=False))
@@ -278,10 +294,15 @@ def _ayar_yansit(anahtar, paket):
     D.db.session.commit()
 
 
-def _sosyal_depo_oku():
+def _sosyal_depo_oku(zorla=False):
     """Depo yoksa None. Kayıt varsa kayitli=True, depo boşsa kayitli=False."""
     if not _sosyal_depo_var_mi():
         return None
+    simdi = time.monotonic()
+    if not zorla and _SOSYAL_REDIS_CACHE["dolu"] and (simdi - _SOSYAL_REDIS_CACHE["ts"]) < _REDIS_RAM_TTL:
+        onb = _SOSYAL_REDIS_CACHE["veri"]
+        if isinstance(onb, dict):
+            return {"kayitli": bool(onb.get("kayitli")), "hesaplar": list(onb.get("hesaplar") or [])}
     if D.REDIS is not None:
         try:
             ham = D.REDIS.get(D.SOSYAL_REDIS)
@@ -294,7 +315,11 @@ def _sosyal_depo_oku():
             except ValueError:
                 veri = None
             if isinstance(veri, dict) and isinstance(veri.get("hesaplar"), list):
-                return {"kayitli": True, "hesaplar": veri["hesaplar"]}
+                sonuc = {"kayitli": True, "hesaplar": veri["hesaplar"]}
+                _SOSYAL_REDIS_CACHE["ts"] = simdi
+                _SOSYAL_REDIS_CACHE["veri"] = {"kayitli": True, "hesaplar": list(veri["hesaplar"])}
+                _SOSYAL_REDIS_CACHE["dolu"] = True
+                return sonuc
     if D.app is not None and D.db is not None:
         uzak = None
         with D.app.app_context():
@@ -313,6 +338,9 @@ def _sosyal_depo_oku():
                     D.REDIS.set(D.SOSYAL_REDIS, json.dumps(uzak, ensure_ascii=False))
                 except Exception as hata:
                     print(f"[SOSYAL HAVUZ] Redis yazilamadi: {hata}", flush=True)
+            _SOSYAL_REDIS_CACHE["ts"] = simdi
+            _SOSYAL_REDIS_CACHE["veri"] = {"kayitli": True, "hesaplar": list(uzak["hesaplar"])}
+            _SOSYAL_REDIS_CACHE["dolu"] = True
             return {"kayitli": True, "hesaplar": uzak["hesaplar"]}
         yedek = None
         with D.app.app_context():
@@ -326,7 +354,13 @@ def _sosyal_depo_oku():
                     pass
                 yedek = None
         if isinstance(yedek, dict) and isinstance(yedek.get("hesaplar"), list):
+            _SOSYAL_REDIS_CACHE["ts"] = simdi
+            _SOSYAL_REDIS_CACHE["veri"] = {"kayitli": True, "hesaplar": list(yedek["hesaplar"])}
+            _SOSYAL_REDIS_CACHE["dolu"] = True
             return {"kayitli": True, "hesaplar": yedek["hesaplar"]}
+    _SOSYAL_REDIS_CACHE["ts"] = simdi
+    _SOSYAL_REDIS_CACHE["veri"] = {"kayitli": False, "hesaplar": []}
+    _SOSYAL_REDIS_CACHE["dolu"] = True
     return {"kayitli": False, "hesaplar": []}
 
 
@@ -334,6 +368,9 @@ def _sosyal_depo_yaz(hesaplar):
     if not _sosyal_depo_var_mi():
         return False
     paket = {"hesaplar": list(hesaplar or [])}
+    _SOSYAL_REDIS_CACHE["ts"] = time.monotonic()
+    _SOSYAL_REDIS_CACHE["veri"] = {"kayitli": True, "hesaplar": list(paket["hesaplar"])}
+    _SOSYAL_REDIS_CACHE["dolu"] = True
     if D.REDIS is not None:
         try:
             D.REDIS.set(D.SOSYAL_REDIS, json.dumps(paket, ensure_ascii=False))

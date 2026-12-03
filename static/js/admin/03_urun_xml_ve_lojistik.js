@@ -1353,8 +1353,7 @@
         });
     }
 
-    adminMuzikIstasyonlariniYukle();
-    xmlToptanciListesiniYukle();
+    // Müzik istasyonları ve XML toptancı listesi açılışta kademeli (staggered) yüklenir.
 
     function yeniUrunKartlariniBas(urunler) {
         const liste = document.getElementById('yeniUrunListesi');
@@ -2194,25 +2193,77 @@
         document.getElementById('uyeAdres').value = kayit.adres || '';
     }
 
+    let _uyeYukleController = null;
+
+    function _uyeHataBas(kutu, mesaj) {
+        if (!kutu) return;
+        kutu.innerHTML = '<div style="color:#f87171; font-size:12px; padding:6px; display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap;">'
+            + '<span>' + htmlKacis(mesaj || 'Üyeler alınamadı.') + '</span>'
+            + '<button type="button" class="btn btn-blue btn-sm" onclick="uyeleriYukle()">🔄 Yeniden Dene</button>'
+            + '</div>';
+    }
+
     function uyeleriYukle() {
         const kutu = document.getElementById('uyeYonetimListesi');
         if (!kutu) return;
-        fetch('/admin/uyeler').then(function (r) { return r.json(); }).then(function (data) {
-            const uyeler = (data && data.uyeler) || [];
-            window.uyeKayitlari = uyeler;
-            if (!uyeler.length) {
-                kutu.innerHTML = '<div style="color:#94a3b8;">Kayıtlı üye yok.</div>';
-                return;
-            }
-            kutu.innerHTML = uyeler.map(function (u) {
-                return '<div class="item-row"><span><b>' + htmlKacis(u.ad_soyad) + '</b><br><small>'
-                    + htmlKacis(u.telefon) + ' · ' + htmlKacis(u.email || '-') + '</small></span><div class="actions">'
-                    + '<button class="btn btn-yellow btn-sm" onclick="uyeDuzenle(' + Number(u.id) + ')">Düzenle</button>'
-                    + '<button class="btn btn-red btn-sm" onclick="uyeYonetimSil(' + Number(u.id) + ')">Sil</button></div></div>';
-            }).join('');
-        }).catch(function () {
-            kutu.innerHTML = '<div style="color:#f87171;">Üyeler alınamadı.</div>';
-        });
+        if (_uyeYukleController) {
+            try { _uyeYukleController.abort(); } catch (e) {}
+        }
+        const ctrl = (typeof AbortController !== 'undefined') ? new AbortController() : null;
+        _uyeYukleController = ctrl;
+        let zamanAsimiOldu = false;
+        const zamanAsimi = ctrl ? setTimeout(function () {
+            zamanAsimiOldu = true;
+            try { ctrl.abort(); } catch (e) {}
+        }, 8000) : null;
+
+        kutu.innerHTML = '<div style="color:#94a3b8; font-size:12px; padding:6px;">Üyeler yükleniyor...</div>';
+        fetch('/admin/uyeler', {
+            credentials: 'same-origin',
+            cache: 'no-store',
+            headers: { 'Accept': 'application/json' },
+            signal: ctrl ? ctrl.signal : undefined
+        })
+            .then(function (r) {
+                const ct = (r.headers && r.headers.get('content-type')) || '';
+                if (r.status === 401 || r.status === 403 || r.redirected || ct.indexOf('application/json') === -1) {
+                    throw new Error(r.status === 401 || r.status === 403 ? 'Oturum süresi doldu, sayfayı yenileyin.' : 'Sunucu geçersiz yanıt döndü.');
+                }
+                return r.json().then(function (data) {
+                    if (!r.ok) throw new Error((data && data.mesaj) || ('HTTP ' + r.status));
+                    return data;
+                });
+            })
+            .then(function (data) {
+                if (ctrl && _uyeYukleController !== ctrl) return;
+                if (!data || data.success === false) {
+                    _uyeHataBas(kutu, (data && data.mesaj) || 'Üyeler yüklenemedi.');
+                    return;
+                }
+                const uyeler = Array.isArray(data.uyeler) ? data.uyeler : [];
+                window.uyeKayitlari = uyeler;
+                if (!uyeler.length) {
+                    kutu.innerHTML = '<div style="color:#94a3b8;">Kayıtlı üye yok.</div>';
+                    return;
+                }
+                kutu.innerHTML = uyeler.map(function (u) {
+                    return '<div class="item-row"><span><b>' + htmlKacis(u.ad_soyad) + '</b><br><small>'
+                        + htmlKacis(u.telefon) + ' · ' + htmlKacis(u.email || '-') + '</small></span><div class="actions">'
+                        + '<button class="btn btn-yellow btn-sm" onclick="uyeDuzenle(' + Number(u.id) + ')">Düzenle</button>'
+                        + '<button class="btn btn-red btn-sm" onclick="uyeYonetimSil(' + Number(u.id) + ')">Sil</button></div></div>';
+                }).join('');
+            })
+            .catch(function (err) {
+                if (ctrl && _uyeYukleController !== ctrl) return;
+                if (err && err.name === 'AbortError' && !zamanAsimiOldu) return;
+                const mesaj = zamanAsimiOldu
+                    ? 'Üye listesi 8 sn içinde yanıt vermedi (zaman aşımı).'
+                    : ((err && err.message) ? err.message : 'Üyeler alınamadı.');
+                _uyeHataBas(kutu, mesaj);
+            })
+            .finally(function () {
+                if (zamanAsimi) clearTimeout(zamanAsimi);
+            });
     }
 
     function uyeKaydet() {
@@ -2328,5 +2379,4 @@
         }).catch(function () {});
     }
 
-    uyeleriYukle();
-    icerikPanelleriniYukle();
+    // Üye listesi ve içerik maddeleri açılışta kademeli (staggered) yüklenir.

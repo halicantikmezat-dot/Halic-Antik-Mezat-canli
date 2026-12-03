@@ -464,17 +464,19 @@
 
     async function dukkanlariYukleAdmin() {
         dukkanArayuzunuCiz(dukkanlar);
-        try {
-            const res = await fetch('/api/dukkanlar');
-            if (res.ok) {
-                const data = await res.json();
-                const gelen = (data && data.dukkanlar && typeof data.dukkanlar === 'object') ? data.dukkanlar : {};
-                if (Object.keys(gelen).length > 0) {
-                    dukkanArayuzunuCiz(gelen);
+        if (!dukkanlar || Object.keys(dukkanlar).length === 0) {
+            try {
+                const res = await fetch('/api/dukkanlar');
+                if (res.ok) {
+                    const data = await res.json();
+                    const gelen = (data && data.dukkanlar && typeof data.dukkanlar === 'object') ? data.dukkanlar : {};
+                    if (Object.keys(gelen).length > 0) {
+                        dukkanArayuzunuCiz(gelen);
+                    }
                 }
+            } catch (e) {
+                console.error("Dükkanlar yüklenemedi, sunucu listesi kullanılıyor:", e);
             }
-        } catch (e) {
-            console.error("Dükkanlar yüklenemedi, sunucu listesi kullanılıyor:", e);
         }
         dukkanSec(seciliDukkan);
     }
@@ -1333,8 +1335,13 @@
         if (!sessiz && veri.mesaj) sosyalHavuzNotu(veri.mesaj, false);
     }
 
+    let sosyalHavuzIlkYuklendi = false;
+    let canliYayinIlkYuklendi = false;
+
     function sosyalHavuzYukle(sessiz) {
+        if (!sessiz && document.visibilityState === 'hidden') return;
         if (!sessiz && Date.now() - sosyalHavuzDokunma < 1200) return;
+        sosyalHavuzIlkYuklendi = true;
         sosyalHavuzGonder('sosyal_havuz_liste').then(function (veri) {
             const onceki = sosyalHavuzDahilSayisi;
             sosyalHavuzUygula(veri, true);
@@ -1447,12 +1454,33 @@
                 }).catch(function () { sosyalHavuzNotu('Bağlantı kurulamadı.', true); });
             });
         }
-        sosyalHavuzYukle(true);
+        const canliKart = document.getElementById('canliYayinKarti');
+        if (canliKart) {
+            canliKart.addEventListener('toggle', function () {
+                if (!canliKart.open) return;
+                canliYayinIlkYuklendi = true;
+                canliYayinDurumunuAl();
+                sosyalHavuzYukle(true);
+            });
+        }
+        setTimeout(function () {
+            if (!canliYayinIlkYuklendi) {
+                canliYayinIlkYuklendi = true;
+                canliYayinDurumunuAl();
+            }
+        }, 1800);
+        setTimeout(function () {
+            if (!sosyalHavuzIlkYuklendi && document.visibilityState !== 'hidden') {
+                sosyalHavuzYukle(true);
+            }
+        }, 3200);
         if (sosyalHavuzZamanlayici) clearInterval(sosyalHavuzZamanlayici);
-        sosyalHavuzZamanlayici = setInterval(function () { sosyalHavuzYukle(false); }, 3000);
+        sosyalHavuzZamanlayici = setInterval(function () {
+            if (document.visibilityState !== 'visible') return;
+            sosyalHavuzYukle(false);
+        }, 15000);
     }
     sosyalHavuzBaslat();
-    canliYayinDurumunuAl();
 
     const REJI_IKON = {
         youtube: '▶', tiktok: '♪', instagram: '◎', facebook: 'f',

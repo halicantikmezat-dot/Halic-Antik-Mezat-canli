@@ -432,7 +432,7 @@
         satildiDamgasiniGizle();
         kargoKumbarasiniCiz();
         odayaKatil();
-        canliDurumuGetirHafif();
+        canliDurumuGetirHafif(true);
         canliYayinArayuzunuCiz();
     }
 
@@ -1162,10 +1162,17 @@
         });
     }
 
+    let _ilkSoketBaglandi = false;
     function baglantiyiTazele() {
         odayaKatil();
-        canliDurumuGetirHafif();
-        if (typeof canliYayinDurumunuAl === 'function') canliYayinDurumunuAl();
+        if (_ilkSoketBaglandi) {
+            canliDurumuGetirHafif(true);
+            if (typeof canliYayinDurumunuAl === 'function') canliYayinDurumunuAl(true);
+            return;
+        }
+        _ilkSoketBaglandi = true;
+        canliDurumuGetirHafif(false);
+        if (typeof canliYayinDurumunuAl === 'function') canliYayinDurumunuAl(false);
     }
     socket.on('connect', baglantiyiTazele);
     socket.on('kamera_yayin_var', function (veri) {
@@ -1851,14 +1858,23 @@
         }
     }
 
-    function canliYayinDurumunuAl() {
-        fetch('/api/canli-yayin/durum?t=' + Date.now(), {
+    let sonCanliYayinAlAn = window.__ILK_CANLI_YAYIN__ ? Date.now() : 0;
+    let canliYayinIstekAktif = false;
+
+    function canliYayinDurumunuAl(zorla) {
+        const simdi = Date.now();
+        if (canliYayinIstekAktif) return;
+        if (!zorla && sonCanliYayinAlAn && (simdi - sonCanliYayinAlAn) < 5000) return;
+        canliYayinIstekAktif = true;
+        sonCanliYayinAlAn = simdi;
+        fetch('/api/canli-yayin/durum?t=' + simdi, {
             cache: 'no-store',
             headers: { 'Cache-Control': 'no-store', 'Pragma': 'no-cache' }
         })
             .then(function (yanit) { return yanit.json(); })
             .then(function (veri) { canliYayinArayuzunuCiz(veri || {}); })
-            .catch(function () {});
+            .catch(function () {})
+            .finally(function () { canliYayinIstekAktif = false; });
     }
 
     function canliSeritOlcusunuEsitle() {

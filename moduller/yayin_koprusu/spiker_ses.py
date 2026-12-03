@@ -99,7 +99,7 @@ def _openai_ses_istemcisi():
         os.environ.setdefault("SSL_CERT_FILE", certifi.where())
         from openai import OpenAI
 
-        _openai_istemci = OpenAI(api_key=anahtar)
+        _openai_istemci = OpenAI(api_key=anahtar, max_retries=0, timeout=8.0)
     return _openai_istemci
 
 
@@ -728,14 +728,29 @@ def _metni_cumlede_bitir(metin):
     return " ".join(tam).strip() if tam else s
 
 
-def _openai_metin_iste(sistem, kullanici_metni, max_tokens=420, zaman_asimi=1.5):
+def _openai_metin_iste(sistem, kullanici_metni, max_tokens=420, zaman_asimi=6.0):
     istemci = _openai_ses_istemcisi()
     if istemci is None:
         return ""
-    yanit = istemci.with_options(timeout=zaman_asimi).chat.completions.create(
-        model="gpt-4o-mini", temperature=0.8, max_tokens=max_tokens,
-        messages=[{"role": "system", "content": _sistem_turkce(sistem)}, {"role": "user", "content": kullanici_metni}],
-    )
+    try:
+        sure = float(zaman_asimi or 6.0)
+    except (TypeError, ValueError):
+        sure = 6.0
+    sure = max(5.0, min(sure, 8.0))
+    mesajlar = [
+        {"role": "system", "content": _sistem_turkce(sistem)},
+        {"role": "user", "content": kullanici_metni},
+    ]
+
+    def _istek():
+        return istemci.with_options(timeout=sure).chat.completions.create(
+            model="gpt-4o-mini",
+            temperature=0.8,
+            max_tokens=max_tokens,
+            messages=mesajlar,
+        )
+
+    yanit = _havuzda_calistir(_istek, sure + 1.0)
     ham = re.sub(r"[\*#_]", "", (yanit.choices[0].message.content or "")).strip().strip('"')
     return _metni_cumlede_bitir(ham)
 

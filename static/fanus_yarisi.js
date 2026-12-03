@@ -136,12 +136,7 @@
         return kok + "/dukkan/" + encodeURIComponent(dukkan()) + "?davet=" + encodeURIComponent(davetKodu);
     }
 
-    function davetKopyala() {
-        if (!davetKodu) {
-            alert("Davet linki için giriş yapın.");
-            return;
-        }
-        var adres = davetAdresi();
+    function panoyuKopyala(adres) {
         var bitti = function () { alert("Davet linki kopyalandı."); };
         if (navigator.clipboard && navigator.clipboard.writeText) {
             navigator.clipboard.writeText(adres).then(bitti).catch(function () {
@@ -150,6 +145,29 @@
             return;
         }
         window.prompt("Linki kopyalayın:", adres);
+    }
+
+    function davetKopyala() {
+        if (davetKodu) {
+            panoyuKopyala(davetAdresi());
+            return;
+        }
+        fetch("/api/fanus/davet-kodu", {
+            method: "POST",
+            credentials: "same-origin",
+            headers: { "Content-Type": "application/json" }
+        })
+            .then(function (r) { return r.json(); })
+            .then(function (veri) {
+                if (veri && veri.success && veri.davet_kodu) {
+                    davetKodu = veri.davet_kodu;
+                    try { localStorage.setItem("fanus_davet_kodum", davetKodu); } catch (e) {}
+                    panoyuKopyala(davetAdresi());
+                    return;
+                }
+                alert("Davet linki için giriş yapın.");
+            })
+            .catch(function () { alert("Davet linki için giriş yapın."); });
     }
 
     function davetBildir() {
@@ -264,7 +282,8 @@
     armaCek();
     davetBildir();
     setInterval(function () {
+        if (document.visibilityState === "hidden") return;
         panoCek();
         armaCek();
-    }, 8000);
+    }, 25000);
 })();

@@ -316,14 +316,19 @@ def icerik_maddelerini_oku(tur):
         if onbellek and (simdi - onbellek["ts"]) < _ICERIK_RAM_TTL:
             return [dict(m) for m in onbellek["veri"]]
     try:
-        if not _ICERIK_TABLO_HAZIR:
-            icerik_maddelerini_hazirla()
         satirlar = (
             IcerikMaddesi.query.filter_by(tur=tur)
             .order_by(IcerikMaddesi.sira.asc(), IcerikMaddesi.id.asc())
             .all()
         )
-        sonuc = [icerik_maddesi_sozlugu(satir) for satir in satirlar]
+        if satirlar:
+            sonuc = [icerik_maddesi_sozlugu(satir) for satir in satirlar]
+        else:
+            yedek = _VARSAYILAN_REHBER if tur == "rehber" else _VARSAYILAN_KURALLAR
+            sonuc = [
+                {"id": 0, "tur": tur, "sira": sira, "baslik": baslik, "metin": metin}
+                for sira, (baslik, metin) in enumerate(yedek, start=1)
+            ]
         with _icerik_kilit:
             _icerik_ram_cache[tur] = {"ts": time.monotonic(), "veri": sonuc}
         return [dict(m) for m in sonuc]
@@ -469,7 +474,6 @@ def _kurumsal_json_oku():
 
 
 def kurumsal_bilgileri_oku():
-    global _KURUMSAL_TABLO_HAZIR
     with _KURUMSAL_KILIT:
         if (
             _KURUMSAL_RAM_CACHE["veri"] is not None
@@ -477,9 +481,6 @@ def kurumsal_bilgileri_oku():
         ):
             return dict(_KURUMSAL_RAM_CACHE["veri"])
         try:
-            if not _KURUMSAL_TABLO_HAZIR:
-                Ayar.__table__.create(bind=db.engine, checkfirst=True)
-                _KURUMSAL_TABLO_HAZIR = True
             satir = Ayar.query.filter_by(anahtar=_KURUMSAL_ANAHTAR).first()
             if satir and str(satir.deger or "").strip():
                 try:
@@ -490,12 +491,6 @@ def kurumsal_bilgileri_oku():
                 except ValueError:
                     pass
             tasinan = _kurumsal_json_oku()
-            metin = json.dumps(tasinan, ensure_ascii=False)
-            if satir is None:
-                db.session.add(Ayar(anahtar=_KURUMSAL_ANAHTAR, deger=metin))
-            else:
-                satir.deger = metin
-            db.session.commit()
             _KURUMSAL_RAM_CACHE["veri"] = dict(tasinan)
             _KURUMSAL_RAM_CACHE["ts"] = time.monotonic()
             return tasinan
@@ -536,13 +531,9 @@ def _iban_denetim_yaz(onceki, sonraki):
 
 
 def kurumsal_bilgileri_yaz(kayit):
-    global _KURUMSAL_TABLO_HAZIR
     temiz = _kurumsal_kaydi_normallestir(kayit)
     metin = json.dumps(temiz, ensure_ascii=False)
     with _KURUMSAL_KILIT:
-        if not _KURUMSAL_TABLO_HAZIR:
-            Ayar.__table__.create(bind=db.engine, checkfirst=True)
-            _KURUMSAL_TABLO_HAZIR = True
         satir = Ayar.query.filter_by(anahtar=_KURUMSAL_ANAHTAR).first()
         if satir is None:
             db.session.add(Ayar(anahtar=_KURUMSAL_ANAHTAR, deger=metin))
@@ -605,6 +596,11 @@ def urun_vitrin_indekslerini_hazirla():
     if {"dukkan_kodu", "durum", "lot_no"} <= kolonlar:
         adaylar.append(
             "CREATE INDEX IF NOT EXISTS ix_urun_dukkan_durum_lot ON urun (dukkan_kodu, durum, lot_no)"
+        )
+    if {"dukkan_kodu", "silindi_mi", "durum", "lot_no"} <= kolonlar:
+        adaylar.append(
+            "CREATE INDEX IF NOT EXISTS idx_urun_dukkan_aktif_lot "
+            "ON urun (dukkan_kodu, silindi_mi, durum, lot_no)"
         )
     if "kategori" in kolonlar:
         adaylar.append("CREATE INDEX IF NOT EXISTS ix_urun_kategori_arama ON urun (kategori)")

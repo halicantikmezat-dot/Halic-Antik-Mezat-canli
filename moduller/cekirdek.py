@@ -114,9 +114,72 @@ def kanonik_alan_yonlendir():
 
 _ONBELLEK_SILME_HARIC = frozenset({
     "/api/chat/mesaj-gonder",
+    "/api/tiktok-web-chat",
+    "/api/canli-yayin/webhook-yorum",
+    "/api/canli-yayin/push-abone",
+    "/api/canli_havuz/coklu_yorum",
     "/api/fanus/tepki",
+    "/api/fanus/davet",
+    "/api/fanus/davet-kodu",
+    "/api/fanus/kazan",
     "/api/diger/izleyici-ayril",
+    "/api/diger/izleyici-nabiz",
     "/api/tts",
+})
+
+_ONBELLEK_SILEN_MUTASYON_YOLLARI = frozenset({
+    "/pey-ver",
+    "/api/hemen-al-tetikle",
+    "/sahneye-al",
+    "/mezat-baslat",
+    "/satis-bitir",
+    "/son-peyi-iptal-et",
+    "/tek-urun-iptal-et",
+    "/urun-ekle",
+    "/urun-guncelle",
+    "/urun-sil",
+    "/api/otomatik-urun-ekle",
+    "/toplu-urun-yukle",
+    "/cop-kutusundan-geri-yukle",
+    "/cop-kutusundan-kalici-sil",
+    "/cop-kutusunu-kalici-bosalt",
+    "/api/admin/otonom-mezat-kontrol",
+    "/api/admin/yeni-urun-cikar",
+    "/api/admin/muzik-link-guncelle",
+    "/api/manuel-kar",
+    "/api/xml-dagitimi-onayla",
+    "/api/xml-urunleri-temizle",
+    "/api/dukkan-katalog-temizle",
+    "/api/diger/havuzdan-sahneye-al",
+    "/api/diger/sahne-kuyrugu/sahneye-al",
+    "/api/diger/urun-tanit",
+    "/api/diger/kameradan-tara",
+    "/admin/kurumsal-bilgiler",
+    "/admin/icerik-madde-kaydet",
+    "/admin/icerik-madde-sil",
+    "/admin/icerik-madde-sirala",
+    "/api/canli-yayin/reji-platform",
+    "/api/studyo/transfer",
+    "/on-teklif-ver",
+    "/on-teklif-guncelle",
+    "/on-teklif-sil",
+})
+
+_ONBELLEK_SILEN_MUTASYON_ONEKLERI = (
+    "/api/tedarikci/admin/urun/",
+    "/api/katalog-havuzu/",
+)
+
+_CANLI_YAYIN_MUTASYON_ISLEMLERI = frozenset({
+    "baslat",
+    "ac",
+    "start",
+    "durdur",
+    "kapat",
+    "stop",
+    "ayar",
+    "ayar_kaydet",
+    "kaydet",
 })
 
 _STATIC_V = (os.environ.get("RENDER_GIT_COMMIT") or "").strip()[:8] or str(int(time.time()))
@@ -128,13 +191,19 @@ def _statik_surum_enjekte():
 
 
 def _onbellek_temizlenmeli_mi(yol):
+    yol = str(yol or "").split("?", 1)[0].rstrip("/") or "/"
     if yol in _ONBELLEK_SILME_HARIC:
         return False
     if yol == "/api/canli-yayin/kontrol":
         veri = request.get_json(silent=True) or {}
-        if str(veri.get("islem") or "").strip().lower() == "restream_parca":
-            return False
-    return True
+        islem = str(veri.get("islem") or "").strip().lower()
+        return islem in _CANLI_YAYIN_MUTASYON_ISLEMLERI
+    if yol in _ONBELLEK_SILEN_MUTASYON_YOLLARI:
+        return True
+    for onek in _ONBELLEK_SILEN_MUTASYON_ONEKLERI:
+        if yol.startswith(onek):
+            return True
+    return False
 
 
 @app.after_request
@@ -387,7 +456,8 @@ try:
     totp = pyotp.TOTP(ADMIN_2FA_SECRET) if ADMIN_2FA_SECRET else None
 except Exception:
     totp = None
-BOT_API_URL = "http://127.0.0.1:5005"
+BOT_API_ENABLED = (os.environ.get("BOT_API_ENABLED") or "").strip().lower() in ("1", "true", "yes", "on")
+BOT_API_URL = (os.environ.get("BOT_API_URL") or "http://127.0.0.1:5005").strip()
 
 
 # ==========================================
@@ -447,6 +517,9 @@ _sid_zaman = {}
 
 
 def bota_haber_ver(endpoint, payload):
+    if not BOT_API_ENABLED:
+        return
+
     def _gonder():
         try:
             requests.post(f"{BOT_API_URL}/{endpoint}", json=payload, timeout=1.0)

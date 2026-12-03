@@ -111,18 +111,24 @@
             ucusanKalp();
         });
     }
-    if (sonCanliYayin) canliYayinArayuzunuCiz(sonCanliYayin);
-    if (document.readyState === 'loading') {
-        document.addEventListener('DOMContentLoaded', canliYayinDurumunuAl);
+    if (sonCanliYayin) {
+        canliYayinArayuzunuCiz(sonCanliYayin);
+    } else if (document.readyState === 'loading') {
+        document.addEventListener('DOMContentLoaded', function () { canliYayinDurumunuAl(false); });
     } else {
-        canliYayinDurumunuAl();
+        canliYayinDurumunuAl(false);
     }
-    setInterval(canliYayinDurumunuAl, 45000);
+    setInterval(function () {
+        if (document.visibilityState === 'hidden') return;
+        canliYayinDurumunuAl(false);
+    }, 45000);
     document.addEventListener('visibilitychange', function () {
-        if (document.visibilityState === 'visible') canliYayinDurumunuAl();
+        if (document.visibilityState === 'visible') canliYayinDurumunuAl(false);
     });
-    window.addEventListener('focus', canliYayinDurumunuAl);
-    window.addEventListener('pageshow', canliYayinDurumunuAl);
+    window.addEventListener('focus', function () { canliYayinDurumunuAl(false); });
+    window.addEventListener('pageshow', function (ev) {
+        if (ev && ev.persisted) canliYayinDurumunuAl(true);
+    });
     window.addEventListener('resize', canliSeritOlcusunuEsitle);
 
     function cekicVur() {
@@ -1296,7 +1302,18 @@
         }).catch(e=>{});
     }
 
-    function canliDurumuGetirHafif() {
+    let sonCanliDurumAlAn = 0;
+    let canliDurumIstekAktif = false;
+
+    function canliDurumuGetirHafif(zorla) {
+        const simdi = Date.now();
+        if (!zorla) {
+            if (canliDurumIstekAktif) return;
+            if (window.__ILK_SAHNE_ZAMANI__ && (simdi - window.__ILK_SAHNE_ZAMANI__) < 5000) return;
+            if (sonCanliDurumAlAn && (simdi - sonCanliDurumAlAn) < 4000) return;
+        }
+        canliDurumIstekAktif = true;
+        sonCanliDurumAlAn = simdi;
         fetch(`/canli-durum?dukkan=${encodeURIComponent(aktifDukkan)}`, { cache: "no-store" }).then(res => res.json()).then(data => {
             if (!data || (data.dukkan && data.dukkan !== aktifDukkan)) return;
             if (aktifDukkan === 'diger') digerSecere = data.secere || '';
@@ -1311,7 +1328,7 @@
             }
             sahneyiGuncelle(null);
             if (data.son_satis && data.son_satis.kazanan) satildiDamgasiniGoster(data.son_satis.kazanan);
-        }).catch(e=>{});
+        }).catch(e=>{}).finally(() => { canliDurumIstekAktif = false; });
     }
 
     window.onload = function() {
@@ -1345,7 +1362,7 @@
                 }).catch(function () {});
             }
         }
-        canliDurumuGetirHafif();
+        canliDurumuGetirHafif(false);
         kargoKumbarasiniCiz();
     };
 

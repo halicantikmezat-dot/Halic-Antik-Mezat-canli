@@ -21,10 +21,14 @@ from moduller.web_panel.modeller import Urun
 from moduller.web_panel.yonetim_ve_lojistik import _studyo_gorsel_analiz
 from moduller.xml_ve_botlar.xml_laboratuvar import _xml_dukkan_siniflandir
 
-BOT_API_URL = "http://127.0.0.1:5005"
+BOT_API_ENABLED = (os.environ.get("BOT_API_ENABLED") or "").strip().lower() in ("1", "true", "yes", "on")
+BOT_API_URL = (os.environ.get("BOT_API_URL") or "http://127.0.0.1:5005").strip()
 
 
 def bota_haber_ver(endpoint, payload):
+    if not BOT_API_ENABLED:
+        return
+
     def _gonder():
         try:
             requests.post(f"{BOT_API_URL}/{endpoint}", json=payload, timeout=1.0)

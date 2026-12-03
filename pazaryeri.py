@@ -135,11 +135,7 @@ def pazaryeri_semasini_hazirla(app, db):
 
 
 def register_routes(app, db, admin_required_decorator):
-    """Blueprint rotaları. Veritabanına burada dokunulmaz."""
-
-    @pazaryeri_bp.before_request
-    def _pazaryeri_ilk_istek():
-        pazaryeri_semasini_hazirla(app, db)
+    """Blueprint rotaları. Canlı HTTP isteklerinde DDL veya gizli yazma çalıştırılmaz."""
 
     # --- HTML ARAYÜZÜ ---
     PAZARYERI_HTML = """
@@ -601,112 +597,114 @@ def register_routes(app, db, admin_required_decorator):
     @pazaryeri_bp.route("/api/veriler", methods=["GET"])
     @admin_required_decorator
     def pazaryeri_verileri():
-        _tedarikci_havuzunu_esitle()
-        t_rows = (
-            db.session.execute(
-                text(
-                    "SELECT id, ad_soyad, telefon, iban, komisyon_orani FROM"
-                    " tedarikci ORDER BY id DESC"
-                )
-            )
-            .mappings()
-            .all()
-        )
-        tedarikciler = [
-            {
-                "id": r["id"],
-                "ad_soyad": r["ad_soyad"],
-                "telefon": r["telefon"],
-                "iban": r["iban"],
-                "komisyon": r["komisyon_orani"],
-            }
-            for r in t_rows
-        ]
-        t_dict = {t["id"]: t for t in tedarikciler}
-
-        # PostgreSQL ve SQLite ile tam uyumlu filtreleme (silindi_mi = 0 kaldırıldı)
-        u_rows = (
-            db.session.execute(
-                text("""
-                SELECT id, lot_no, urun_adi, guncel_fiyat, acilis_fiyati, kazanan_adi, 
-                       tedarikci_id, siparis_durumu, kargo_takip_no
-                FROM urun 
-                WHERE (durum = 'Satıldı' OR durum = 'satildi') 
-                  AND (silindi_mi = FALSE OR silindi_mi IS NULL)
-                ORDER BY id DESC LIMIT 100
-            """)
-            )
-            .mappings()
-            .all()
-        )
-
-        siparisler = []
-        for u in u_rows:
-            ted = t_dict.get(u.get("tedarikci_id"))
-            fiyat = u["guncel_fiyat"] if u["guncel_fiyat"] else u["acilis_fiyati"]
-            siparisler.append({
-                "id": u["id"],
-                "lot": u["lot_no"],
-                "urun_adi": u["urun_adi"],
-                "fiyat": fiyat,
-                "alici_adi": u["kazanan_adi"] or "Bilinmiyor",
-                "tedarikci_adi": ted["ad_soyad"] if ted else None,
-                "tedarikci_tel": ted["telefon"] if ted else None,
-                "durum": u.get("siparis_durumu") or "Odeme_Bekliyor",
-                "kargo_takip": u.get("kargo_takip_no") or "",
-            })
-
-        tum_urunler = []
         try:
-            arsiv_rows = (
+            t_rows = (
                 db.session.execute(
-                    text("""
-                    SELECT id, lot_no, urun_adi, dukkan_kodu, acilis_fiyati, durum,
-                           tedarikci_id, fotograflar
-                    FROM urun
-                    WHERE (silindi_mi = FALSE OR silindi_mi IS NULL)
-                    ORDER BY id DESC
-                    """)
+                    text(
+                        "SELECT id, ad_soyad, telefon, iban, komisyon_orani FROM"
+                        " tedarikci ORDER BY id DESC"
+                    )
                 )
                 .mappings()
                 .all()
             )
-            for u in arsiv_rows:
-                ham_tid = u.get("tedarikci_id")
-                try:
-                    tid = (
-                        int(ham_tid)
-                        if ham_tid is not None and str(ham_tid).strip() != ""
-                        else None
-                    )
-                except (TypeError, ValueError):
-                    tid = None
-                if tid is not None and tid <= 0:
-                    tid = None
-                try:
-                    baslangic = float(u.get("acilis_fiyati") or 0)
-                except (TypeError, ValueError):
-                    baslangic = 0.0
-                tum_urunler.append(
-                    {
-                        "id": u["id"],
-                        "tedarikci_id": tid,
-                        "lot_no": u.get("lot_no"),
-                        "urun_adi": u.get("urun_adi") or "",
-                        "dukkan_kodu": u.get("dukkan_kodu") or "",
-                        "baslangic_fiyati": baslangic,
-                        "durum": u.get("durum") or "",
-                        "gorsel": _pazaryeri_ilk_gorsel(u.get("fotograflar")),
-                    }
-                )
-        except Exception:
-            tum_urunler = []
+            tedarikciler = [
+                {
+                    "id": r["id"],
+                    "ad_soyad": r["ad_soyad"],
+                    "telefon": r["telefon"],
+                    "iban": r["iban"],
+                    "komisyon": r["komisyon_orani"],
+                }
+                for r in t_rows
+            ]
+            t_dict = {t["id"]: t for t in tedarikciler}
 
-        return jsonify({
-            "tedarikciler": tedarikciler,
-            "siparisler": siparisler,
-            "tum_urunler": tum_urunler,
-        })
+            # PostgreSQL ve SQLite ile tam uyumlu filtreleme (silindi_mi = 0 kaldırıldı)
+            u_rows = (
+                db.session.execute(
+                    text("""
+                    SELECT id, lot_no, urun_adi, guncel_fiyat, acilis_fiyati, kazanan_adi, 
+                           tedarikci_id, siparis_durumu, kargo_takip_no
+                    FROM urun 
+                    WHERE (durum = 'Satıldı' OR durum = 'satildi') 
+                      AND (silindi_mi = FALSE OR silindi_mi IS NULL)
+                    ORDER BY id DESC LIMIT 100
+                """)
+                )
+                .mappings()
+                .all()
+            )
+
+            siparisler = []
+            for u in u_rows:
+                ted = t_dict.get(u.get("tedarikci_id"))
+                fiyat = u["guncel_fiyat"] if u["guncel_fiyat"] else u["acilis_fiyati"]
+                siparisler.append({
+                    "id": u["id"],
+                    "lot": u["lot_no"],
+                    "urun_adi": u["urun_adi"],
+                    "fiyat": fiyat,
+                    "alici_adi": u["kazanan_adi"] or "Bilinmiyor",
+                    "tedarikci_adi": ted["ad_soyad"] if ted else None,
+                    "tedarikci_tel": ted["telefon"] if ted else None,
+                    "durum": u.get("siparis_durumu") or "Odeme_Bekliyor",
+                    "kargo_takip": u.get("kargo_takip_no") or "",
+                })
+
+            tum_urunler = []
+            try:
+                arsiv_rows = (
+                    db.session.execute(
+                        text("""
+                        SELECT id, lot_no, urun_adi, dukkan_kodu, acilis_fiyati, durum,
+                               tedarikci_id, fotograflar
+                        FROM urun
+                        WHERE (silindi_mi = FALSE OR silindi_mi IS NULL)
+                        ORDER BY id DESC
+                        """)
+                    )
+                    .mappings()
+                    .all()
+                )
+                for u in arsiv_rows:
+                    ham_tid = u.get("tedarikci_id")
+                    try:
+                        tid = (
+                            int(ham_tid)
+                            if ham_tid is not None and str(ham_tid).strip() != ""
+                            else None
+                        )
+                    except (TypeError, ValueError):
+                        tid = None
+                    if tid is not None and tid <= 0:
+                        tid = None
+                    try:
+                        baslangic = float(u.get("acilis_fiyati") or 0)
+                    except (TypeError, ValueError):
+                        baslangic = 0.0
+                    tum_urunler.append(
+                        {
+                            "id": u["id"],
+                            "tedarikci_id": tid,
+                            "lot_no": u.get("lot_no"),
+                            "urun_adi": u.get("urun_adi") or "",
+                            "dukkan_kodu": u.get("dukkan_kodu") or "",
+                            "baslangic_fiyati": baslangic,
+                            "durum": u.get("durum") or "",
+                            "gorsel": _pazaryeri_ilk_gorsel(u.get("fotograflar")),
+                        }
+                    )
+            except Exception:
+                tum_urunler = []
+
+            return jsonify({
+                "tedarikciler": tedarikciler,
+                "siparisler": siparisler,
+                "tum_urunler": tum_urunler,
+            })
+        finally:
+            db.session.remove()
 
     @pazaryeri_bp.route("/api/tedarikci-ekle", methods=["POST"])
     @admin_required_decorator

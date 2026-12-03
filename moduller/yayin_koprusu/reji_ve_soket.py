@@ -49,6 +49,7 @@ from moduller.yayin_koprusu.spiker_ses import (
     _diger_spiker_durumunu_duyur,
     _diger_spiker_paketi,
     _diger_spiker_sessizlestir,
+    _havuzda_calistir,
     _iki_odayi,
     _openai_metin_iste,
     _openai_ses_istemcisi,
@@ -152,12 +153,16 @@ def _patron_sesini_metne_cevir(yol):
     if istemci is None:
         print("[PATRON SESİ] Ses anlaşılmadı, OpenAI anahtarı yok.", flush=True)
         return ""
-    with open(yol, "rb") as dosya:
-        cevap = istemci.audio.transcriptions.create(
-            model="whisper-1",
-            file=dosya,
-            language="tr",
-        )
+
+    def _cevir():
+        with open(yol, "rb") as dosya:
+            return istemci.with_options(timeout=7.5).audio.transcriptions.create(
+                model="whisper-1",
+                file=dosya,
+                language="tr",
+            )
+
+    cevap = _havuzda_calistir(_cevir, 8.0)
     return str(getattr(cevap, "text", "") or "").strip()
 
 

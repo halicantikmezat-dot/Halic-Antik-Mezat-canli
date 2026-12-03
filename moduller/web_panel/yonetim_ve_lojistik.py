@@ -327,8 +327,15 @@ def admin_yedek_indir():
 @admin_required
 def admin_uyeler():
     try:
+        if not IS_SQLITE:
+            db.session.execute(text("SET LOCAL lock_timeout = '1500ms'"))
+            db.session.execute(text("SET LOCAL statement_timeout = '3000ms'"))
         kayitlar = Kullanici.query.filter(Kullanici.silindi_mi.is_(False)).order_by(Kullanici.id.desc()).limit(400).all()
         return jsonify({"success": True, "uyeler": [_uye_satiri(k) for k in kayitlar]})
+    except Exception as hata:
+        db.session.rollback()
+        print(f"[ADMIN] uye listeleme hatasi: {hata}", flush=True)
+        return jsonify({"success": False, "uyeler": [], "mesaj": "Veritabanı şu an meşgul, lütfen yeniden deneyin."}), 200
     finally:
         db.session.remove()
 
@@ -507,31 +514,10 @@ def kurumsal_bilgiler_kaydet_api():
     return jsonify(cevap)
 
 
-_URUN_HAVUZ_INDEKS_HAZIR = False
-
-
-def _urun_havuzu_indeksi_garantile():
-    global _URUN_HAVUZ_INDEKS_HAZIR
-    if _URUN_HAVUZ_INDEKS_HAZIR:
-        return
-    _URUN_HAVUZ_INDEKS_HAZIR = True
-    try:
-        db.session.execute(
-            text(
-                "CREATE INDEX IF NOT EXISTS idx_urun_dukkan_aktif_lot "
-                "ON urun (dukkan_kodu, silindi_mi, durum, lot_no)"
-            )
-        )
-        db.session.commit()
-    except Exception:
-        db.session.rollback()
-
-
 @app.route("/admin/urun-ara", methods=["GET"])
 @admin_required
 def admin_urun_ara_api():
     try:
-        _urun_havuzu_indeksi_garantile()
         if not IS_SQLITE:
             db.session.execute(text("SET LOCAL lock_timeout = '1500ms'"))
             db.session.execute(text("SET LOCAL statement_timeout = '3000ms'"))

@@ -1165,7 +1165,16 @@
         if (!ham || typeof sahneyiGuncelle !== "function") return;
         var paket;
         try { paket = JSON.parse(ham.textContent || ""); } catch (e) { return; }
-        if (!paket || !paket.aktif_urun) return;
+        if (!paket || typeof paket !== "object") return;
+        window.__ILK_SAHNE_ZAMANI__ = Date.now();
+        if (typeof canliAsamayiCiz === "function") canliAsamayiCiz(paket);
+        if (!paket.aktif_urun) {
+            if (paket.son_satis && paket.son_satis.kazanan && typeof satildiDamgasiniGoster === "function") {
+                satildiDamgasiniGoster(paket.son_satis.kazanan);
+            }
+            return;
+        }
         var pey = parseFloat(paket.pey || paket.aktif_urun.guncel_fiyat || paket.aktif_urun.fiyat || 0);
+        if (typeof sonGorulenPey !== "undefined") sonGorulenPey = pey;
         sahneyiGuncelle(paket.aktif_urun, paket.durum, pey, paket.kazanan);
     })();

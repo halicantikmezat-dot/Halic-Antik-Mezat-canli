@@ -1540,7 +1540,11 @@
         }).catch(() => alert('Fiyatlar geri alınamadı.'));
     }
 
+    let _tedarikcilerYuklendi = false;
+    let _xmlKurallariYuklendi = false;
+
     function tedarikcileriYukleAdmin() {
+        _tedarikcilerYuklendi = true;
         fetch('/admin/pazaryeri/api/veriler')
         .then(r => r.json())
         .then(d => {
@@ -1553,7 +1557,7 @@
             });
             if(tSelect) tSelect.innerHTML = options;
             if(editTSelect) editTSelect.innerHTML = '<option value="">-- Tedarikçi Yok --</option>' + options.replace('<option value="">-- Tedarikçi / Satıcı Seçin (Opsiyonel) --</option>', '');
-        }).catch(()=>{});
+        }).catch(()=>{ _tedarikcilerYuklendi = false; });
     }
 
     function kategorileriDoldurAdmin() {
@@ -1584,11 +1588,32 @@
 
     window.onload = async function() {
         await dukkanlariYukleAdmin();
-        digerSatisListesiniYenile();
-        kategorileriDoldurAdmin();
-        tedarikcileriYukleAdmin();
-        laboratuvarKurallariniGetir();
-        setTimeout(sikayetleriGetir, 1200);
+
+        const xmlKuralKutu = document.getElementById('xmlKuralKutu');
+        if (xmlKuralKutu) {
+            xmlKuralKutu.addEventListener('toggle', function () {
+                if (xmlKuralKutu.open && !_xmlKurallariYuklendi) {
+                    _xmlKurallariYuklendi = true;
+                    if (typeof laboratuvarKurallariniGetir === 'function') laboratuvarKurallariniGetir();
+                }
+            });
+        }
+        const tedarikciSecim = document.getElementById('tedarikci_id');
+        if (tedarikciSecim) {
+            tedarikciSecim.addEventListener('focus', function () {
+                if (!_tedarikcilerYuklendi) tedarikcileriYukleAdmin();
+            }, { once: true });
+        }
+
+        // İkincil listeleri ilk açılış fırtınası oluşturmamak için kademeli yükle
+        setTimeout(kategorileriDoldurAdmin, 900);
+        setTimeout(digerSatisListesiniYenile, 1300);
+        setTimeout(function () { if (typeof uyeleriYukle === 'function') uyeleriYukle(); }, 1700);
+        setTimeout(function () { if (!_tedarikcilerYuklendi) tedarikcileriYukleAdmin(); }, 2300);
+        setTimeout(function () { if (typeof sikayetleriGetir === 'function') sikayetleriGetir(); }, 2900);
+        setTimeout(function () { if (typeof icerikPanelleriniYukle === 'function') icerikPanelleriniYukle(); }, 3400);
+        setTimeout(function () { if (typeof xmlToptanciListesiniYukle === 'function') xmlToptanciListesiniYukle(); }, 3900);
+        setTimeout(function () { if (typeof adminMuzikIstasyonlariniYukle === 'function') adminMuzikIstasyonlariniYukle(); }, 4300);
     };
 
     socket.on('yeni_sahne_urunu', function(urun) {
@@ -1975,9 +2000,15 @@
             .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
     }
 
+    function _adminAramaHatasiBas(liste, mesaj, renk) {
+        if (!liste) return;
+        const yazi = _adminHavuzEsc(mesaj || 'Ürünler yüklenemedi.');
+        liste.innerHTML = `<div style="color:${renk || '#ef4444'}; font-size:12px; padding:6px; display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap;"><span>${yazi}</span><button type="button" class="btn btn-blue btn-sm" onclick="adminUrunAra(1)">🔄 Yeniden Dene</button></div>`;
+    }
+
     function adminUrunAra(deneme) {
         clearTimeout(adminAramaTimer);
-        const gecikme = deneme ? 350 : 200;
+        const gecikme = deneme ? 50 : 200;
         adminAramaTimer = setTimeout(() => {
             const aramaEl = document.getElementById('adminAramaInput');
             const katEl = document.getElementById('kategoriFiltre');
@@ -1991,8 +2022,13 @@
             if (_adminAramaController) {
                 try { _adminAramaController.abort(); } catch (e) {}
             }
-            _adminAramaController = (typeof AbortController !== 'undefined') ? new AbortController() : null;
-            const sinyal = _adminAramaController ? _adminAramaController.signal : undefined;
+            const ctrl = (typeof AbortController !== 'undefined') ? new AbortController() : null;
+            _adminAramaController = ctrl;
+            let zamanAsimiOldu = false;
+            const zamanAsimi = ctrl ? setTimeout(() => {
+                zamanAsimiOldu = true;
+                try { ctrl.abort(); } catch (e) {}
+            }, 8000) : null;
 
             liste.innerHTML = '<div style="color: #94a3b8; font-size: 12px; padding: 6px;">Aranıyor...</div>';
 
@@ -2001,7 +2037,7 @@
                 credentials: 'same-origin',
                 cache: 'no-store',
                 headers: { 'Accept': 'application/json' },
-                signal: sinyal
+                signal: ctrl ? ctrl.signal : undefined
             })
                 .then(async res => {
                     const icerikTipi = (res.headers && res.headers.get('content-type')) || '';
@@ -2015,10 +2051,11 @@
                     return data;
                 })
                 .then(data => {
+                    if (ctrl && _adminAramaController !== ctrl) return;
                     liste.innerHTML = "";
                     if (!data || data.success === false) {
                         const hataMetni = (data && (data.hata || data.mesaj)) || 'Ürünler yüklenemedi.';
-                        liste.innerHTML = `<div style="color: #f59e0b; font-size: 12px; padding: 6px;">${_adminHavuzEsc(hataMetni)}</div>`;
+                        _adminAramaHatasiBas(liste, hataMetni, '#f59e0b');
                         tumArsivUrunleri = [];
                         return;
                     }
@@ -2047,13 +2084,15 @@
                     });
                 })
                 .catch(err => {
-                    if (err && err.name === 'AbortError') return;
-                    if (!deneme) {
-                        adminUrunAra(1);
-                        return;
-                    }
-                    const mesaj = (err && err.message) ? err.message : 'Arama hatası!';
-                    liste.innerHTML = `<div style="color: #ef4444; font-size: 12px; padding: 6px;">${_adminHavuzEsc(mesaj)}</div>`;
+                    if (ctrl && _adminAramaController !== ctrl) return;
+                    if (err && err.name === 'AbortError' && !zamanAsimiOldu) return;
+                    const mesaj = zamanAsimiOldu
+                        ? 'Ürün listesi 8 sn içinde yanıt vermedi (zaman aşımı).'
+                        : ((err && err.message) ? err.message : 'Arama hatası!');
+                    _adminAramaHatasiBas(liste, mesaj, '#ef4444');
+                })
+                .finally(() => {
+                    if (zamanAsimi) clearTimeout(zamanAsimi);
                 });
         }, gecikme);
     }

@@ -32,6 +32,7 @@ def bagla(app, db, socketio, dukkan_dogrula):
         _tablolari_ac()
     bp.add_url_rule("/api/fanus/pano", view_func=pano, methods=["GET"])
     bp.add_url_rule("/api/fanus/armalar", view_func=armalar, methods=["GET"])
+    bp.add_url_rule("/api/fanus/davet-kodu", view_func=davet_kodu_olustur, methods=["POST"])
     bp.add_url_rule("/api/fanus/davet", view_func=davet_geldi, methods=["POST"])
     bp.add_url_rule("/api/fanus/kazan", view_func=kazan, methods=["POST"])
     app.register_blueprint(bp)
@@ -375,13 +376,19 @@ def _arkaplan_istek(yanit):
     return yanit
 
 
-def _davet_kodu(kimlik):
+def _davet_kodu_oku(kimlik):
+    """Yalnızca mevcut davet kodunu okur; GET isteklerinde yazma yapmaz."""
     kod = _db.session.execute(
         text("SELECT kod FROM fanus_davet WHERE kullanici_id = :i"),
         {"i": kimlik},
     ).scalar()
+    return str(kod) if kod else ""
+
+
+def _davet_kodu(kimlik):
+    kod = _davet_kodu_oku(kimlik)
     if kod:
-        return str(kod)
+        return kod
     kod = secrets.token_hex(4)
     _db.session.execute(
         text(
@@ -393,10 +400,7 @@ def _davet_kodu(kimlik):
         ),
         {"i": kimlik, "k": kod},
     )
-    kayitli = _db.session.execute(
-        text("SELECT kod FROM fanus_davet WHERE kullanici_id = :i"),
-        {"i": kimlik},
-    ).scalar()
+    kayitli = _davet_kodu_oku(kimlik)
     return str(kayitli or kod)
 
 
@@ -412,9 +416,7 @@ def _ilerleme_notu(ben, onde):
 
 
 def _pano_kur(dukkan, kimlik):
-    ad = _ad_getir(kimlik) if kimlik else ""
-    if kimlik:
-        _satir_ac(kimlik, dukkan, ad)
+    """Salt-okunur pano kurulumu; GET yolunda INSERT/UPDATE/COMMIT yapmaz."""
     liste = list(_dal_listesi(dukkan))
     toplamlar = {}
     if liste:
@@ -489,8 +491,13 @@ def _pano_kur(dukkan, kimlik):
             "kalp": paket["kalp"],
         })
     ben_paket = sirali[sira_ben - 1] if sira_ben else None
-    notu = _ilerleme_notu(ben_paket, onde) if ben_paket else "Giriş yapınca bu daldaki raunt yarışın burada açılır."
-    kod = _davet_kodu(kimlik) if kimlik else ""
+    if ben_paket:
+        notu = _ilerleme_notu(ben_paket, onde)
+    elif kimlik:
+        notu = "Raunt 1 (%0) • İlk pey veya yorumunla bu dalda yarışa katıl!"
+    else:
+        notu = "Giriş yapınca bu daldaki raunt yarışın burada açılır."
+    kod = _davet_kodu_oku(kimlik) if kimlik else ""
     return {
         "success": True,
         "giris": bool(kimlik),
@@ -510,7 +517,6 @@ def pano():
     kimlik = _kimlik_ham()
     try:
         paket = _pano_kur(dukkan, kimlik)
-        _db.session.commit()
     except Exception as hata:
         _db.session.rollback()
         print("[FANUS] pano atlandi: " + str(hata), flush=True)
@@ -518,6 +524,22 @@ def pano():
     finally:
         _db.session.remove()
     return jsonify(paket)
+
+
+def davet_kodu_olustur():
+    kimlik = _kimlik_ham()
+    if not kimlik:
+        return jsonify({"success": False, "davet_kodu": "", "mesaj": "Oturum gerekli."}), 401
+    try:
+        kod = _davet_kodu(kimlik)
+        _db.session.commit()
+        return jsonify({"success": True, "davet_kodu": kod})
+    except Exception as hata:
+        _db.session.rollback()
+        print("[FANUS] davet kodu atlandi: " + str(hata), flush=True)
+        return jsonify({"success": False, "davet_kodu": ""}), 500
+    finally:
+        _db.session.remove()
 
 
 def _arma_listesi(dukkan):
