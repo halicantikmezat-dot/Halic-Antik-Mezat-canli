@@ -166,12 +166,7 @@ def robots_txt():
 @app.route("/dukkan/<string:dukkan_adi>")
 def dukkan_sayfasi(dukkan_adi):
     dukkan = dukkan_dogrula(dukkan_adi)
-    return render_template(
-        "index.html",
-        secili_dukkan=dukkan,
-        dukkanlar=DUKKANLAR,
-        ilk_canli_yayin=_ilk_canli_yayin_gomu(),
-    )
+    return _anasayfa_html_uret(dukkan)
 
 
 @app.route("/vitrin")

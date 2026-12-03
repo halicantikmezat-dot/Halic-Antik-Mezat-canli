@@ -1060,6 +1060,57 @@ def webhook_yorum_yaniti():
     return jsonify(govde), kod
 
 
+def hafif_bagla(
+    app,
+    db,
+    socketio,
+    dukkanlar,
+    odalar,
+    oda_kilitleri,
+    dukkan_dogrula,
+    urun_model,
+    teklif_model,
+    tutar_coz,
+    pey_kabul,
+    gizli_esik,
+    erken_sat,
+    iki_oda,
+    nabiz,
+    pey_duyur,
+    pey_ses,
+    sicak_soguk=None,
+    acilis_tabani=None,
+    kopru_kabul=None,
+    otonom_pas=None,
+):
+    """Ağ ve arka plan dinleyicisi açmadan geri çağrıları ve VAPID anahtarını hemen bağlar."""
+    D.app = app
+    D.db = db
+    D.socketio = socketio
+    D.dukkanlar = dukkanlar or {}
+    D.odalar = odalar
+    D.oda_kilitleri = oda_kilitleri
+    D.dukkan_dogrula = dukkan_dogrula
+    D.urun_model = urun_model
+    D.teklif_model = teklif_model
+    D.tutar_coz = tutar_coz
+    D.pey_kabul = pey_kabul
+    D.gizli_esik = gizli_esik
+    D.erken_sat = erken_sat
+    D.iki_oda = iki_oda
+    D.nabiz = nabiz
+    D.pey_duyur = pey_duyur
+    D.pey_ses = pey_ses
+    D.sicak_soguk = sicak_soguk
+    D.acilis_tabani = acilis_tabani
+    D.kopru_kabul = kopru_kabul
+    D.otonom_pas = otonom_pas
+    if D.VAPID is None:
+        K._vapid_hazirla()
+    YH.kalici_bagla(K._sosyal_depo_oku, K._sosyal_depo_yaz)
+    D.HAZIR = True
+
+
 def bagla(
     app,
     db,

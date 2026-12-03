@@ -3,6 +3,7 @@
 import json
 import os
 import re
+import threading
 from datetime import datetime, timezone
 from functools import wraps
 from urllib.error import HTTPError
@@ -26,6 +27,41 @@ _PLATFORMLAR = {
 _YAYINDAKI = "yayindaki"
 _SEMA_HAZIR = False
 _KONTROL = re.compile(r"[\x00-\x1f\x7f]")
+_OZET_KILIT = threading.Lock()
+_KOPRU_OZET_BELLEK = {"platformlar": {}, "sayilar": {}}
+
+
+def aktif_kopru_ozeti():
+    with _OZET_KILIT:
+        return {
+            "platformlar": dict(_KOPRU_OZET_BELLEK.get("platformlar") or {}),
+            "sayilar": dict(_KOPRU_OZET_BELLEK.get("sayilar") or {}),
+        }
+
+
+def _ozet_senkronize(satirlar=None, yayinla=False):
+    if satirlar is None:
+        satirlar = _satirlar()
+    plat = {}
+    sayilar = {}
+    for satir in satirlar or []:
+        if int(satir.get("aktif") or 0) != 1:
+            continue
+        p = str(satir.get("platform") or "").strip().lower()
+        if not p:
+            continue
+        plat[p] = True
+        sayilar[p] = int(sayilar.get(p) or 0) + 1
+    with _OZET_KILIT:
+        _KOPRU_OZET_BELLEK["platformlar"] = plat
+        _KOPRU_OZET_BELLEK["sayilar"] = sayilar
+    if yayinla:
+        try:
+            from moduller.sosyal_havuz.meta_ve_dinleyici import _olcum_yayinla
+
+            _olcum_yayinla(True)
+        except Exception:
+            pass
 
 
 def _db():
@@ -326,6 +362,7 @@ def kanal_ekle(platform, sayfa_adi, hesap_kodu, hedef_dukkan, rtmp_url="", strea
         notlar.append(meta_not)
     if notlar:
         kayit["uyari"] = " ".join(notlar)
+    _ozet_senkronize(yayinla=True)
     return kayit, ""
 
 
@@ -340,13 +377,15 @@ def kanal_durumu(kanal_id, aktif):
     db.session.commit()
     oldu = int(sonuc.rowcount or 0) > 0
     if oldu:
-        satir = next((a for a in _satirlar() if int(a.get("id") or 0) == int(kanal_id)), None)
+        satirlar = _satirlar()
+        satir = next((a for a in satirlar if int(a.get("id") or 0) == int(kanal_id)), None)
         if satir is not None:
             kayit = _kayit(satir)
             if aktif:
                 _hesabi_yayina_al(kayit, "", "")
             else:
                 _hesabi_yayindan_cikar(kayit)
+        _ozet_senkronize(satirlar, yayinla=True)
     return oldu
 
 
@@ -357,6 +396,7 @@ def _tum_kanallari_yaz(aktif):
         {"aktif": 1 if aktif else 0, "durum": "canli" if aktif else "durduruldu"},
     )
     db.session.commit()
+    _ozet_senkronize(yayinla=True)
 
 
 def _tum_kanallari_uygula(aktif):
@@ -384,6 +424,8 @@ def kanal_sil(kanal_id):
     oldu = int(sonuc.rowcount or 0) > 0
     if oldu and satir is not None:
         _hesabi_yayindan_cikar(_kayit(satir))
+    if oldu:
+        _ozet_senkronize(yayinla=True)
     return oldu
 
 
@@ -542,12 +584,22 @@ def _havuza_ilet(adres, veri):
 
 
 def _panel_govdesi():
+    satirlar = _satirlar()
+    _ozet_senkronize(satirlar, yayinla=False)
+    dinleyiciler = {}
+    try:
+        from moduller.sosyal_havuz.meta_ve_dinleyici import _dinleyici_ozet
+
+        dinleyiciler = _dinleyici_ozet()
+    except Exception:
+        dinleyiciler = {}
     return {
         "success": True,
-        "kanallar": [_kayit(satir) for satir in _satirlar()],
+        "kanallar": [_kayit(satir) for satir in satirlar],
         "dukkanlar": _dukkan_secenekleri(),
         "platformlar": [{"kod": kod, "ad": ad} for kod, ad in _PLATFORMLAR.items()],
         "webhook_url": _webhook_adresi(),
+        "dinleyiciler": dinleyiciler,
     }
 
 
@@ -556,6 +608,7 @@ def _kayitta_hazirla(state):
     try:
         with state.app.app_context():
             _semayi_hazirla()
+            _ozet_senkronize(yayinla=False)
         print("[SOSYAL KOPRU] coklu kanal havuzu hazir", flush=True)
     except Exception as hata:
         print(f"[SOSYAL KOPRU] tablo atlandi: {hata}", flush=True)

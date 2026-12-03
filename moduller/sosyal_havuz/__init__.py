@@ -97,11 +97,76 @@ def sosyal_havuz_bagla(app, admin_required_fn, socketio=None):
     if orkestrator.bp.name not in app.blueprints:
         app.register_blueprint(orkestrator.bp)
 
+    _bagla_parametreleri(hafif=True)
     return app
+
+
+def _bagla_parametreleri(hafif=True):
+    from moduller.cekirdek import (
+        DUKKANLAR,
+        app as _app,
+        db as _db,
+        dukkan_dogrula,
+        oda_kilitleri,
+        odalar,
+        socketio as _socketio,
+    )
+    from moduller.web_panel.modeller import Teklif, Urun
+    from moduller.yayin_koprusu.mezat_motoru import (
+        _acilis_tabani,
+        _gizli_esige_vardi,
+        _kopru_kabul,
+        _nabiz_dokun,
+        _pazarlik_erken_sat,
+        _pey_duyur,
+        _pey_kabul_mu,
+        diger_otonom_pas_gec,
+        turkce_tutar_coz,
+    )
+    from moduller.yayin_koprusu.spiker_ses import (
+        _iki_odayi,
+        ahmet_pey_reaksiyonunu_seslendir,
+        ahmet_sicak_soguk_seslendir,
+    )
+
+    hedef = canli_durum_ve_pey.hafif_bagla if hafif else canli_durum_ve_pey.bagla
+    hedef(
+        app=_app,
+        db=_db,
+        socketio=_socketio,
+        dukkanlar=DUKKANLAR,
+        odalar=odalar,
+        oda_kilitleri=oda_kilitleri,
+        dukkan_dogrula=dukkan_dogrula,
+        urun_model=Urun,
+        teklif_model=Teklif,
+        tutar_coz=turkce_tutar_coz,
+        pey_kabul=_pey_kabul_mu,
+        gizli_esik=_gizli_esige_vardi,
+        erken_sat=_pazarlik_erken_sat,
+        iki_oda=_iki_odayi,
+        nabiz=_nabiz_dokun,
+        pey_duyur=_pey_duyur,
+        pey_ses=ahmet_pey_reaksiyonunu_seslendir,
+        sicak_soguk=ahmet_sicak_soguk_seslendir,
+        acilis_tabani=_acilis_tabani,
+        kopru_kabul=_kopru_kabul,
+        otonom_pas=diger_otonom_pas_gec,
+    )
+
+
+def canli_yayin_calisma_bagla():
+    """Sunucu açıldıktan sonra Redis, veritabanı deposu ve aktif sosyal dinleyicileri bağlar."""
+    try:
+        _bagla_parametreleri(hafif=False)
+        print("[BOOT] canli yayin havuzu tam baglandi", flush=True)
+    except Exception as hata:
+        print(f"[BOOT] canli yayin baglantisi atlandi: {hata}", flush=True)
 
 
 __all__ = [
     "canli_durum_ve_pey",
+    "canli_yayin_calisma_bagla",
     "durum_deposu",
     "kalici_depo_ve_push",
     "meta_ve_dinleyici",

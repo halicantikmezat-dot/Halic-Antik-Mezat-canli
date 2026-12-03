@@ -26,12 +26,28 @@ yayin_koprusu.yayin_koprusu_bagla()
 sosyal_havuz.sosyal_havuz_bagla(app, admin_required, socketio=socketio)
 xml_ve_botlar.bot_yardimci.katalog_havuzunu_bagla()
 
-if __name__ == "__main__" or "gunicorn" in sys.modules:
+def _arkaplan_agir_baslangic():
+    """Port açıldıktan sonra onarım, otonom gözcü ve XML senkronunu başlatır."""
     web_panel.modeller.veritabani_onarimini_bir_kez_baslat()
     try:
         web_panel.pazaryeri_tablolari_hazirla()
     except Exception as hata:
         print(f"[BOOT] pazaryeri tablo hazirlama atlandi: {hata}", flush=True)
+    try:
+        yayin_koprusu.arkaplan_gorevlerini_baslat()
+    except Exception as hata:
+        print(f"[BOOT] yayin koprusu arkaplan atlandi: {hata}", flush=True)
+    try:
+        xml_ve_botlar.stok_senkron.xml_stok_zamanlayiciyi_baslat()
+    except Exception as hata:
+        print(f"[BOOT] xml senkron atlandi: {hata}", flush=True)
+
+
+if __name__ == "__main__" or "gunicorn" in sys.modules:
+    import gevent as _gevent_boot
+
+    _gevent_boot.spawn_later(3, sosyal_havuz.canli_yayin_calisma_bagla)
+    _gevent_boot.spawn_later(8, _arkaplan_agir_baslangic)
 
 print("[BOOT] moduler mimari hazir (Render FFmpeg=0, restream_parca=0)", flush=True)
 

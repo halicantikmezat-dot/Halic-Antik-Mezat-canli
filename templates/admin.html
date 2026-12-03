@@ -523,6 +523,7 @@
         <h2>🏛️ HAMİDOCANLI MEZAT - YÖNETİCİ PANELİ</h2>
         <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
             <span style="font-size: 13px; margin-right: 5px;">🟢 İzleyici: <b id="izleyiciSayisi">0</b> Kişi</span>
+            <select id="adminUstDukkanSecici" onchange="dukkanSec(this.value)" title="17 Dükkan Seçici" style="width:auto; min-width:190px; margin:0; padding:6px 10px; font-size:12px; font-weight:700; border-radius:6px; background:#1e293b; color:#f8fafc; border:1px solid #334155;"></select>
             <button onclick="tumunuOtonomAyarla(true)" class="btn btn-yellow btn-sm" title="17 salonun tamamında otonom satışı başlatır">⚡ 17 Salonu Başlat</button>
             <button onclick="tumunuOtonomAyarla(false)" class="btn btn-red btn-sm" title="17 salonun otonom mezatını, sahnesini ve sayacını durdurur">🛑 17 Salonu Durdur</button>
             <button onclick="sozlesmeModalAc()" class="btn btn-sm" style="background:#0d9488; color:#fff;">📜 Ürün Alım Sözleşmesi</button>
@@ -548,7 +549,7 @@
     </div>
     {% include 'admin_kampanya_bolumu.html' ignore missing %}
 
-    <!-- 10 DÜKKAN SEÇİM BARI -->
+    <!-- 17 DÜKKAN SEÇİM BARI -->
     <div class="shop-selector-bar" id="shopBar"></div>
     <details id="canliYayinKarti" class="card">
         <summary class="card-title" style="cursor:pointer; margin:0;">📡 Canlı Yayın &amp; Sosyal Havuz</summary>
@@ -1978,6 +1979,20 @@
             const shopBar = document.getElementById('shopBar');
             shopBar.innerHTML = '';
 
+            const ustSecici = document.getElementById('adminUstDukkanSecici');
+            if (ustSecici) {
+                ustSecici.innerHTML = '';
+                for (const [kod, d] of Object.entries(dukkanlar)) {
+                    const opt = document.createElement('option');
+                    opt.value = kod;
+                    opt.textContent = d.ad || kod;
+                    ustSecici.appendChild(opt);
+                }
+                if (seciliDukkan && [...ustSecici.options].some(o => o.value === seciliDukkan)) {
+                    ustSecici.value = seciliDukkan;
+                }
+            }
+
             const rejiSecim = document.getElementById('rejiHedefDukkan');
             if (rejiSecim) {
                 const onceki = rejiSecim.value || 'tumu';
@@ -2038,6 +2053,9 @@
         document.querySelectorAll('.shop-tab').forEach(t => t.classList.remove('active'));
         const activeTab = document.getElementById(`tab_${kod}`);
         if (activeTab) activeTab.classList.add('active');
+
+        const ustSecici = document.getElementById('adminUstDukkanSecici');
+        if (ustSecici && ustSecici.value !== kod) ustSecici.value = kod;
 
         const ad = dukkanlar[kod] ? dukkanlar[kod].ad : kod;
         document.getElementById('seciliDukkanRozet').innerText = ad.toUpperCase();
@@ -2290,7 +2308,26 @@
         el.style.color = acik ? '#86efac' : '#cbd5e1';
     }
 
-    function canliDinleyiciRozetleri(din) {
+    let sonDinleyiciOlcum = {};
+    window.__sosyalKopruKanallari = window.__sosyalKopruKanallari || [];
+
+    function canliDinleyiciRozetleri(hamDin) {
+        if (hamDin && Object.keys(hamDin).length) {
+            sonDinleyiciOlcum = Object.assign({}, hamDin);
+        }
+        const din = Object.assign({}, sonDinleyiciOlcum || {});
+        const aktifKanallar = (window.__sosyalKopruKanallari || []).filter(function (k) {
+            return k && k.aktif;
+        });
+        aktifKanallar.forEach(function (k) {
+            const p = String(k.platform || '').toLowerCase();
+            if (p === 'youtube' || p === 'tiktok' || p === 'twitch' || p === 'kick') {
+                din[p] = 'bagli';
+            } else if (p === 'facebook' || p === 'instagram') {
+                din.meta = 'bagli';
+            }
+        });
+
         const youtube = document.getElementById('cyRozetYoutube');
         const tiktok = document.getElementById('cyRozetTiktok');
         const twitch = document.getElementById('cyRozetTwitch');
@@ -2341,6 +2378,9 @@
             if (din.twitch === 'bagli') bagli.push('Twitch');
             if (din.kick === 'bagli') bagli.push('Kick');
             if (din.meta === 'bagli') bagli.push('Meta');
+            if (aktifKanallar.length) {
+                bagli.push('Çoklu Havuz (' + aktifKanallar.length + ' aktif sayfa)');
+            }
             ek.textContent = bagli.length ? ('Bağlı ek kaynaklar: ' + bagli.join(', ')) : '';
         }
         if (push) push.textContent = 'Web Push Abone: ' + (Number(din.push_abone) || 0);
@@ -2351,9 +2391,35 @@
         sosyalKopruDurumunuCiz(din);
     }
 
-    function sosyalKopruDurumunuCiz() {
-        return;
+    function sosyalKopruDurumunuCiz(din) {
+        const ozet = din || sonDinleyiciOlcum || {};
+        const youtube = document.getElementById('cyRozetYoutube');
+        const tiktok = document.getElementById('cyRozetTiktok');
+        const meta = document.getElementById('cyRozetMeta');
+        const twitch = document.getElementById('cyRozetTwitch');
+        const kick = document.getElementById('cyRozetKick');
+        const sayilar = ozet.coklu_sayfalar || {};
+        const harita = [
+            [youtube, 'YouTube', ozet.youtube === 'bagli', Number(sayilar.youtube || 0)],
+            [tiktok, 'TikTok', ozet.tiktok === 'bagli', Number(sayilar.tiktok || 0)],
+            [twitch, 'Twitch', ozet.twitch === 'bagli', Number(sayilar.twitch || 0)],
+            [kick, 'Kick', ozet.kick === 'bagli', Number(sayilar.kick || 0)],
+            [meta, 'Meta', ozet.meta === 'bagli', Number(sayilar.facebook || 0) + Number(sayilar.instagram || 0)],
+        ];
+        harita.forEach(function (kalem) {
+            const el = kalem[0], etiket = kalem[1], bagli = kalem[2], adet = kalem[3];
+            if (!el || !adet) return;
+            if (bagli) el.textContent = etiket + ': bağlı (' + adet + ' sayfa)';
+        });
     }
+
+    window.sosyalKopruRozetleriniEsitle = function (kanallar, tazeDin) {
+        window.__sosyalKopruKanallari = Array.isArray(kanallar) ? kanallar : [];
+        if (tazeDin && Object.keys(tazeDin).length) {
+            sonDinleyiciOlcum = Object.assign({}, tazeDin);
+        }
+        canliDinleyiciRozetleri(sonDinleyiciOlcum);
+    };
 
     function sosyalKopruHedefi(platform) {
         if (platform === 'tiktok') {
@@ -5216,6 +5282,11 @@
         }
     });
 
+    function ipMaskele(ip) {
+        const s = String(ip || '').trim();
+        return (s && s !== '-') ? '***.***.***' : '-';
+    }
+
     function onayBekleyenSatiriEkle(m) {
         const onayListesi = document.getElementById('onayBekleyenlerListesi');
         if (!onayListesi || !m || !m.id) return;
@@ -5225,7 +5296,7 @@
         div.className = 'item-row';
         div.id = 'bekleyen-satir-' + m.id;
         div.innerHTML = `
-            <span><b>${m.ad}</b> (${m.tel}) <small style="color:#94a3b8;">IP: ${m.ip || '-'}</small></span>
+            <span><b>${m.ad}</b> (${m.tel}) <small style="color:#94a3b8;">IP: ${ipMaskele(m.ip)}</small></span>
             <div class="actions">
                 <button class="btn btn-green btn-sm" onclick="musteriDurumDegistir(${m.id}, 'onayli')">Onayla</button>
                 <button class="btn btn-red btn-sm" onclick="musteriDurumDegistir(${m.id}, 'engellendi')">Banla</button>
@@ -5249,7 +5320,7 @@
             <td><b>${k.musteri_adi || 'Misafir'}</b></td>
             <td><span style="color:#38bdf8;">${k.tur || 'Eleştiri'}</span></td>
             <td><b>${k.konu || '-'}:</b> ${k.mesaj || ''}</td>
-            <td><small>${k.ip || '-'}</small></td>
+            <td><small>${ipMaskele(k.ip)}</small></td>
             <td>
                 <span style="color:#d4af37; font-weight:bold;">${k.durum || 'Yeni'}</span>
                 <button class="btn btn-green btn-sm" style="margin-left:4px;" onclick="itirazDuzeltBildir(${k.id}, '${kaynak}')">✅ Düzelt & Bildir</button>
@@ -5465,7 +5536,7 @@
                         let div = document.createElement('div');
                         div.className = 'item-row';
                         div.innerHTML = `
-                            <span><b>${m.ad}</b> (${m.tel}) <small style="color:#94a3b8;">IP: ${m.ip}</small></span>
+                            <span><b>${m.ad}</b> (${m.tel}) <small style="color:#94a3b8;">IP: ${ipMaskele(m.ip)}</small></span>
                             <div class="actions">
                                 <button class="btn btn-green btn-sm" onclick="musteriDurumDegistir(${m.id}, 'onayli')">Onayla</button>
                                 <button class="btn btn-red btn-sm" onclick="musteriDurumDegistir(${m.id}, 'engellendi')">Banla</button>
@@ -5479,7 +5550,7 @@
                     let durumRozet = m.durum === 'onayli' ? '<span style="color:#34d399; font-weight:bold;">Onaylı</span>' : (m.durum === 'engellendi' ? '<span style="color:#ef4444; font-weight:bold;">Engelli</span>' : '<span style="color:#d4af37; font-weight:bold;">Bekliyor</span>');
                     tr.innerHTML = `
                         <td><b>${m.ad}</b></td>
-                        <td>${m.tel} <br><small style="color:#94a3b8;">${m.ip}</small></td>
+                        <td>${m.tel} <br><small style="color:#94a3b8;">${ipMaskele(m.ip)}</small></td>
                         <td style="color:#38bdf8; font-weight:bold;">%${m.puan}</td>
                         <td>
                             ${durumRozet}
@@ -6274,7 +6345,7 @@
                     <td><b>${k.musteri_adi}</b></td>
                     <td><span style="color:#38bdf8;">${k.tur}</span></td>
                     <td><b>${k.konu}:</b> ${k.mesaj}</td>
-                    <td><small>${k.ip || '-'}</small></td>
+                    <td><small>${ipMaskele(k.ip)}</small></td>
                     <td>
                         ${badge}
                         <button class="btn btn-green btn-sm" style="margin-left:4px;" onclick="itirazDuzeltBildir(${k.id}, '${k.kaynak || "sikayet"}')">✅ Düzelt & Bildir</button>

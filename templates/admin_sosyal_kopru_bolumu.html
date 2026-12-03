@@ -121,6 +121,9 @@
                 }
                 dukkanlariDoldur(veri.dukkanlar);
                 tabloyuCiz(veri.kanallar);
+                if (typeof window.sosyalKopruRozetleriniEsitle === "function") {
+                    window.sosyalKopruRozetleriniEsitle(veri.kanallar || [], veri.dinleyiciler || null);
+                }
             })
             .catch(function () { notYaz("Kanal listesi alınamadı.", true); });
     }

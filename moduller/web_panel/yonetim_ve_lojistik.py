@@ -359,12 +359,16 @@ def durum_getir():
         tum_kullanicilar = Kullanici.query.filter(Kullanici.silindi_mi.is_(False)).order_by(Kullanici.id.desc()).limit(50).all()
         kullanici_tel_map = {k.id: (k.telefon or "-") for k in tum_kullanicilar}
         kullanici_adres_map = {k.id: (k.adres or "") for k in tum_kullanicilar}
+        def _ip_maskele(ip_deger):
+            metin = str(ip_deger or "").strip()
+            return "***.***.***" if metin and metin != "-" else "-"
+
         musteriler = [
             {
                 "id": m.id, "ad": m.ad_soyad or "İsimsiz", "tel": m.telefon or "-",
                 "mail": m.email or "-", "adres": m.adres or "-", "bonus": m.bonus or 0.0,
                 "puan": m.puan if m.puan is not None else 100.0, "onayli_mi": bool(m.onayli_mi),
-                "durum": m.durum or "bekliyor", "ip": m.ip_adresi or "-",
+                "durum": m.durum or "bekliyor", "ip": _ip_maskele(m.ip_adresi),
             }
             for m in tum_kullanicilar
         ]

@@ -629,9 +629,24 @@ def _dinleyici_ozet(kayit=None):
         kayit = D.kopya()
     anlik = _dinleyici_anlik()
 
+    try:
+        from moduller.sosyal_havuz.sosyal_kopru import aktif_kopru_ozeti
+
+        kopru_ozet = aktif_kopru_ozeti()
+    except Exception:
+        kopru_ozet = {}
+
+    kopru_plat = kopru_ozet.get("platformlar") or {}
+
     def _durum(ad):
         deger = anlik.get(ad) or "kapali"
-        return deger if deger in ("bagli", "kapali") else "kapali"
+        if deger == "bagli" or kopru_plat.get(ad):
+            return "bagli"
+        return "kapali"
+
+    meta_durum = _durum("meta")
+    if kopru_plat.get("instagram") or kopru_plat.get("facebook"):
+        meta_durum = "bagli"
 
     return {
         "pytchat": D.PYTCHAT_VAR,
@@ -640,7 +655,7 @@ def _dinleyici_ozet(kayit=None):
         "tiktok": _durum("tiktok"),
         "twitch": _durum("twitch"),
         "kick": _durum("kick"),
-        "meta": _durum("meta"),
+        "meta": meta_durum,
         "instagram": _durum("instagram"),
         "facebook": _durum("facebook"),
         "youtube_mesaj": anlik.get("youtube_mesaj") or "",
@@ -650,6 +665,7 @@ def _dinleyici_ozet(kayit=None):
         "meta_mesaj": anlik.get("meta_mesaj") or "",
         "instagram_mesaj": anlik.get("instagram_mesaj") or "",
         "facebook_mesaj": anlik.get("facebook_mesaj") or "",
+        "coklu_sayfalar": kopru_ozet.get("sayilar") or {},
         "webhook": _webhook_rozet(kayit),
         "push_abone": _push_sayisi(),
         "toplam_yorum": anlik["toplam_yorum"],
@@ -1241,150 +1257,4 @@ def _ws_al(sock):
         veri = bytes(bayt ^ maske[i % 4] for i, bayt in enumerate(veri))
     return fin, opcode, veri
 
-
-
-def _kick_sohbet_id(slug):
-    try:
-        import requests
-
-        yanit = requests.get(
-            "https://kick.com/api/v2/channels/" + str(slug),
-            headers={"User-Agent": "Mozilla/5.0", "Accept": "application/json"},
-            timeout=5,
-        )
-        if int(getattr(yanit, "status_code", 0) or 0) >= 400:
-            return ""
-        veri = yanit.json() if hasattr(yanit, "json") else {}
-    except Exception as hata:
-        print(f"[CANLI YAYIN] kick oda: {hata}", flush=True)
-        return ""
-    oda = veri.get("chatroom") if isinstance(veri, dict) else None
-    if isinstance(oda, dict) and oda.get("id"):
-        return str(oda.get("id"))
-    return ""
-
-
-class _WsBag:
-    def __init__(self, sock):
-        self.sock = sock
-        self._tampon = ""
-
-    def yazi(self, metin):
-        _ws_gonder(self.sock, 0x1, str(metin or "").encode("utf-8"))
-
-    def oku(self, zaman):
-        self.sock.settimeout(zaman)
-        try:
-            gelen = _ws_al(self.sock)
-        except socket.timeout:
-            raise TimeoutError("websocket zaman")
-        if gelen is None:
-            return None
-        fin, opcode, veri = gelen
-        if opcode == 0x9:
-            _ws_gonder(self.sock, 0xA, veri)
-            return ""
-        if opcode == 0x8:
-            return None
-        if opcode == 0xA:
-            return ""
-        if opcode in (0x0, 0x1):
-            self._tampon += veri.decode("utf-8", "replace")
-            if fin:
-                metin = self._tampon
-                self._tampon = ""
-                return metin
-            return ""
-        return ""
-
-    def kapat(self):
-        try:
-            _ws_gonder(self.sock, 0x8, b"")
-        except Exception:
-            pass
-        try:
-            self.sock.close()
-        except Exception:
-            pass
-
-    def close(self):
-        self.kapat()
-
-
-def _ws_baglan(host, port, yol):
-    ham = socket.create_connection((host, int(port)), timeout=5)
-    sock = ssl.create_default_context().wrap_socket(ham, server_hostname=host)
-    anahtar = base64.b64encode(os.urandom(16)).decode("ascii")
-    istek = (
-        "GET "
-        + (yol or "/")
-        + " HTTP/1.1\r\n"
-        "Host: " + host + "\r\n"
-        "Upgrade: websocket\r\n"
-        "Connection: Upgrade\r\n"
-        "Sec-WebSocket-Key: " + anahtar + "\r\n"
-        "Sec-WebSocket-Version: 13\r\n"
-        "User-Agent: HalicAntikCanli/1.0\r\n\r\n"
-    )
-    sock.sendall(istek.encode("ascii"))
-    sock.settimeout(12)
-    baslik = b""
-    while b"\r\n\r\n" not in baslik and len(baslik) < 8192:
-        parca = sock.recv(1024)
-        if not parca:
-            break
-        baslik += parca
-    ilk = baslik.split(b"\r\n", 1)[0]
-    if b" 101 " not in ilk:
-        try:
-            sock.close()
-        except Exception:
-            pass
-        raise ConnectionError("websocket el sikismasi basarisiz")
-    return _WsBag(sock)
-
-
-def _ws_gonder(sock, opcode, veri):
-    veri = veri or b""
-    if len(veri) > 65535:
-        veri = veri[:65535]
-    bas = bytearray([0x80 | (opcode & 0x0F)])
-    n = len(veri)
-    if n < 126:
-        bas.append(0x80 | n)
-    else:
-        bas.append(0x80 | 126)
-        bas.extend(n.to_bytes(2, "big"))
-    maske = os.urandom(4)
-    bas.extend(maske)
-    govde = bytes(bayt ^ maske[i % 4] for i, bayt in enumerate(veri))
-    sock.sendall(bytes(bas) + govde)
-
-
-def _ws_al(sock):
-    def tam(adet):
-        buf = b""
-        while len(buf) < adet:
-            parca = sock.recv(adet - len(buf))
-            if not parca:
-                raise ConnectionError("websocket kapandi")
-            buf += parca
-        return buf
-
-    ilk = tam(2)
-    fin = bool(ilk[0] & 0x80)
-    opcode = ilk[0] & 0x0F
-    uzun = ilk[1] & 0x7F
-    if uzun == 126:
-        uzun = int.from_bytes(tam(2), "big")
-    elif uzun == 127:
-        uzun = int.from_bytes(tam(8), "big")
-    if uzun > 1000000:
-        raise ConnectionError("websocket cercevesi buyuk")
-    maskeli = bool(ilk[1] & 0x80)
-    maske = tam(4) if maskeli else b""
-    veri = tam(uzun) if uzun else b""
-    if maskeli:
-        veri = bytes(bayt ^ maske[i % 4] for i, bayt in enumerate(veri))
-    return fin, opcode, veri
 
