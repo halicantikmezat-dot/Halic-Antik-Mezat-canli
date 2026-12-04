@@ -12,6 +12,28 @@ from selenium.webdriver.chrome.options import Options
 MAX_YORUM_HAFIZA = 2500
 okunan_yorumlar = deque()
 okunan_yorumlar_set = set()
+_IG_TOKEN = r"[0-9A-Za-zçğıöşüÇĞİÖŞÜ_.]+"
+_IG_SON_KELIME = re.compile(
+    r"\s+(?:ald[ıi]m|ald[ıi]k|hemenal|hemen\s+al)\s*$",
+    re.IGNORECASE,
+)
+
+
+def instagram_satir_ayir(metin):
+    """Görünen ad ile sondaki tutarı ayırır. Ayşe Can 1500 -> (Ayşe Can, 1500)."""
+    satir = str(metin or "").strip()
+    if len(satir) < 2:
+        return None
+    tutar = re.match(r"^(.+?)\s+(\d[\d.,]*)$", satir)
+    if tutar:
+        ad = _IG_SON_KELIME.sub("", tutar.group(1)).strip()
+        mesaj = tutar.group(2).strip()
+        if ad and mesaj and re.fullmatch(rf"{_IG_TOKEN}(?:\s+{_IG_TOKEN})*", ad):
+            return ad, mesaj
+    duz = re.match(rf"^({_IG_TOKEN})[\s:]+(.+)$", satir)
+    if duz:
+        return duz.group(1).strip(), duz.group(2).strip()
+    return None
 
 
 def havuz_api_url():
@@ -71,8 +93,9 @@ def _instagram_adres(hedef):
 
 def konsol_ve_sunucu_test(platform, user, text):
     print(f"💬 [{platform}] {user}: {text}")
-    temiz_kucuk = text.lower()
-    if any(h in temiz_kucuk for h in ["hemen al", "aldım", "aldim", "aldık"]):
+    from moduller.sosyal_uyelik_kilidi.tekil_pey import yalin_alim_mi
+
+    if yalin_alim_mi(text):
         _arka_plan_post(_havuz_koku() + "/api/hemen-al-tetikle", {"platform": platform, "username": user})
         return
     if not _havuza_birak(platform, user, text):
@@ -144,16 +167,10 @@ def start_listening(callback_func, hedef="", dur=None, hazir=None):
                 metin = satir.strip()
                 if not metin or len(metin) < 2:
                     continue
-                eslesme = re.match(r"^([a-zA-Z0-9_\.]+)[\s:]+(.+)$", metin)
-                if eslesme:
-                    kullanici = eslesme.group(1).strip()
-                    mesaj = eslesme.group(2).strip()
-                else:
-                    parcalar = metin.split(maxsplit=1)
-                    if len(parcalar) == 2:
-                        kullanici, mesaj = parcalar[0].strip(), parcalar[1].strip()
-                    else:
-                        continue
+                ayrilan = instagram_satir_ayir(metin)
+                if not ayrilan:
+                    continue
+                kullanici, mesaj = ayrilan
                 mesaj = re.sub(r"[\s\.\…]+$", "", mesaj).strip()
                 if not mesaj:
                     continue

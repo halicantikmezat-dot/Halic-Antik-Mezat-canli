@@ -608,7 +608,13 @@ def api_tiktok_web_chat():
         from moduller.sosyal_uyelik_kilidi.kapi import havuz_karari, hemen_al_ilet
 
         hedef = _aktif_yayin_dukkani(veri.get("dukkan")) or ""
-        karar = havuz_karari(platform, kullanici, mesaj, hedef)
+        karar = havuz_karari(
+            platform,
+            kullanici,
+            mesaj,
+            hedef,
+            veri.get("gorunen_ad") or veri.get("nickname") or veri.get("display_name") or "",
+        )
     except Exception as hata:
         print(f"[SOSYAL UYELIK] tiktok kapisi atlandi: {hata}", flush=True)
         karar = None
@@ -658,7 +664,12 @@ def api_hemen_al_tetikle():
     try:
         from moduller.sosyal_uyelik_kilidi.kapi import satis_karari
 
-        karar = satis_karari(platform, kullanici, dukkan or "")
+        karar = satis_karari(
+            platform,
+            kullanici,
+            dukkan or "",
+            veri.get("gorunen_ad") or veri.get("nickname") or veri.get("display_name") or "",
+        )
     except Exception as hata:
         print(f"[SOSYAL UYELIK] satis kapisi atlandi: {hata}", flush=True)
         karar = None

@@ -31,6 +31,7 @@ def yorum_izni():
             veri.get("kullanici") or veri.get("username") or "",
             veri.get("mesaj") or veri.get("message") or "",
             veri.get("dukkan") or veri.get("shop") or "",
+            veri.get("gorunen_ad") or veri.get("nickname") or veri.get("display_name") or "",
         )
     except Exception:
         return jsonify({"success": True, "dur": "eski", "izin": True})

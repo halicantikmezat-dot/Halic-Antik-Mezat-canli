@@ -4,8 +4,7 @@ import json
 import re
 
 from moduller.sosyal_uyelik_kilidi import depo
-
-_ALIM = ("hemen al", "hemenal", "aldım", "aldim", "aldık", "aldik", "benim")
+from moduller.sosyal_uyelik_kilidi.tekil_pey import yalin_alim_mi
 _KOD_RE = re.compile(r"(?<![A-Z0-9])([A-HJ-NP-Z2-9]{5})(?![A-Z0-9])")
 _TUTAR_COZ = None
 _TUTAR_BAKILDI = False
@@ -61,8 +60,7 @@ def kodlari_ayikla(mesaj):
 
 
 def alim_mi(mesaj):
-    kucuk = str(mesaj or "").casefold()
-    return any(parca in kucuk for parca in _ALIM)
+    return yalin_alim_mi(mesaj)
 
 
 def _kod_disi_tutar(mesaj, kodlar):
@@ -91,16 +89,34 @@ def ozel_oda_kapsaminda_mi(dukkan):
         return False
 
 
-def havuz_karari(platform, nick, mesaj, dukkan=""):
+def _uye_ya_da_sessiz(anahtar, nick, yedek_nik, mesaj, dukkan, tutar=None):
+    uye = depo.uye_bul(anahtar, nick, yedek_nik)
+    if not uye:
+        depo.deneme_yaz(anahtar, nick, mesaj, dukkan)
+        paket = {"dur": "sessiz"}
+        if tutar:
+            paket["tutar"] = tutar
+        return paket
+    return uye
+
+
+def havuz_karari(platform, nick, mesaj, dukkan="", yedek_nik=""):
     """Eşleşme varsa üye kimliğini, yoksa sessiz reddi döndürür."""
     if not ozel_oda_kapsaminda_mi(dukkan):
         return _eski()
     if not depo.kilit_aktif_mi() or not depo.sema_hazir_mi():
         return _eski()
+    kodlar = kodlari_ayikla(mesaj)
+    tutar = _kod_disi_tutar(mesaj, kodlar)
     anahtar = depo.platform_anahtari(platform)
     if not anahtar:
+        if tutar or alim_mi(mesaj):
+            depo.deneme_yaz(platform, nick, mesaj, dukkan)
+            paket = {"dur": "sessiz"}
+            if tutar:
+                paket["tutar"] = tutar
+            return paket
         return _eski()
-    kodlar = kodlari_ayikla(mesaj)
     for kod in kodlar:
         try:
             depo.bagla_nik(anahtar, nick, kod)
@@ -111,33 +127,31 @@ def havuz_karari(platform, nick, mesaj, dukkan=""):
                 db.session.rollback()
             except Exception:
                 pass
-    if alim_mi(mesaj):
-        uye = depo.uye_bul(anahtar, nick)
-        if not uye:
-            depo.deneme_yaz(anahtar, nick, mesaj, dukkan)
-            return {"dur": "sessiz"}
-        return {"dur": "hemen_al", "uye_id": uye["id"], "ad": uye["ad"]}
-    tutar = _kod_disi_tutar(mesaj, kodlar)
     if tutar:
-        uye = depo.uye_bul(anahtar, nick)
-        if not uye:
-            depo.deneme_yaz(anahtar, nick, mesaj, dukkan)
-            return {"dur": "sessiz", "tutar": tutar}
-        return {"dur": "pey", "uye_id": uye["id"], "ad": uye["ad"], "tutar": tutar}
+        bulunan = _uye_ya_da_sessiz(anahtar, nick, yedek_nik, mesaj, dukkan, tutar)
+        if bulunan.get("dur") == "sessiz":
+            return bulunan
+        return {"dur": "pey", "uye_id": bulunan["id"], "ad": bulunan["ad"], "tutar": tutar}
+    if alim_mi(mesaj):
+        bulunan = _uye_ya_da_sessiz(anahtar, nick, yedek_nik, mesaj, dukkan)
+        if bulunan.get("dur") == "sessiz":
+            return bulunan
+        return {"dur": "hemen_al", "uye_id": bulunan["id"], "ad": bulunan["ad"]}
     if kodlar:
         return {"dur": "baglandi"}
     return _eski()
 
 
-def satis_karari(platform, nick, dukkan=""):
+def satis_karari(platform, nick, dukkan="", yedek_nik=""):
     if not ozel_oda_kapsaminda_mi(dukkan):
         return _eski()
     if not depo.kilit_aktif_mi() or not depo.sema_hazir_mi():
         return _eski()
     anahtar = depo.platform_anahtari(platform)
     if not anahtar:
-        return _eski()
-    uye = depo.uye_bul(anahtar, nick)
+        depo.deneme_yaz(platform, nick, "hemen al", dukkan)
+        return {"dur": "sessiz"}
+    uye = depo.uye_bul(anahtar, nick, yedek_nik)
     if not uye:
         depo.deneme_yaz(anahtar, nick, "hemen al", dukkan)
         return {"dur": "sessiz"}

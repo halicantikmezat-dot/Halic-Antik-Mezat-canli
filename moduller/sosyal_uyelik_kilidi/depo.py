@@ -94,12 +94,33 @@ def platform_anahtari(ham):
     }.get(temiz, "")
 
 
-def norm_nik(ham):
+def _eski_nik(ham):
+    """Eski casefold kaydı. Yalnızca geriye dönük arama için."""
     metin = str(ham or "").replace("\u200b", "").strip()
     if metin.startswith("@"):
         metin = metin[1:].strip()
     metin = " ".join(metin.split())
     return metin.casefold()[:80]
+
+
+def norm_nik(ham):
+    from moduller.sosyal_uyelik_kilidi.tekil_pey import turkce_kucuk
+
+    metin = str(ham or "").replace("\u200b", "").replace("\ufeff", "").strip()
+    metin = metin.lstrip("@").strip()
+    metin = " ".join(metin.split()).strip(".,!?").strip()
+    metin = turkce_kucuk(metin)
+    metin = " ".join(metin.split()).strip(".,!?").strip()
+    return metin[:80]
+
+
+def nik_bicimleri(ham):
+    """Yeni biçim önce, eski casefold kayıt sonra. Boş ve tekrarlar düşer."""
+    bulunan = []
+    for ad in (norm_nik(ham), _eski_nik(ham)):
+        if ad and ad not in bulunan:
+            bulunan.append(ad)
+    return bulunan
 
 
 def norm_kod(ham):
@@ -316,21 +337,47 @@ def kodlari_getir(uye_idler):
     return {int(satir[0]): str(satir[1] or "") for satir in satirlar}
 
 
-def uye_bul(platform, nik):
-    anahtar = platform_anahtari(platform)
-    kolon = KOLONLAR.get(anahtar)
-    ad = norm_nik(nik)
-    if not kolon or not ad or not _SEMA_HAZIR:
-        return None
-    satir = db.session.execute(
-        text(
-            f"SELECT id, ad_soyad FROM kullanici WHERE {kolon} = :nik AND {_silinmemis_sarti()} LIMIT 1"
-        ),
-        {"nik": ad},
-    ).first()
+def _uye_satiri(kolon, ad, birlesik=False):
+    if birlesik:
+        sorgu = (
+            f"SELECT id, ad_soyad FROM kullanici WHERE REPLACE({kolon}, :birlesik, '') = :nik "
+            f"AND {_silinmemis_sarti()} LIMIT 1"
+        )
+        parametre = {"nik": ad, "birlesik": "\u0307"}
+    else:
+        sorgu = (
+            f"SELECT id, ad_soyad FROM kullanici WHERE {kolon} = :nik "
+            f"AND {_silinmemis_sarti()} LIMIT 1"
+        )
+        parametre = {"nik": ad}
+    satir = db.session.execute(text(sorgu), parametre).first()
     if satir is None:
         return None
     return {"id": int(satir[0]), "ad": str(satir[1] or "").strip()}
+
+
+def uye_bul(platform, nik, yedek_nik=""):
+    """Önce birincil nik, eşleşmezse yedek (TikTok görünen ad) aranır."""
+    anahtar = platform_anahtari(platform)
+    kolon = KOLONLAR.get(anahtar)
+    if not kolon or not _SEMA_HAZIR:
+        return None
+    bicimler = []
+    for ham in (nik, yedek_nik):
+        for ad in nik_bicimleri(ham):
+            if ad not in bicimler:
+                bicimler.append(ad)
+    if not bicimler:
+        return None
+    for ad in bicimler:
+        bulunan = _uye_satiri(kolon, ad)
+        if bulunan:
+            return bulunan
+    for ad in bicimler:
+        bulunan = _uye_satiri(kolon, ad, birlesik=True)
+        if bulunan:
+            return bulunan
+    return None
 
 
 def _kod_sahibi(kod):
@@ -365,12 +412,16 @@ def bagla_nik(platform, nik, kod):
         if mevcut_nik == ad:
             return {"oldu": True, "neden": "Bu nik zaten bu üyeye kilitli.", "uye_id": sahip["id"], "ad": sahip["ad"]}
         return {"oldu": False, "neden": "Bu platform slotu kilitli.", "uye_id": sahip["id"]}
-    baska = db.session.execute(
-        text(f"SELECT id FROM kullanici WHERE {kolon} = :nik AND id != :id LIMIT 1"),
-        {"nik": ad, "id": sahip["id"]},
-    ).first()
-    if baska is not None:
-        return {"oldu": False, "neden": "Bu nik başka bir üyeye kilitli."}
+    for aday in nik_bicimleri(nik):
+        baska = db.session.execute(
+            text(
+                f"SELECT id FROM kullanici WHERE ({kolon} = :nik OR REPLACE({kolon}, :birlesik, '') = :nik) "
+                "AND id != :id LIMIT 1"
+            ),
+            {"nik": aday, "id": sahip["id"], "birlesik": "\u0307"},
+        ).first()
+        if baska is not None:
+            return {"oldu": False, "neden": "Bu nik başka bir üyeye kilitli."}
     sonuc = db.session.execute(
         text(
             f"UPDATE kullanici SET {kolon} = :nik WHERE id = :id AND {kolon} IS NULL"

@@ -72,8 +72,9 @@ def _facebook_adres(hedef):
 
 def konsol_ve_sunucu_test(platform, user, text):
     print(f"💬 [{platform}] {user}: {text}")
-    temiz_kucuk = text.lower()
-    if any(h in temiz_kucuk for h in ["hemen al", "aldım", "aldim", "aldık"]):
+    from moduller.sosyal_uyelik_kilidi.tekil_pey import yalin_alim_mi
+
+    if yalin_alim_mi(text):
         _arka_plan_post(_havuz_koku() + "/api/hemen-al-tetikle", {"platform": platform, "username": user})
         return
     if not _havuza_birak(platform, user, text):

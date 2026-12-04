@@ -247,13 +247,13 @@ def guvenli_arkaplan_post(url, json_data, timeout_sure=1.2):
     threading.Thread(target=_post, daemon=True).start()
 
 
-def _sosyal_pey_izinli(platform, user, metin, dukkan=""):
+def _sosyal_pey_izinli(platform, user, metin, dukkan="", yedek_ad=""):
     """Özel Oda dışında spiker eski akışta kalır. Diğer dükkanlara sorgu gitmez."""
     if str(dukkan or "").strip().lower() != "diger":
         return True
-    kucuk = str(metin or "").casefold()
-    alim = any(parca in kucuk for parca in ("hemen al", "hemenal", "aldım", "aldim", "aldık", "aldik", "benim"))
-    if not alim and not re.search(r"\d{2,}", kucuk):
+    from moduller.sosyal_uyelik_kilidi.tekil_pey import acik_tutar_var, yalin_alim_mi
+
+    if not yalin_alim_mi(metin) and not acik_tutar_var(metin):
         return True
     try:
         yol = os.path.join(os.path.dirname(os.path.abspath(__file__)), "instance", "sosyal_uyelik_kilidi.flag")
@@ -266,13 +266,19 @@ def _sosyal_pey_izinli(platform, user, metin, dukkan=""):
     try:
         yanit = requests.post(
             WEB_SERVER_URL + "/api/sosyal-uyelik/yorum-izni",
-            json={"platform": platform, "kullanici": user, "mesaj": metin, "dukkan": dukkan},
+            json={
+                "platform": platform,
+                "kullanici": user,
+                "mesaj": metin,
+                "dukkan": dukkan,
+                "gorunen_ad": yedek_ad or "",
+            },
             timeout=0.25,
         )
         veri = yanit.json()
         return veri.get("dur") not in ("sessiz", "baglandi")
     except Exception:
-        return True
+        return False
 
 # =====================================================================
 # 2. MÜZİK SES KONTROLÜ (DUCKING)
@@ -585,7 +591,10 @@ def ortak_chat_yoneticisi():
     while True:
         try:
             paket = chat_queue.get(timeout=0.2)
-            if len(paket) == 4:
+            yedek_ad = ""
+            if len(paket) >= 5:
+                platform, user, comment, zorlanan_dukkan, yedek_ad = paket[:5]
+            elif len(paket) == 4:
                 platform, user, comment, zorlanan_dukkan = paket
             else:
                 platform, user, comment = paket
@@ -614,11 +623,18 @@ def ortak_chat_yoneticisi():
             chat_queue.task_done()
             continue
 
-        if not _sosyal_pey_izinli(platform, user, temiz_yorum, hedef_kod):
+        if not _sosyal_pey_izinli(platform, user, temiz_yorum, hedef_kod, yedek_ad):
             chat_queue.task_done()
             continue
 
-        onay_kelimesi = any(o in temiz_kucuk for o in ["evet", "onay", "aldım", "benim"])
+        if hedef_kod == "diger":
+            from moduller.sosyal_uyelik_kilidi.tekil_pey import acik_tutar_var, yalin_alim_mi
+
+            onay_kelimesi = (not acik_tutar_var(temiz_yorum)) and (
+                any(o in temiz_kucuk for o in ("evet", "onay")) or yalin_alim_mi(temiz_yorum)
+            )
+        else:
+            onay_kelimesi = any(o in temiz_kucuk for o in ["evet", "onay", "aldım", "benim"])
 
         # Bekleyen Hemen Al
         hemen_al_tetiklendi = False
@@ -649,6 +665,12 @@ def ortak_chat_yoneticisi():
                 g_pey = hafiza["guncel_pey"]
 
             if pey_artisi_gecerli_mi(fiyat, g_pey, hedef_kod):
+                try:
+                    from moduller.sosyal_uyelik_kilidi.tekil_pey import pey_tekrari_mi
+
+                    tekrar_pey = pey_tekrari_mi(platform, user, temiz_yorum)
+                except Exception:
+                    tekrar_pey = False
                 with hafiza_lock:
                     hafiza["guncel_pey"] = float(fiyat)
                     hafiza["son_pey_veren"] = user
@@ -657,12 +679,13 @@ def ortak_chat_yoneticisi():
                 with hafiza_lock:
                     eser_adi = hafiza["aktif_urun"].get("baslik", "")
                 konus(ahmet_pey_metni(user, fiyat, eser_adi, g_pey), True)
-                guvenli_arkaplan_post(f"{WEB_SERVER_URL}/pey-ver", {
-                    "dukkan": hedef_kod,
-                    "musteri_adi": f"[{platform}] {user}",
-                    "miktar": float(fiyat),
-                    "islem": "pey"
-                })
+                if not tekrar_pey:
+                    guvenli_arkaplan_post(f"{WEB_SERVER_URL}/pey-ver", {
+                        "dukkan": hedef_kod,
+                        "musteri_adi": f"[{platform}] {user}",
+                        "miktar": float(fiyat),
+                        "islem": "pey"
+                    })
             elif fiyat <= g_pey:
                 gereken = int(g_pey + asgari_artis_hesapla(g_pey, hedef_kod))
                 konus(f"Sayın {user}, güncel pey {int(g_pey)} lira. Lütfen en az {gereken} lira yazınız!", True)
@@ -846,8 +869,9 @@ def canli_yorum_al():
     user = data.get("user", "Misafir")
     comment = data.get("comment", "")
     dukkan = data.get("dukkan")
+    yedek = data.get("gorunen_ad") or data.get("nickname") or ""
     if comment and chat_queue.qsize() < 100:
-        chat_queue.put((platform, user, comment, dukkan))
+        chat_queue.put((platform, user, comment, dukkan, yedek))
     return jsonify({"status": "ok"}), 200
 
 def web_servisi_baslat():

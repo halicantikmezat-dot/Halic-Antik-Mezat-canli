@@ -656,7 +656,7 @@ def _pey_karsilastir_ve_uygula(dukkan, platform, kullanici, tutar, uye_id=None, 
                 pass
 
 
-def havuz_yorumu_isle(dukkan, platform, kullanici, mesaj, yerel_kopru=False, hedef_zorunlu=False):
+def havuz_yorumu_isle(dukkan, platform, kullanici, mesaj, yerel_kopru=False, hedef_zorunlu=False, yedek_nik=""):
     platform_adi = _platform_coz(platform)
     if not platform_adi:
         return {"success": False, "kod": 400, "mesaj": "Platform tanınmadı."}
@@ -683,7 +683,7 @@ def havuz_yorumu_isle(dukkan, platform, kullanici, mesaj, yerel_kopru=False, hed
     try:
         from moduller.sosyal_uyelik_kilidi.kapi import havuz_karari
 
-        karar = havuz_karari(platform_adi, ad, metin, kod)
+        karar = havuz_karari(platform_adi, ad, metin, kod, yedek_nik)
     except Exception as hata:
         print(f"[SOSYAL UYELIK] kapi atlandi: {hata}", flush=True)
         karar = None
@@ -715,6 +715,19 @@ def havuz_yorumu_isle(dukkan, platform, kullanici, mesaj, yerel_kopru=False, hed
     if not tutar or tutar <= 0:
         M._olcum_artir(False)
         return {"success": True, "tip": "yorum", "pey": False, "dukkan": kod}
+    try:
+        from moduller.sosyal_uyelik_kilidi.tekil_pey import pey_tekrari_mi
+
+        if pey_tekrari_mi(platform_adi, ad, metin):
+            return {
+                "success": True,
+                "tip": "mukerrer",
+                "pey": False,
+                "dukkan": kod,
+                "mesaj": "Mükerrer pey yutuldu.",
+            }
+    except Exception:
+        pass
     pey = _pey_karsilastir_ve_uygula(kod, platform_adi, ad, float(tutar), uye_id=uye_id, uye_ad=uye_ad)
     uygulandi = bool(pey.get("uygulandi"))
     M._olcum_artir(uygulandi)
@@ -1106,6 +1119,7 @@ def meta_webhook_yaniti():
             satir.get("kullanici") or satir.get("username") or satir.get("user") or "",
             satir.get("mesaj") or satir.get("message") or satir.get("comment") or "",
         )
+        yedek_ad = satir.get("gorunen_ad") or satir.get("nickname") or satir.get("display_name") or ""
         if oda:
             sonuclar.append(
                 havuz_yorumu_isle(
@@ -1113,6 +1127,7 @@ def meta_webhook_yaniti():
                     *arguman,
                     yerel_kopru=yerel and (M._yerel_istek_mi() or M._meta_kanal_aktif()),
                     hedef_zorunlu=True,
+                    yedek_nik=yedek_ad,
                 )
             )
         else:
@@ -1121,6 +1136,7 @@ def meta_webhook_yaniti():
                     "",
                     *arguman,
                     yerel_kopru=yerel and (M._yerel_istek_mi() or M._meta_kanal_aktif()),
+                    yedek_nik=yedek_ad,
                 )
             )
     kabul = [oge for oge in sonuclar if oge.get("success")]
@@ -1141,7 +1157,8 @@ def webhook_yorum_yaniti():
     platform = veri.get("platform") or veri.get("kaynak") or ""
     kullanici = veri.get("kullanici") or veri.get("username") or veri.get("user") or ""
     mesaj = veri.get("mesaj") or veri.get("message") or veri.get("comment") or ""
-    sonuc = havuz_yorumu_isle(dukkan, platform, kullanici, mesaj)
+    yedek = veri.get("gorunen_ad") or veri.get("nickname") or veri.get("display_name") or ""
+    sonuc = havuz_yorumu_isle(dukkan, platform, kullanici, mesaj, yedek_nik=yedek)
     kod = 200 if sonuc.get("success") else int(sonuc.get("kod") or 400)
     govde = {anahtar: deger for anahtar, deger in sonuc.items() if anahtar != "kod"}
     return jsonify(govde), kod

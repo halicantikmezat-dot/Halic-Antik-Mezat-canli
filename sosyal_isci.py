@@ -129,37 +129,51 @@ def _post(url, payload):
     threading.Thread(target=_gonder, daemon=True).start()
 
 
-def yorum_birak(platform, kullanici, metin):
+def _tiktok_adlari(user):
+    """Önce değişmeyen kullanıcı adı, yoksa görünen ad."""
+    unique = ""
+    gorunen = ""
+    if user is not None:
+        unique = str(
+            getattr(user, "unique_id", None) or getattr(user, "uniqueId", None) or ""
+        ).strip()
+        gorunen = str(
+            getattr(user, "nickname", None) or getattr(user, "nickName", None) or ""
+        ).strip()
+    birincil = unique or gorunen or "TikTok"
+    return birincil, gorunen if gorunen and gorunen != birincil else ""
+
+
+def yorum_birak(platform, kullanici, metin, yedek_ad=""):
     """Yorumu havuz kapısına bırakır. HAVUZ_API_URL varsa uzak sunucuya POST atar."""
+    from moduller.sosyal_uyelik_kilidi.tekil_pey import yalin_alim_mi
+
     metin = str(metin or "").strip()
     kullanici = str(kullanici or "İzleyici").strip()[:80] or "İzleyici"
+    yedek = str(yedek_ad or "").strip()[:80]
     if len(metin) < 2:
         return
-    kucuk = metin.lower()
     kok = _havuz_koku()
-    if any(parca in kucuk for parca in ("hemen al", "aldım", "aldim", "aldık")):
-        _post(
-            kok + "/api/hemen-al-tetikle",
-            {"platform": platform, "username": kullanici},
-        )
+    ek = {"gorunen_ad": yedek} if yedek else {}
+    if yalin_alim_mi(metin):
+        govde = {"platform": platform, "username": kullanici}
+        govde.update(ek)
+        _post(kok + "/api/hemen-al-tetikle", govde)
         durum_yaz(_SON.get("durum") or "bagli", _SON.get("mesaj") or "", son_yorum=_simdi())
         return
     anahtar = str(platform or "").strip().lower()
     if anahtar in ("facebook", "instagram"):
-        _post(
-            kok + "/api/canli-havuz/meta-webhook",
-            {"platform": anahtar, "kullanici": kullanici, "mesaj": metin[:500]},
-        )
+        govde = {"platform": anahtar, "kullanici": kullanici, "mesaj": metin[:500]}
+        govde.update(ek)
+        _post(kok + "/api/canli-havuz/meta-webhook", govde)
     else:
-        _post(
-            kok + "/api/canli-yayin/webhook-yorum",
-            {"platform": anahtar, "kullanici": kullanici, "mesaj": metin[:500]},
-        )
+        govde = {"platform": anahtar, "kullanici": kullanici, "mesaj": metin[:500]}
+        govde.update(ek)
+        _post(kok + "/api/canli-yayin/webhook-yorum", govde)
     if not havuz_api_url():
-        _post(
-            "http://127.0.0.1:%s/canli_yorum" % BOT_PORT,
-            {"platform": platform, "user": kullanici, "comment": metin[:500]},
-        )
+        bot_govde = {"platform": platform, "user": kullanici, "comment": metin[:500]}
+        bot_govde.update(ek)
+        _post("http://127.0.0.1:%s/canli_yorum" % BOT_PORT, bot_govde)
     durum_yaz(_SON.get("durum") or "bagli", _SON.get("mesaj") or "", son_yorum=_simdi())
 
 
@@ -393,14 +407,12 @@ def _instagram_yorumlari(driver):
         metin = str(satir or "").strip()
         if len(metin) < 2:
             continue
-        eslesen = re.match(r"^([a-zA-Z0-9_\.]+)[\s:]+(.+)$", metin)
-        if eslesen:
-            kullanici, mesaj = eslesen.group(1).strip(), eslesen.group(2).strip()
-        else:
-            parcalar = metin.split(maxsplit=1)
-            if len(parcalar) != 2:
-                continue
-            kullanici, mesaj = parcalar[0].strip(), parcalar[1].strip()
+        from moduller.sosyal_havuz.instagram_bridge import instagram_satir_ayir
+
+        ayrilan = instagram_satir_ayir(metin)
+        if not ayrilan:
+            continue
+        kullanici, mesaj = ayrilan
         mesaj = re.sub(r"[\s\.\…]+$", "", mesaj).strip()
         if not mesaj:
             continue
@@ -677,11 +689,8 @@ def tiktok_dongu(hedef):
                 durum_yaz("bagli", "Sohbet bağlı")
 
             async def _yorum(olay):
-                user = getattr(olay, "user", None)
-                ad = "TikTok"
-                if user is not None:
-                    ad = getattr(user, "nickname", None) or getattr(user, "unique_id", None) or ad
-                yorum_birak("tiktok", ad, getattr(olay, "comment", None) or "")
+                birincil, yedek = _tiktok_adlari(getattr(olay, "user", None))
+                yorum_birak("tiktok", birincil, getattr(olay, "comment", None) or "", yedek)
 
             istemci.on(ConnectEvent)(_bagli)
             istemci.on(CommentEvent)(_yorum)
@@ -690,11 +699,8 @@ def tiktok_dongu(hedef):
                 durum_yaz("bagli", "Sohbet bağlı")
 
             def _yorum(olay):
-                user = getattr(olay, "user", None)
-                ad = "TikTok"
-                if user is not None:
-                    ad = getattr(user, "nickname", None) or getattr(user, "unique_id", None) or ad
-                yorum_birak("tiktok", ad, getattr(olay, "comment", None) or "")
+                birincil, yedek = _tiktok_adlari(getattr(olay, "user", None))
+                yorum_birak("tiktok", birincil, getattr(olay, "comment", None) or "", yedek)
 
             istemci.on("connect")(_bagli)
             istemci.on("comment")(_yorum)
