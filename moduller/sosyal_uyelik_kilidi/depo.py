@@ -10,6 +10,7 @@ import threading
 import time
 
 from sqlalchemy import text
+from sqlalchemy.exc import IntegrityError
 
 from moduller.cekirdek import IS_SQLITE, app, basedir, db
 
@@ -337,6 +338,46 @@ def kodlari_getir(uye_idler):
     return {int(satir[0]): str(satir[1] or "") for satir in satirlar}
 
 
+def uye_sosyal_ozeti(uye_idler):
+    """Bağlantı kodu ve dolu platform nikleri. Şema dar ise yalnızca kod döner."""
+    if not uye_idler or (not _SEMA_HAZIR and not _kolon_var_mi("uye_baglanti_kodu")):
+        return {}
+    temiz = []
+    for ham in uye_idler:
+        try:
+            sayi = int(ham)
+        except (TypeError, ValueError):
+            continue
+        if sayi > 0:
+            temiz.append(sayi)
+    if not temiz:
+        return {}
+    yerler = ",".join(str(int(sayi)) for sayi in temiz)
+    kolonlar = ", ".join(KOLONLAR[anahtar] for anahtar, _ad in PLATFORM_ADLARI)
+    try:
+        satirlar = db.session.execute(
+            text(
+                f"SELECT id, uye_baglanti_kodu, {kolonlar} "
+                f"FROM kullanici WHERE id IN ({yerler})"
+            )
+        ).fetchall()
+    except Exception:
+        db.session.rollback()
+        return {
+            kimlik: {"kod": kod, "nikler": {}}
+            for kimlik, kod in kodlari_getir(temiz).items()
+        }
+    ozet = {}
+    for satir in satirlar:
+        nikler = {}
+        for sira, (anahtar, _ad) in enumerate(PLATFORM_ADLARI):
+            deger = str(satir[2 + sira] or "").strip()
+            if deger:
+                nikler[KOLONLAR[anahtar]] = deger
+        ozet[int(satir[0])] = {"kod": str(satir[1] or "").strip(), "nikler": nikler}
+    return ozet
+
+
 def _uye_satiri(kolon, ad, birlesik=False):
     if birlesik:
         sorgu = (
@@ -449,6 +490,58 @@ def slotu_sifirla(uye_id, platform):
     )
     db.session.commit()
     return True
+
+
+def nik_elle_yaz(uye_id, platform, ham):
+    """Profil ve yönetim ekranından nik yazar. Baştaki @ ve fazla boşluk düşer."""
+    anahtar = platform_anahtari(platform)
+    kolon = KOLONLAR.get(anahtar)
+    try:
+        kimlik = int(uye_id)
+    except (TypeError, ValueError):
+        return {"oldu": False, "mesaj": "Üye bulunamadı."}
+    if not kolon or kimlik <= 0:
+        return {"oldu": False, "mesaj": "Platform tanınmadı."}
+    ad = norm_nik(ham)
+    if not ad:
+        return {"oldu": False, "mesaj": "Kullanıcı adı boş olamaz."}
+    var = db.session.execute(
+        text(f"SELECT id FROM kullanici WHERE id = :id AND {_silinmemis_sarti()}"),
+        {"id": kimlik},
+    ).first()
+    if var is None:
+        return {"oldu": False, "mesaj": "Üye bulunamadı."}
+    for aday in nik_bicimleri(ham):
+        baska = db.session.execute(
+            text(
+                f"SELECT id FROM kullanici WHERE ({kolon} = :nik OR REPLACE({kolon}, :birlesik, '') = :nik) "
+                "AND id != :id LIMIT 1"
+            ),
+            {"nik": aday, "id": kimlik, "birlesik": "\u0307"},
+        ).first()
+        if baska is not None:
+            return {
+                "oldu": False,
+                "cakisma": True,
+                "mesaj": "Bu sosyal medya hesabı başka bir üyeye bağlı.",
+            }
+    try:
+        db.session.execute(
+            text(f"UPDATE kullanici SET {kolon} = :nik WHERE id = :id"),
+            {"nik": ad, "id": kimlik},
+        )
+        db.session.commit()
+    except IntegrityError:
+        db.session.rollback()
+        return {
+            "oldu": False,
+            "cakisma": True,
+            "mesaj": "Bu sosyal medya hesabı başka bir üyeye bağlı.",
+        }
+    except Exception:
+        db.session.rollback()
+        return {"oldu": False, "mesaj": "Sosyal hesap kaydedilemedi."}
+    return {"oldu": True, "mesaj": f"Bağlı: @{ad}", "platform": anahtar, "nik": ad}
 
 
 def kodu_garanti_et(uye_id):

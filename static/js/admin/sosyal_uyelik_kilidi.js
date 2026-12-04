@@ -7,10 +7,34 @@
             .replace(/"/g, "&quot;");
     }
 
+    var PLATFORM = [
+        ["tiktok", "tiktok_nik", "TikTok", "TT", "#111827", "#ffffff"],
+        ["instagram", "instagram_nik", "Instagram", "IG", "#be185d", "#ffffff"],
+        ["youtube", "youtube_nik", "YouTube", "YT", "#b91c1c", "#ffffff"],
+        ["facebook", "facebook_nik", "Facebook", "FB", "#1d4ed8", "#ffffff"],
+        ["kick", "kick_nik", "Kick", "KK", "#166534", "#dcfce7"]
+    ];
+    var acikUyeId = 0;
+
     function durumYaz(metin) {
         var kutu = document.getElementById("sosyalUyelikYonetimDurum");
         if (kutu) kutu.textContent = metin || "";
     }
+
+    window.sosyalRozetHtml = function (kaynak, silinebilir, uyeId) {
+        var veri = kaynak || {};
+        return PLATFORM.map(function (satir) {
+            var nik = String(veri[satir[1]] || "").trim();
+            if (!nik) return "";
+            var stil = "background:" + satir[4] + ";color:" + satir[5] + ";";
+            if (silinebilir) {
+                return '<button type="button" class="sosyal-rozet sosyal-rozet-sil" data-uye="' + Number(uyeId)
+                    + '" data-platform="' + satir[0] + '" title="@' + kacis(nik) + ' kaldır" style="' + stil + '">'
+                    + satir[3] + " ×</button>";
+            }
+            return '<span class="sosyal-rozet" title="@' + kacis(nik) + '" style="' + stil + '">' + satir[3] + "</span>";
+        }).join("");
+    };
 
     function jsonIste(adres, secenek) {
         return fetch(adres, secenek || { credentials: "same-origin", cache: "no-store", headers: { "Accept": "application/json" } })
@@ -42,11 +66,10 @@
             return;
         }
         kutu.innerHTML = uyeler.map(function (uye) {
-            var slot = ["tiktok_nik", "instagram_nik", "youtube_nik", "facebook_nik", "kick_nik"].filter(function (ad) {
-                return uye[ad];
-            }).map(function (ad) { return ad.replace("_nik", "") + " @" + uye[ad]; }).join(" · ");
-            return '<div class="item-row"><span><b>' + kacis(uye.gorunen || uye.ad_soyad) + "</b><br><small>"
-                + kacis(uye.telefon || "") + (slot ? (" · " + kacis(slot)) : "") + "</small></span></div>";
+            var rozet = window.sosyalRozetHtml(uye, true, uye.id);
+            return '<div class="item-row"><span><b>' + kacis(uye.gorunen || uye.ad_soyad) + "</b> "
+                + (rozet ? '<span class="sosyal-uye-rozetler">' + rozet + "</span>" : "")
+                + "<br><small>" + kacis(uye.telefon || "") + "</small></span></div>";
         }).join("");
     }
 
@@ -219,6 +242,125 @@
             });
         }).catch(function (hata) { durumYaz(hata.message); });
     };
+
+    function hesapDurum(metin, renk) {
+        var kutu = document.getElementById("sosyalHesapDurum");
+        if (!kutu) return;
+        kutu.textContent = metin || "";
+        kutu.style.color = renk || "#94a3b8";
+    }
+
+    function profilSlotlari(profil) {
+        var harita = {};
+        ((profil && profil.platformlar) || []).forEach(function (slot) { harita[slot.platform] = slot; });
+        return PLATFORM.map(function (satir) {
+            var slot = harita[satir[0]] || {};
+            var nik = slot.nik || "";
+            var rozet = nik
+                ? '<span style="color:#4ade80; font-weight:800;">Bağlı: @' + kacis(nik) + "</span>"
+                : '<span style="color:#94a3b8;">Boş</span>';
+            return '<div class="sosyal-admin-slot" style="border:1px solid #1e293b; border-radius:8px; padding:8px;">'
+                + '<div style="display:flex; justify-content:space-between; gap:8px; margin-bottom:6px;"><b>'
+                + satir[2] + "</b>" + rozet + "</div>"
+                + '<div style="display:flex; flex-wrap:wrap; gap:6px;">'
+                + '<input type="text" class="sosyal-admin-nik" data-platform="' + satir[0] + '" maxlength="80" placeholder="@kullanici_adi" value="'
+                + (nik ? "@" + kacis(nik) : "") + '" style="margin:0; flex:1; min-width:140px;">'
+                + '<button type="button" class="btn btn-green btn-sm sosyal-admin-kaydet" data-platform="' + satir[0] + '">Kaydet / Güncelle</button>'
+                + (nik ? '<button type="button" class="btn btn-red btn-sm sosyal-admin-sil" data-platform="' + satir[0] + '">Sil</button>' : "")
+                + "</div></div>";
+        }).join("");
+    }
+
+    function hesapPerdesi(acik) {
+        var perde = document.getElementById("sosyalHesapPerde");
+        if (perde) perde.style.display = acik ? "flex" : "none";
+    }
+
+    function hesaplariCiz(profil) {
+        var baslik = document.getElementById("sosyalHesapBaslik");
+        var slotlar = document.getElementById("sosyalHesapSlotlar");
+        if (baslik) baslik.textContent = (profil && (profil.gorunen || profil.ad_soyad)) || "Sosyal Hesaplar";
+        if (slotlar) slotlar.innerHTML = profilSlotlari(profil);
+    }
+
+    function uyeProfili(uyeId) {
+        return jsonIste("/admin/sosyal-uyelik/uyeler").then(function (veri) {
+            var bulunan = null;
+            (veri.uyeler || []).forEach(function (uye) {
+                if (Number(uye.id) === Number(uyeId)) bulunan = uye;
+            });
+            if (!bulunan) throw new Error("Üye bulunamadı.");
+            return {
+                ad_soyad: bulunan.ad_soyad,
+                gorunen: bulunan.gorunen,
+                platformlar: PLATFORM.map(function (satir) {
+                    return { platform: satir[0], ad: satir[2], nik: bulunan[satir[1]] || "", bagli: !!bulunan[satir[1]] };
+                })
+            };
+        });
+    }
+
+    window.sosyalHesaplariAc = function (uyeId) {
+        acikUyeId = Number(uyeId) || 0;
+        hesapDurum("Yükleniyor...", "#94a3b8");
+        hesapPerdesi(true);
+        uyeProfili(acikUyeId).then(function (profil) {
+            hesaplariCiz(profil);
+            hesapDurum("", "#94a3b8");
+        }).catch(function (hata) {
+            hesapDurum(hata.message || "Üye okunamadı.", "#fca5a5");
+        });
+    };
+
+    function nikIsle(uyeId, adres, platform, nik) {
+        var govde = { uye_id: uyeId, platform: platform };
+        if (nik !== undefined) govde.nik = nik;
+        return jsonIste(adres, {
+            method: "POST",
+            credentials: "same-origin",
+            headers: { "Content-Type": "application/json", "Accept": "application/json" },
+            body: JSON.stringify(govde)
+        });
+    }
+
+    document.addEventListener("click", function (olay) {
+        var hedef = olay.target && olay.target.closest ? olay.target : null;
+        if (!hedef || !hedef.closest) return;
+        var silRozet = hedef.closest(".sosyal-rozet-sil");
+        if (silRozet) {
+            olay.preventDefault();
+            nikIsle(silRozet.getAttribute("data-uye"), "/admin/sosyal-uyelik/nik-sil", silRozet.getAttribute("data-platform")).then(function (veri) {
+                durumYaz(veri.mesaj || "Sosyal hesap kaldırıldı.");
+                if (acikUyeId && Number(silRozet.getAttribute("data-uye")) === acikUyeId && veri.profil) hesaplariCiz(veri.profil);
+                yenile();
+                puanTablosunuYenile();
+            }).catch(function (hata) { durumYaz(hata.message); });
+            return;
+        }
+        var kaydet = hedef.closest(".sosyal-admin-kaydet");
+        var sil = hedef.closest(".sosyal-admin-sil");
+        if (!kaydet && !sil) return;
+        var dugme = kaydet || sil;
+        var platform = dugme.getAttribute("data-platform");
+        var kutu = dugme.closest(".sosyal-admin-slot");
+        var girdi = kutu ? kutu.querySelector(".sosyal-admin-nik") : null;
+        var istek = kaydet
+            ? nikIsle(acikUyeId, "/admin/sosyal-uyelik/nik-kaydet", platform, girdi ? girdi.value : "")
+            : nikIsle(acikUyeId, "/admin/sosyal-uyelik/nik-sil", platform);
+        istek.then(function (veri) {
+            hesapDurum(veri.mesaj || "Kaydedildi.", "#86efac");
+            durumYaz(veri.mesaj || "Kaydedildi.");
+            if (veri.profil) hesaplariCiz(veri.profil);
+            yenile();
+            puanTablosunuYenile();
+        }).catch(function (hata) { hesapDurum(hata.message || "İşlem yapılamadı.", "#fca5a5"); });
+    });
+
+    var hesapKapat = document.getElementById("sosyalHesapKapat");
+    if (hesapKapat) hesapKapat.addEventListener("click", function () {
+        acikUyeId = 0;
+        hesapPerdesi(false);
+    });
 
     salteriYukle();
     if (document.getElementById("sosyalUyelikYonetim")) yenile();

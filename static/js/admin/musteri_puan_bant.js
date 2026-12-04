@@ -40,6 +40,7 @@
         menuKapat();
         if (eylem === "yeni" && typeof musteriBaglantiYeniKod === "function") musteriBaglantiYeniKod(uyeId);
         else if (eylem === "aktar" && typeof musteriBaglantiKodAktar === "function") musteriBaglantiKodAktar(uyeId);
+        else if (eylem === "sosyal" && typeof sosyalHesaplariAc === "function") sosyalHesaplariAc(uyeId);
         else if (eylem === "ban" && typeof musteriDurumDegistir === "function") musteriDurumDegistir(uyeId, "engellendi");
         else if (eylem === "kaldir" && typeof musteriDurumDegistir === "function") musteriDurumDegistir(uyeId, "onayli");
         else if (eylem === "sil" && typeof musteriSil === "function") musteriSil(uyeId);
@@ -60,6 +61,7 @@
             + " • " + kacis(durumYazisi(buton.getAttribute("data-durum"))) + "</div>"
             + '<button type="button" data-eylem="yeni">Yeni Kod Üret</button>'
             + '<button type="button" data-eylem="aktar">Kod Aktar</button>'
+            + '<button type="button" data-eylem="sosyal">Sosyal Hesapları Yönet</button>'
             + '<button type="button" data-eylem="ban">Banla</button>'
             + '<button type="button" data-eylem="kaldir">Banı Kaldır</button>'
             + '<button type="button" class="tehlike" data-eylem="sil">Sil</button>';
@@ -80,10 +82,12 @@
     window.musteriPuanBantEkle = function (liste, m) {
         if (!liste || !m) return;
         var kod = String(m.baglanti_kodu || "").trim();
+        var rozet = typeof window.sosyalRozetHtml === "function" ? window.sosyalRozetHtml(m.sosyal || {}, false, m.id) : "";
         var bant = document.createElement("div");
         bant.className = "musteri-puan-bant";
         bant.innerHTML = (kod ? '<span class="musteri-puan-kod">' + kacis(kod) + "</span>" : "")
             + '<div class="musteri-puan-orta"><span class="musteri-puan-ad">' + kacis(m.ad || "") + "</span>"
+            + (rozet ? '<span class="musteri-puan-rozetler">' + rozet + "</span>" : "")
             + '<span class="musteri-puan-iletisim"><span class="musteri-puan-tel">' + kacis(m.tel || "-") + "</span>"
             + '<span class="musteri-puan-ip">' + kacis(m.ip || "-") + "</span></span></div>"
             + '<button type="button" class="musteri-puan-islem" data-id="' + Number(m.id) + '" data-durum="'

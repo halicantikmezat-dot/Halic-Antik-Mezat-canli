@@ -77,6 +77,35 @@ def _eski():
 OZEL_ODA = "diger"
 
 
+def _baglanti_onayi_yayinla(dukkan, kod):
+    """Yalnızca taze eşleşmede, yalnızca Özel Oda sohbetine kısa onay bırakır."""
+    if str(dukkan or "").strip().lower() != OZEL_ODA or not kod:
+        return
+    metin = f"✅ [{kod}] Üye hesabı bağlandı — artık pey verebilirsiniz"
+    try:
+        import time
+
+        from moduller.sosyal_havuz.canli_durum_ve_pey import D
+
+        if D.socketio is None:
+            return
+        paket = {
+            "platform": "Sistem",
+            "kullanici": "Sistem",
+            "mesaj": metin,
+            "zaman": time.strftime("%H:%M:%S"),
+            "dukkan": OZEL_ODA,
+            "havuz": True,
+            "tur": "baglanti",
+            "bant": False,
+            "rozet": "BAĞ",
+        }
+        D.socketio.emit("yeni_canli_yorum", paket, room=OZEL_ODA)
+        D.socketio.emit("yeni_canli_yorum", paket, room="admin_room")
+    except Exception:
+        pass
+
+
 def ozel_oda_kapsaminda_mi(dukkan):
     """Kilit yalnızca Özel Oda (Diğer) canlı yayını açıkken çalışır."""
     if str(dukkan or "").strip().lower() != OZEL_ODA:
@@ -117,9 +146,10 @@ def havuz_karari(platform, nick, mesaj, dukkan="", yedek_nik=""):
                 paket["tutar"] = tutar
             return paket
         return _eski()
+    baglanan_kod = ""
     for kod in kodlar:
         try:
-            depo.bagla_nik(anahtar, nick, kod)
+            sonuc = depo.bagla_nik(anahtar, nick, kod)
         except Exception:
             try:
                 from moduller.cekirdek import db
@@ -127,6 +157,11 @@ def havuz_karari(platform, nick, mesaj, dukkan="", yedek_nik=""):
                 db.session.rollback()
             except Exception:
                 pass
+            sonuc = None
+        if isinstance(sonuc, dict) and sonuc.get("oldu") and sonuc.get("neden") == "Nik bağlandı.":
+            baglanan_kod = depo.norm_kod(kod) or str(kod or "")
+    if baglanan_kod:
+        _baglanti_onayi_yayinla(dukkan, baglanan_kod)
     if tutar:
         bulunan = _uye_ya_da_sessiz(anahtar, nick, yedek_nik, mesaj, dukkan, tutar)
         if bulunan.get("dur") == "sessiz":

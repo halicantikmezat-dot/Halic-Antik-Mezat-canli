@@ -79,6 +79,31 @@ def uyelik_slot_sifirla():
     return jsonify({"success": True, "mesaj": "Platform bağlantısı sıfırlandı.", "profil": paket})
 
 
+@bp.route("/api/uyelik-baglanti/kaydet", methods=["POST"])
+def uyelik_nik_kaydet():
+    kimlik = _oturum_uye_id()
+    if kimlik <= 0:
+        return jsonify({"success": False, "oturum_gerekli": True, "mesaj": "Üye girişi gerekli."}), 401
+    veri = request.get_json(silent=True) or {}
+    if not depo.platform_anahtari(veri.get("platform") or ""):
+        return jsonify({"success": False, "mesaj": "Platform tanınmadı."}), 400
+    try:
+        if not depo.sema_hazir_mi():
+            depo.semayi_hazirla()
+        sonuc = depo.nik_elle_yaz(kimlik, veri.get("platform") or "", veri.get("nik") or "")
+        paket = depo.profil_paketi(kimlik, kod_yoksa_uret=False) if sonuc.get("oldu") else None
+    except Exception:
+        from moduller.cekirdek import db
+
+        db.session.rollback()
+        return jsonify({"success": False, "mesaj": "Sosyal hesap kaydedilemedi."}), 500
+    if not sonuc.get("oldu"):
+        return jsonify({"success": False, "mesaj": sonuc.get("mesaj") or "Kayıt yapılamadı."}), (
+            409 if sonuc.get("cakisma") else 400
+        )
+    return jsonify({"success": True, "mesaj": sonuc.get("mesaj") or "Bağlandı.", "profil": paket})
+
+
 @bp.route("/admin/sosyal-uyelik/durum", methods=["GET"])
 @admin_required
 def yonetici_durum():
@@ -180,3 +205,58 @@ def yonetici_deneme_bagla():
     sonuc["success"] = bool(sonuc.get("oldu"))
     sonuc["mesaj"] = sonuc.get("neden") or ("Nik bağlandı." if sonuc["success"] else "Bağlama yapılamadı.")
     return jsonify(sonuc), (200 if sonuc["success"] else 400)
+
+
+def _yonetici_nik_sonucu(uye_id, sonuc):
+    if not sonuc.get("oldu"):
+        return jsonify({"success": False, "mesaj": sonuc.get("mesaj") or "İşlem yapılamadı."}), (
+            409 if sonuc.get("cakisma") else 400
+        )
+    paket = depo.profil_paketi(uye_id, kod_yoksa_uret=False)
+    return jsonify({"success": True, "mesaj": sonuc.get("mesaj") or "Kaydedildi.", "profil": paket})
+
+
+@bp.route("/admin/sosyal-uyelik/nik-kaydet", methods=["POST"])
+@admin_required
+def yonetici_nik_kaydet():
+    veri = request.get_json(silent=True) or {}
+    try:
+        uye_id = int(veri.get("uye_id") or veri.get("id") or 0)
+    except (TypeError, ValueError):
+        uye_id = 0
+    if uye_id <= 0:
+        return jsonify({"success": False, "mesaj": "Üye bulunamadı."}), 404
+    if not depo.platform_anahtari(veri.get("platform") or ""):
+        return jsonify({"success": False, "mesaj": "Platform tanınmadı."}), 400
+    try:
+        if not depo.sema_hazir_mi():
+            depo.semayi_hazirla()
+        sonuc = depo.nik_elle_yaz(uye_id, veri.get("platform") or "", veri.get("nik") or "")
+    except Exception:
+        from moduller.cekirdek import db
+
+        db.session.rollback()
+        return jsonify({"success": False, "mesaj": "Sosyal hesap kaydedilemedi."}), 500
+    return _yonetici_nik_sonucu(uye_id, sonuc)
+
+
+@bp.route("/admin/sosyal-uyelik/nik-sil", methods=["POST"])
+@admin_required
+def yonetici_nik_sil():
+    veri = request.get_json(silent=True) or {}
+    try:
+        uye_id = int(veri.get("uye_id") or veri.get("id") or 0)
+    except (TypeError, ValueError):
+        uye_id = 0
+    if uye_id <= 0 or not depo.platform_anahtari(veri.get("platform") or ""):
+        return jsonify({"success": False, "mesaj": "Üye veya platform tanınmadı."}), 400
+    try:
+        if not depo.slotu_sifirla(uye_id, veri.get("platform") or ""):
+            return jsonify({"success": False, "mesaj": "Bağlantı kaldırılamadı."}), 400
+        paket = depo.profil_paketi(uye_id, kod_yoksa_uret=False)
+    except Exception:
+        from moduller.cekirdek import db
+
+        db.session.rollback()
+        return jsonify({"success": False, "mesaj": "Bağlantı kaldırılamadı."}), 500
+    return jsonify({"success": True, "mesaj": "Sosyal hesap kaldırıldı.", "profil": paket})

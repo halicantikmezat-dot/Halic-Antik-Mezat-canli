@@ -1036,6 +1036,23 @@
         if (imza && sonAdminYorumImzalari.indexOf(imza) !== -1) return;
         sonAdminYorumImzalari.push(imza);
         if (sonAdminYorumImzalari.length > 30) sonAdminYorumImzalari.shift();
+        if (data && data.tur === "baglanti") {
+            const onayKutusu = document.getElementById("adminCanliSohbetAlani");
+            if (!onayKutusu) return;
+            const bosOnay = document.getElementById("sohbetBosUyarisi");
+            if (bosOnay) bosOnay.remove();
+            toplamYorumSayisi++;
+            const onaySayac = document.getElementById("yorumSayaci");
+            if (onaySayac) onaySayac.innerText = toplamYorumSayisi + " Mesaj";
+            const onaySatir = document.createElement("div");
+            onaySatir.setAttribute("data-dukkan", String(data.dukkan || "").trim().toLowerCase());
+            onaySatir.style.cssText = "background:#052e1a; border-left:3px solid #22c55e; padding:6px 10px; border-radius:4px; color:#bbf7d0; font-size:12px; font-weight:700;";
+            onaySatir.textContent = data.mesaj || "";
+            onayKutusu.appendChild(onaySatir);
+            rejiSatiriniFiltrele(onaySatir);
+            if (onaySatir.style.display !== "none") onayKutusu.scrollTop = onayKutusu.scrollHeight;
+            return;
+        }
         const bosUyari = document.getElementById("sohbetBosUyarisi");
         if (bosUyari) bosUyari.remove();
 

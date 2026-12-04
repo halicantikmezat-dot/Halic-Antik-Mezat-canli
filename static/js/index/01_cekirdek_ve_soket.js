@@ -1746,6 +1746,19 @@
 
     socket.on("yeni_canli_yorum", function(data) {
         if (!data || !odaEsit(data.dukkan)) return;
+        if (data.tur === "baglanti") {
+            const kutuOnay = document.getElementById("izleyiciChatKutusu");
+            const onayMetni = data.mesaj || data.yorum || "";
+            if (kutuOnay && onayMetni) {
+                const onay = document.createElement("div");
+                onay.className = "chat-item baglanti-onay";
+                onay.style.cssText = "background:#052e1a;border:1px solid #16a34a;color:#bbf7d0;border-radius:8px;padding:6px 8px;margin:4px 0;font-size:13px;font-weight:700;";
+                onay.textContent = onayMetni;
+                kutuOnay.appendChild(onay);
+                kutuOnay.scrollTop = kutuOnay.scrollHeight;
+            }
+            return;
+        }
         if (data.tur === "elestiri" || data.platform === "Eleştiri") return;
         const metin = data.mesaj || data.yorum || "";
         if (!metin) return;
