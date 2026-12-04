@@ -20,6 +20,12 @@ _TR_HARF = str.maketrans({
 })
 _SON_ISARET = ".,!?"
 _TUTAR_RE = re.compile(r"(?<!\d)\d{2,7}(?!\d)")
+_YAZILI_BIN = re.compile(
+    r"(?:^|\s)(?:\d+(?:\s+bu[cç]uk)?\s*bin\b|"
+    r"(?:bir|iki|üç|uc|dört|dort|beş|bes|altı|alti|yedi|sekiz|dokuz|"
+    r"on|yirmi|otuz|kırk|kirk|elli|altmış|altmis|yetmiş|yetmis|seksen|doksan|"
+    r"yüz|yuz)(?:\s+bu[cç]uk)?\s+bin\b)"
+)
 _YALIN_ALIM = {
     "hemen al",
     "hemenal",
@@ -53,7 +59,11 @@ def ascii_kucuk(ham):
 
 
 def acik_tutar_var(metin):
-    return _TUTAR_RE.search(str(metin or "")) is not None
+    """Rakamlı pey, tek haneli binlik ve yazılı bin. '5 bin' ile 'beş bin' tutardır."""
+    ham = turkce_kucuk(metin)
+    if _TUTAR_RE.search(ham):
+        return True
+    return _YAZILI_BIN.search(ham) is not None
 
 
 def yalin_metin(ham):

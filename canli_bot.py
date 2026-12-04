@@ -599,7 +599,12 @@ def yorumdan_dukkan_belirle(yorum_metni, varsayilan="gumus"):
         if f"#{kod}" in metin or kod in metin or isim.lower() in metin:
             return kod
     with hafiza_lock:
+        diger = DUKKAN_HAFIZALARI.get("diger") or {}
+        if (diger.get("aktif_urun") or {}).get("lot"):
+            return "diger"
         for k, h in DUKKAN_HAFIZALARI.items():
+            if k == "diger":
+                continue
             if h["aktif_urun"].get("lot"):
                 return k
     return varsayilan

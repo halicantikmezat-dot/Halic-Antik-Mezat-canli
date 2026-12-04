@@ -155,7 +155,7 @@ def start_listening(callback_func, hedef="", dur=None, hazir=None):
                 .split('\\n')
                 .map(s => s.trim())
                 .filter(s => s.length > 0 && s.toLowerCase() !== 'yanıtla' && s !== '...' && s !== '…');
-            if (hamSatir.length > 0) sonuclar.push(hamSatir[0]);
+            if (hamSatir.length > 0) sonuclar.push(hamSatir.join('\\n'));
         }
     }
     return sonuclar;
@@ -165,6 +165,14 @@ def start_listening(callback_func, hedef="", dur=None, hazir=None):
             ham_satirlar = driver.execute_script(js_cekici) or []
             for satir in ham_satirlar:
                 metin = satir.strip()
+                if not metin or len(metin) < 2:
+                    continue
+                try:
+                    from sosyal_isci import instagram_cok_satir_birlestir
+
+                    metin = instagram_cok_satir_birlestir(metin)
+                except Exception:
+                    pass
                 if not metin or len(metin) < 2:
                     continue
                 ayrilan = instagram_satir_ayir(metin)

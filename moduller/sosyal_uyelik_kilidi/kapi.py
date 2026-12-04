@@ -155,7 +155,7 @@ def ozel_oda_kapsaminda_mi(dukkan):
 
         return bool(ozel_yayin_acik_mi())
     except Exception:
-        return False
+        return True
 
 
 def _uye_ya_da_sessiz(anahtar, nick, yedek_nik, mesaj, dukkan, tutar=None):

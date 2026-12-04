@@ -87,6 +87,7 @@ def _bekle(saniye):
 
 def _kalp():
     while not dur_istendi():
+        aktif_dukkani_yenile()
         with _KILIT:
             if _SON.get("kalici"):
                 return
@@ -106,6 +107,36 @@ def havuz_api_url():
 
 def _havuz_koku():
     return havuz_api_url() or ("http://127.0.0.1:%s" % FLASK_PORT)
+
+
+_AKTIF_DUKKAN = ""
+_DUKKAN_KOD = re.compile(r"^[a-z]{3,20}$")
+
+
+def aktif_dukkani_yenile():
+    """Yorum yolunu bekletmez. Nabız, canlı odanın kodunu bellekte tutar."""
+    global _AKTIF_DUKKAN
+    try:
+        import requests
+
+        yanit = requests.get(_havuz_koku() + "/api/canli-yayin/durum", timeout=0.4)
+        if int(getattr(yanit, "status_code", 0) or 0) != 200:
+            return
+        veri = yanit.json()
+    except Exception:
+        return
+    if not isinstance(veri, dict):
+        return
+    kod = str(veri.get("aktif_dukkan") or "").strip().lower()
+    if kod and not _DUKKAN_KOD.fullmatch(kod):
+        return
+    with _KILIT:
+        _AKTIF_DUKKAN = kod
+
+
+def aktif_dukkan():
+    with _KILIT:
+        return _AKTIF_DUKKAN
 
 
 def _post(url, payload):
@@ -177,6 +208,9 @@ def yorum_birak(platform, kullanici, metin, yedek_ad=""):
             "comment": metin[:500],
             "tekil_on_ek": "spiker",
         }
+        kod = aktif_dukkan()
+        if kod:
+            bot_govde["dukkan"] = kod
         bot_govde.update(ek)
         _post("http://127.0.0.1:%s/canli_yorum" % BOT_PORT, bot_govde)
     durum_yaz(_SON.get("durum") or "bagli", _SON.get("mesaj") or "", son_yorum=_simdi())
@@ -410,11 +444,42 @@ _IG_SON_KOMUT = re.compile(
     re.IGNORECASE,
 )
 _IG_YAZI_TUTAR = re.compile(r"(?:^|\s)(?:bin|yüz|yuz|milyon)(?:\s|$)", re.IGNORECASE)
+_IG_ARAYUZ = {
+    "yanıtla",
+    "yanitla",
+    "beğen",
+    "begen",
+    "beğeni",
+    "sabitlendi",
+    "sabitle",
+}
+_IG_ZAMAN = re.compile(
+    r"^(?:şimdi|simdi|\d+\s*(?:saniye|saat|dakika|gün|gun|sn|dk|sa|gn|h|g|s)(?:\s*önce|\s*once)?)$",
+    re.IGNORECASE,
+)
+
+
+def instagram_satir_arayuz_mu(satir):
+    metin = str(satir or "").strip()
+    if not metin or metin in ("...", "…"):
+        return True
+    return metin.casefold() in _IG_ARAYUZ or _IG_ZAMAN.match(metin) is not None
+
+
+def instagram_satirlari_ayikla(metin):
+    """Buton ve saat satırını tutardan ayırır. Ayşe / 1500 / Beğen -> Ayşe, 1500."""
+    bulunan = []
+    for parca in str(metin or "").splitlines():
+        s = parca.strip()
+        if not s or instagram_satir_arayuz_mu(s):
+            continue
+        bulunan.append(s)
+    return bulunan
 
 
 def instagram_son_satir_tutar_mi(satir):
     metin = str(satir or "").strip()
-    if not metin:
+    if not metin or instagram_satir_arayuz_mu(metin):
         return False
     if _IG_SON_KOMUT.match(metin):
         return True
@@ -425,7 +490,7 @@ def instagram_son_satir_tutar_mi(satir):
 
 def instagram_cok_satir_birlestir(metin):
     """Ad üstte, tutar veya komut altta ise son satırı ada bağlar. Ayşe\\n1500 -> Ayşe 1500."""
-    satirlar = [parca.strip() for parca in str(metin or "").splitlines() if parca.strip()]
+    satirlar = instagram_satirlari_ayikla(metin)
     if len(satirlar) >= 2 and instagram_son_satir_tutar_mi(satirlar[-1]):
         return " ".join(satirlar[:-1]) + " " + satirlar[-1]
     return satirlar[0] if satirlar else ""
@@ -903,6 +968,7 @@ def main():
         except Exception:
             pass
     durum_yaz("baglaniyor", "İşçi başladı", hedef=str(arg.hedef or "")[:500])
+    aktif_dukkani_yenile()
     threading.Thread(target=_kalp, daemon=True).start()
     try:
         _DONGU[platform](platform, arg.hedef) if platform in TARAYICI else _DONGU[platform](arg.hedef)

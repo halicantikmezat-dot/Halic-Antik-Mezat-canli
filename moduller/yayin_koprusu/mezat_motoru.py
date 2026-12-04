@@ -407,14 +407,16 @@ def _satisi_tamamla(dukkan, urun, kazanan_adi, kazanan_id, fiyat, tur=0, teklif=
 
 
 def turkce_tutar_coz(metin):
-    """Mesajın tamamı bir tutarsa rakama çevirir. 'yedi bin' -> 7000, '10 bin' -> 10000."""
+    """Mesajın tamamı bir tutarsa rakama çevirir. 'yedi bin' -> 7000, '2 buçuk bin' -> 2500."""
     if not metin:
         return None
     ham = str(metin).lower().replace("₺", " ")
     for cop in ("liradır", "liradir", "lira", "tl", "peydir", "pey"):
         ham = re.sub(rf"\b{cop}\b", " ", ham)
     ham = ham.replace("yedibin", "yedi bin").replace("sekizyuz", "sekiz yüz").replace("sekizyüz", "sekiz yüz")
+    ham = ham.replace("buçukbin", "buçuk bin").replace("bucukbin", "bucuk bin")
     ham = re.sub(r"([a-zçğıöşü])(milyon|bin|yüz|yuz)\b", r"\1 \2", ham)
+    ham = re.sub(r"(\d+)\s*bu([cç])uk\s*bin\b", r"\1 bu\2uk bin", ham)
     ham = re.sub(r"(\d+)\s*bin\b", lambda m: str(int(m.group(1)) * 1000), ham)
     ham = re.sub(r"(\d+)\s*yüz\b", lambda m: str(int(m.group(1)) * 100), ham)
     ham = re.sub(r"(\d+)\s*yuz\b", lambda m: str(int(m.group(1)) * 100), ham)
@@ -426,23 +428,43 @@ def turkce_tutar_coz(metin):
         return float(birlesik) if birlesik else None
 
     toplam, gecici = 0, 0
+    yarim = False
     for k in re.findall(r"[a-zçğıöşü0-9]+", ham):
+        if k in ("buçuk", "bucuk"):
+            if yarim:
+                return None
+            yarim = True
+            continue
         if k.isdigit():
+            if yarim:
+                return None
             gecici += int(k)
         elif k in _TUTAR_BIRLER:
+            if yarim:
+                return None
             gecici += _TUTAR_BIRLER[k]
         elif k in _TUTAR_ONLAR:
+            if yarim:
+                return None
             gecici += _TUTAR_ONLAR[k]
         elif k in ("yüz", "yuz"):
-            gecici = (gecici or 1) * 100
+            taban = ((gecici or 0) + 0.5) if yarim else (gecici or 1)
+            gecici = taban * 100
+            yarim = False
         elif k == "bin":
-            toplam += (gecici or 1) * 1000
+            taban = ((gecici or 0) + 0.5) if yarim else (gecici or 1)
+            toplam += taban * 1000
             gecici = 0
+            yarim = False
         elif k == "milyon":
-            toplam += (gecici or 1) * 1_000_000
+            taban = ((gecici or 0) + 0.5) if yarim else (gecici or 1)
+            toplam += taban * 1_000_000
             gecici = 0
+            yarim = False
         else:
             return None
+    if yarim:
+        return None
     sonuc = toplam + gecici
     return float(sonuc) if sonuc > 0 else None
 
