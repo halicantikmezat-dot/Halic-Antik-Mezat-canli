@@ -21,7 +21,7 @@ _TR_HARF = str.maketrans({
 _SON_ISARET = ".,!?"
 _TUTAR_RE = re.compile(r"(?<!\d)\d{2,7}(?!\d)")
 _YAZILI_BIN = re.compile(
-    r"(?:^|\s)(?:\d+(?:\s+bu[cç]uk)?\s*bin\b|"
+    r"(?:^|\s)(?:\d+(?:\s*bu[cç]uk)?\s*bin\b|"
     r"(?:bir|iki|üç|uc|dört|dort|beş|bes|altı|alti|yedi|sekiz|dokuz|"
     r"on|yirmi|otuz|kırk|kirk|elli|altmış|altmis|yetmiş|yetmis|seksen|doksan|"
     r"yüz|yuz)(?:\s+bu[cç]uk)?\s+bin\b)"
