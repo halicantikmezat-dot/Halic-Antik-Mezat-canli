@@ -142,7 +142,7 @@
         fetch('/tek-urun-iptal-et', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ urun_id: urunId })
+            body: JSON.stringify({ urun_id: urunId, musteri_adi: musteriAdi })
         })
         .then(r => r.json())
         .then(res => {

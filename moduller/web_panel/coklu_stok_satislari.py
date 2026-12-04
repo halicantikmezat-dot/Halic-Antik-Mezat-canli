@@ -70,23 +70,27 @@ def _an_tarihi(an):
         return None
 
 
-def coklu_stok_satislari(satilan_urunler, dukkan=None):
+def coklu_stok_satislari(satilan_urunler, dukkan=None, sadece_urunler=None, sadece_musteri=None):
     """Müşteri Dosyaları'nda görünmeyen (Urun.durum hâlâ aktif) mezat satışlarını döndürür.
 
     `satilan_urunler`: aynı yanıtta zaten listelenen "Satıldı" ürünleri. Bu ürünlerin
     son satışı o listede olduğundan burada yeniden sayılmaz (mükerrer sayım yok).
     `dukkan`: verilirse yalnızca o dükkanın ürünleri; boşsa mevcut dosya mantığı gibi tüm dükkanlar.
+    `sadece_urunler` / `sadece_musteri`: sonucu ürün kimlikleri veya tek müşteri ile daraltır.
     Her kalem: {"urun", "kullanici", "fiyat", "an", "kayit_id"}.
     """
     haric = {int(u.id) for u in (satilan_urunler or [])}
     satirlar = _kumbara_satirlari()
+    if sadece_urunler is not None:
+        sadece_urunler = {int(x) for x in sadece_urunler}
+        satirlar = [s for s in satirlar if s["urun_id"] in sadece_urunler]
 
     son_satir = {}
     for satir in satirlar:
         if satir["urun_id"] in haric:
             son_satir[satir["urun_id"]] = satir["id"]
 
-    urun_idleri = {s["urun_id"] for s in satirlar if s["urun_id"] not in haric}
+    urun_idleri = {s["urun_id"] for s in satirlar}
 
     # Yedek yol: kumbara kaydı olmasa da sepetteki mezat kazanımı (kazanan_id eşleşir).
     yedek_sorgu = (
@@ -102,6 +106,10 @@ def coklu_stok_satislari(satilan_urunler, dukkan=None):
     )
     if dukkan:
         yedek_sorgu = yedek_sorgu.filter(Urun.dukkan_kodu == dukkan)
+    if sadece_urunler is not None:
+        yedek_sorgu = yedek_sorgu.filter(Urun.id.in_(list(sadece_urunler) or [0]))
+    if sadece_musteri is not None:
+        yedek_sorgu = yedek_sorgu.filter(SepetItem.musteri_id == int(sadece_musteri))
     yedekler = yedek_sorgu.all()
     for _sepet, urun in yedekler:
         urun_idleri.add(int(urun.id))
@@ -175,7 +183,146 @@ def coklu_stok_satislari(satilan_urunler, dukkan=None):
                 "kayit_id": None,
             }
         )
+    if sadece_musteri is not None:
+        sonuc = [k for k in sonuc if k["kullanici"].id == int(sadece_musteri)]
     return sonuc
+
+
+def _etiketsiz_ad(ad):
+    try:
+        from diger_canli_sahne import kazanan_ayir
+
+        return kazanan_ayir(ad)[0]
+    except Exception:
+        return str(ad or "").strip()
+
+
+def kumbara_kayitlarini_sil(urun_id, ad=None, kayit_id=None):
+    """İptal edilen satışın `kumbara_gece` satırlarını (ve RAM kopyasını) temizler.
+
+    `kayit_id` verilirse yalnızca o satır, `ad` verilirse o kazananın satırları, ikisi de yoksa
+    ürünün tüm çapraz satış satırları silinir. Silinen kimliklerin listesini döndürür.
+    """
+    silinen = []
+    try:
+        import diger_canli_sahne as dcs
+
+        if not dcs._depo_hazir():
+            return silinen
+        anahtar = _ad_anahtari(_etiketsiz_ad(ad)) if ad else ""
+        with dcs._DEPO.engine.begin() as baglanti:
+            satirlar = baglanti.execute(
+                text("SELECT id, kazanan_adi FROM kumbara_gece WHERE kaynak = 'capraz' AND urun_id = :u"),
+                {"u": int(urun_id)},
+            ).fetchall()
+            for satir in satirlar:
+                if kayit_id is not None and int(satir[0]) != int(kayit_id):
+                    continue
+                if anahtar and _ad_anahtari(satir[1]) != anahtar:
+                    continue
+                baglanti.execute(text("DELETE FROM kumbara_gece WHERE id = :id"), {"id": int(satir[0])})
+                silinen.append(int(satir[0]))
+    except Exception as hata:
+        print(f"[COKLU STOK] kumbara satiri silinemedi: {hata}", flush=True)
+        return silinen
+    if silinen:
+        try:
+            from moduller.yayin_koprusu import mezat_motoru as mm
+
+            with mm._KUMBARA_CAPRAZ_KILIT:
+                mm._KUMBARA_CAPRAZ[:] = [k for k in mm._KUMBARA_CAPRAZ if k.get("id") not in silinen]
+        except Exception:
+            pass
+    return silinen
+
+
+def _stok_iade_et(urun):
+    try:
+        urun.stok_adedi = int(urun.stok_adedi or 0) + 1
+    except (TypeError, ValueError):
+        urun.stok_adedi = 1
+    urun.durum = "Aktif"
+    if (getattr(urun, "kaynak_tipi", None) or "manuel") == "xml":
+        try:
+            from moduller.xml_ve_botlar.stok_senkron import _onbellek_stok_yaz
+
+            _onbellek_stok_yaz(urun.urun_adi, int(urun.stok_adedi), getattr(urun, "xml_kaynak_url", "") or "")
+        except Exception:
+            pass
+    db.session.add(urun)
+
+
+def coklu_stok_tekil_iptal(urun, musteri_id=None, musteri_adi="", satis_kayit_id=None):
+    """Çoklu stoklu üründe TEK müşterinin TEK satışını iptal eder.
+
+    Yalnızca o müşterinin sepet kalemi ve `kumbara_gece` satırı silinir, stok +1 iade edilir;
+    diğer müşterilerin sepetine, teklif geçmişine ve sahneye dokunulmaz.
+    Dönüş `durum`: "tamam", "belirsiz" (müşteri seçilemedi) veya "uygulanamaz" (klasik iptal çalışsın).
+    "uygulanamaz" yanıtındaki `diger_sahipler`, klasik iptalde korunacak diğer müşteriler.
+    """
+    haric = [urun] if (urun.durum or "") in _SATILDI else []
+    kalemler = coklu_stok_satislari(haric, sadece_urunler={urun.id})
+    if not kalemler:
+        return {"durum": "uygulanamaz", "diger_sahipler": []}
+
+    secili = []
+    try:
+        hedef_id = int(musteri_id) if musteri_id not in (None, "", 0, "0") else 0
+    except (TypeError, ValueError):
+        hedef_id = 0
+    if hedef_id:
+        secili = [k for k in kalemler if k["kullanici"].id == hedef_id]
+    elif str(musteri_adi or "").strip():
+        anahtar = _ad_anahtari(_etiketsiz_ad(musteri_adi))
+        secili = [k for k in kalemler if _ad_anahtari(k["kullanici"].ad_soyad) == anahtar]
+    else:
+        if len({k["kullanici"].id for k in kalemler}) > 1:
+            return {"durum": "belirsiz", "diger_sahipler": []}
+        secili = list(kalemler)
+    if not secili:
+        return {"durum": "uygulanamaz", "diger_sahipler": sorted({k["kullanici"].id for k in kalemler})}
+
+    hedef = None
+    if satis_kayit_id not in (None, ""):
+        for k in secili:
+            if k.get("kayit_id") is not None and str(k["kayit_id"]) == str(satis_kayit_id):
+                hedef = k
+                break
+    if hedef is None:
+        hedef = secili[-1]
+    kisi = hedef["kullanici"]
+
+    sahnede = any(oda.get("aktif_urun_id") == urun.id for oda in odalar.values())
+    _stok_iade_et(urun)
+    if urun.kazanan_id == kisi.id and not sahnede:
+        urun.kazanan_adi = "Yok"
+        urun.kazanan_id = None
+        urun.guncel_fiyat = float(urun.acilis_fiyati or 0)
+    kalan = [k for k in secili if k is not hedef]
+    if not kalan:
+        SepetItem.query.filter_by(musteri_id=kisi.id, urun_id=urun.id).delete(synchronize_session=False)
+    db.session.commit()
+    if hedef.get("kayit_id") is not None:
+        kumbara_kayitlarini_sil(urun.id, kayit_id=hedef["kayit_id"])
+    return {
+        "durum": "tamam",
+        "kullanici": kisi,
+        "fiyat": hedef["fiyat"],
+        "kalan_stok": int(urun.stok_adedi or 0),
+    }
+
+
+def mezat_kazanim_urun_idleri(musteri_id, urun_idleri):
+    """Sepetteki ürünlerden hangileri bu müşterinin MEZAT kazanımı (ödemede stok düşülmez)."""
+    try:
+        musteri_id = int(musteri_id)
+    except (TypeError, ValueError):
+        return set()
+    idler = {int(x) for x in (urun_idleri or [])}
+    if musteri_id <= 0 or not idler:
+        return set()
+    kalemler = coklu_stok_satislari([], sadece_urunler=idler, sadece_musteri=musteri_id)
+    return {int(k["urun"].id) for k in kalemler}
 
 
 def coklu_stok_geri_al(kalemler):

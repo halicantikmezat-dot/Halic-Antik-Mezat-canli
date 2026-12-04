@@ -1616,17 +1616,55 @@ def tek_urun_iptal_et():
         return jsonify({"success": False, "mesaj": "Ürün bulunamadı."})
     dukkan = urun.dukkan_kodu or "gumus"
     oda = odalar[dukkan]
+    diger_sahipler = []
+    try:
+        # Çoklu stoklu satışta yalnızca ilgili müşterinin kalemi iptal edilir, stok +1 iade edilir.
+        from moduller.web_panel.coklu_stok_satislari import coklu_stok_tekil_iptal
+
+        with oda_kilitleri[dukkan]:
+            coklu = coklu_stok_tekil_iptal(
+                urun, veri.get("musteri_id"), veri.get("musteri_adi"), veri.get("satis_kayit_id"),
+            )
+        if coklu.get("durum") == "tamam":
+            return jsonify({
+                "success": True,
+                "coklu_stok": True,
+                "kalan_stok": coklu.get("kalan_stok"),
+                "mesaj": (
+                    f"Lot #{urun.lot_no} ({urun.urun_adi}) satışı {coklu['kullanici'].ad_soyad} dosyasından "
+                    f"iptal edildi. Stok 1 iade edildi (kalan: {coklu.get('kalan_stok')})."
+                ),
+            })
+        if coklu.get("durum") == "belirsiz":
+            return jsonify({"success": False, "mesaj": "Bu ürün birden fazla müşteride var. Sayfayı yenileyip müşterinin kalemini tekrar seçin."})
+        diger_sahipler = list(coklu.get("diger_sahipler") or [])
+    except Exception as hata:
+        db.session.rollback()
+        print(f"[SATIS IPTAL] coklu stok iptali atlandi: {hata}", flush=True)
     try:
         with oda_kilitleri[dukkan]:
             Teklif.query.filter_by(urun_id=urun.id).delete()
             OnTeklif.query.filter_by(urun_id=urun.id).delete()
-            SepetItem.query.filter_by(urun_id=urun.id).delete()
+            sepet_sorgu = SepetItem.query.filter_by(urun_id=urun.id)
+            if diger_sahipler:
+                # Aynı ürünü mezatta kazanmış diğer müşterilerin sepeti korunur; stok 1 iade edilir.
+                sepet_sorgu = sepet_sorgu.filter(~SepetItem.musteri_id.in_(diger_sahipler))
+                if int(urun.stok_adedi or 0) <= 0:
+                    urun.stok_adedi = 1
+            sepet_sorgu.delete(synchronize_session=False)
+            eski_kazanan = urun.kazanan_adi
             urun.durum = "Aktif"
             urun.kazanan_adi = "Yok"
             urun.kazanan_id = None
             urun.guncel_fiyat = float(urun.acilis_fiyati or 0)
             db.session.add(urun)
             db.session.commit()
+            try:
+                from moduller.web_panel.coklu_stok_satislari import kumbara_kayitlarini_sil
+
+                kumbara_kayitlarini_sil(urun.id, ad=(eski_kazanan if diger_sahipler else None))
+            except Exception as hata:
+                print(f"[SATIS IPTAL] kumbara temizligi atlandi: {hata}", flush=True)
             if oda["aktif_urun_id"] == urun.id:
                 oda["sayac_aktif"] = False
                 oda["sayac_gorev_id"] += 1

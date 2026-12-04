@@ -946,6 +946,21 @@ def pos_siparis_onayla():
     idler = []
     temiz_urunler = []
     vitrin_dusulecek_idler = set()
+    # Mezat kazanımı olarak sepete düşen kalemlerin stoğu satış anında zaten düşürüldü; ödemede tekrar düşülmez.
+    mezat_kazanimlari = set()
+    if siparis_musteri > 0:
+        try:
+            from moduller.web_panel.coklu_stok_satislari import mezat_kazanim_urun_idleri
+
+            sepet_idleri = []
+            for kalem in urunler:
+                try:
+                    sepet_idleri.append(int((kalem or {}).get("urun_id") or 0))
+                except (TypeError, ValueError, AttributeError):
+                    continue
+            mezat_kazanimlari = mezat_kazanim_urun_idleri(siparis_musteri, sepet_idleri)
+        except Exception as hata:
+            print(f"[POS] mezat kazanimi tespiti atlandi: {hata}", flush=True)
     for kalem in urunler:
         if not isinstance(kalem, dict):
             return jsonify({"success": False, "mesaj": "Geçersiz sepet satırı."}), 400
@@ -961,7 +976,7 @@ def pos_siparis_onayla():
         zaten_kazanmis = (
             (urun_kaydi.durum or "") in ("Satıldı", "satildi")
             and (yazan == "admin" or (siparis_musteri > 0 and urun_kaydi.kazanan_id == siparis_musteri))
-        )
+        ) or uid in mezat_kazanimlari
         if not zaten_kazanmis:
             uygun, stok_mesaj = stok_satisa_uygun_mu(urun_kaydi)
             if not uygun:
@@ -1020,17 +1035,24 @@ def pos_siparis_onayla():
         hedef_idler = sorted({uid for uid in idler if uid > 0})
         if hedef_idler:
             for urun_kaydi in Urun.query.filter(Urun.id.in_(hedef_idler)).all():
-                if not urun_kaydi.silindi_mi and (
-                    yazan == "admin" or urun_kaydi.kazanan_id in (None, siparis_musteri)
-                ):
-                    if urun_kaydi.kazanan_id is None and siparis_musteri > 0:
+                if urun_kaydi.silindi_mi:
+                    continue
+                # Stok yalnızca doğrudan vitrin alımında düşer; mezat kazanımı satış anında zaten düşmüştü.
+                vitrin_alimi = (
+                    urun_kaydi.id in vitrin_dusulecek_idler
+                    and (urun_kaydi.durum or "") not in ("Satıldı", "satildi")
+                )
+                if vitrin_alimi:
+                    stok_satis_sonrasi_dus(urun_kaydi)
+                # Stokta kalan çoklu ürünün "kazananı" vitrin alıcısı yapılmaz (mezat kazanımı sanılmasın).
+                vitrin_stok_kaldi = vitrin_alimi and (urun_kaydi.durum or "") not in ("Satıldı", "satildi")
+                if yazan == "admin" or urun_kaydi.kazanan_id in (None, siparis_musteri):
+                    if urun_kaydi.kazanan_id is None and siparis_musteri > 0 and not vitrin_stok_kaldi:
                         urun_kaydi.kazanan_id = siparis_musteri
-                    if not urun_kaydi.kazanan_adi or urun_kaydi.kazanan_adi == "Yok":
+                    if (not urun_kaydi.kazanan_adi or urun_kaydi.kazanan_adi == "Yok") and not vitrin_stok_kaldi:
                         urun_kaydi.kazanan_adi = ad
                     if (urun_kaydi.siparis_durumu or "Odeme_Bekliyor") in ("", "Odeme_Bekliyor"):
                         urun_kaydi.siparis_durumu = "Havale_Bekleniyor"
-                    if urun_kaydi.id in vitrin_dusulecek_idler and (urun_kaydi.durum or "") not in ("Satıldı", "satildi"):
-                        stok_satis_sonrasi_dus(urun_kaydi)
             if siparis_musteri > 0:
                 SepetItem.query.filter(
                     SepetItem.musteri_id == siparis_musteri,
