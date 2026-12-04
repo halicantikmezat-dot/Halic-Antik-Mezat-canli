@@ -695,6 +695,7 @@
         <textarea id="p_adres" rows="3" placeholder="Kargo Adresi"></textarea>
         <button class="btn-bid btn-profil-guncelle" style="width:100%;" onclick="profilGuncelle()">Profil Güncelle</button>
         <button class="btn-bid btn-hesap-sifirla" style="width:100%;" onclick="hesabiTamamenSil()">Hesabı Sıfırla</button>
+        {% include 'sosyal_uyelik_profil_parcasi.html' %}
         <button class="btn-bid btn-kapat" style="width:100%;" onclick="closeModal('profileModal')">Kapat</button>
     </div>
 </div>
@@ -831,5 +832,7 @@
 </div>
 <script src="/static/fanus_yarisi.js?v={{ static_v or '20261203' }}"></script>
 <script src="/static/js/index/05_pwa_ve_tema.js?v={{ static_v or '20261203' }}"></script>
+{% include 'sosyal_uyelik_kayit_ekrani.html' %}
+<script src="/static/js/sosyal_uyelik_kilidi.js?v={{ static_v or '20261204' }}"></script>
 </body>
 </html>

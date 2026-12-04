@@ -520,8 +520,17 @@ def _aktif_sayac_odasi():
     return urunlu or D.SABIT_CANLI_DUKKAN
 
 
-def _pey_yaz(dukkan, oda, urun, platform, kullanici, tutar, urun_id):
+def _pey_yaz(dukkan, oda, urun, platform, kullanici, tutar, urun_id, uye_id=None, uye_ad=None):
     etiket = (D.kisa_rozet(platform) + " " + str(kullanici or "")).strip()[:100]
+    kazanan_kim = None
+    if uye_id:
+        try:
+            kazanan_kim = int(uye_id)
+        except (TypeError, ValueError):
+            kazanan_kim = None
+        aday = str(uye_ad or "").strip()
+        if kazanan_kim and aday:
+            etiket = aday[:100]
     with D.oda_kilitleri[dukkan]:
         if oda.get("aktif_urun_id") != urun_id:
             return {"uygulandi": False, "neden": "Sahne değişti."}
@@ -531,19 +540,19 @@ def _pey_yaz(dukkan, oda, urun, platform, kullanici, tutar, urun_id):
             return {"uygulandi": False, "neden": uyari or "Teklif mevcut fiyata uymuyor."}
         oda["durum"]["pey"] = tutar
         oda["durum"]["kazanan"] = etiket
-        oda["durum"]["kazanan_id"] = None
+        oda["durum"]["kazanan_id"] = kazanan_kim
         urun_adi = getattr(urun, "urun_adi", "") if urun is not None else ""
         if urun is not None and D.db is not None:
             urun.guncel_fiyat = tutar
             urun.kazanan_adi = etiket
-            urun.kazanan_id = None
+            urun.kazanan_id = kazanan_kim
             D.db.session.add(urun)
             if D.teklif_model is not None:
                 D.db.session.add(
                     D.teklif_model(
                         dukkan_kodu=dukkan,
                         urun_id=urun.id,
-                        musteri_id=None,
+                        musteri_id=kazanan_kim,
                         musteri_adi=etiket,
                         tutar=tutar,
                     )
@@ -552,7 +561,7 @@ def _pey_yaz(dukkan, oda, urun, platform, kullanici, tutar, urun_id):
         if oda.get("mevat_asama") == "karar":
             oda["karar_pey_geldi"] = True
         elif D.gizli_esik is not None and D.erken_sat is not None and D.gizli_esik(oda, tutar):
-            D.erken_sat(dukkan, oda, urun, etiket, None, tutar, kullanici)
+            D.erken_sat(dukkan, oda, urun, etiket, kazanan_kim, tutar, kullanici)
             return {"uygulandi": True, "neden": ""}
         if D.pey_duyur is not None:
             D.pey_duyur(
@@ -561,7 +570,7 @@ def _pey_yaz(dukkan, oda, urun, platform, kullanici, tutar, urun_id):
                     "urun_id": urun_id,
                     "pey": tutar,
                     "kazanan": etiket,
-                    "kazanan_id": None,
+                    "kazanan_id": kazanan_kim,
                     "platform": platform,
                     "ad": kullanici,
                 },
@@ -616,7 +625,7 @@ def _pey_yaz(dukkan, oda, urun, platform, kullanici, tutar, urun_id):
     return {"uygulandi": True, "neden": ""}
 
 
-def _pey_karsilastir_ve_uygula(dukkan, platform, kullanici, tutar):
+def _pey_karsilastir_ve_uygula(dukkan, platform, kullanici, tutar, uye_id=None, uye_ad=None):
     if D.odalar is None or D.pey_kabul is None or D.oda_kilitleri is None:
         return {"uygulandi": False, "neden": "Pey kapısı bağlı değil."}
     oda = D.odalar.get(dukkan) or {}
@@ -624,7 +633,7 @@ def _pey_karsilastir_ve_uygula(dukkan, platform, kullanici, tutar):
     if not urun_id:
         return {"uygulandi": False, "neden": "Sahnede ürün yok."}
     if D.app is None or D.db is None or D.urun_model is None:
-        return _pey_yaz(dukkan, oda, None, platform, kullanici, tutar, urun_id)
+        return _pey_yaz(dukkan, oda, None, platform, kullanici, tutar, urun_id, uye_id=uye_id, uye_ad=uye_ad)
     with D.app.app_context():
         try:
             urun = D.db.session.get(D.urun_model, urun_id)
@@ -632,7 +641,7 @@ def _pey_karsilastir_ve_uygula(dukkan, platform, kullanici, tutar):
             olur, uyari = D.pey_kabul(oda, urun, tutar, mevcut)
             if not olur:
                 return {"uygulandi": False, "neden": uyari or "Teklif mevcut fiyata uymuyor."}
-            return _pey_yaz(dukkan, oda, urun, platform, kullanici, tutar, urun_id)
+            return _pey_yaz(dukkan, oda, urun, platform, kullanici, tutar, urun_id, uye_id=uye_id, uye_ad=uye_ad)
         except Exception as hata:
             print(f"[CANLI YAYIN] pey kapisi: {hata}", flush=True)
             try:
@@ -670,13 +679,43 @@ def havuz_yorumu_isle(dukkan, platform, kullanici, mesaj, yerel_kopru=False, hed
         return {"success": True, "tip": "mukerrer", "pey": False, "dukkan": kod, "mesaj": "Mükerrer yorum yutuldu."}
     if not _yorum_hizi_uygun(platform_adi, ad):
         return {"success": False, "kod": 429, "mesaj": "Yorumlar çok hızlı geliyor."}
+    karar = None
+    try:
+        from moduller.sosyal_uyelik_kilidi.kapi import havuz_karari
+
+        karar = havuz_karari(platform_adi, ad, metin, kod)
+    except Exception as hata:
+        print(f"[SOSYAL UYELIK] kapi atlandi: {hata}", flush=True)
+        karar = None
+    dur = karar.get("dur") if isinstance(karar, dict) else "eski"
+    if dur in ("sessiz", "baglandi"):
+        return {"success": True, "tip": "yorum", "pey": False, "dukkan": kod, "mesaj": ""}
+    if dur == "hemen_al":
+        oldu = False
+        try:
+            from moduller.sosyal_uyelik_kilidi.kapi import hemen_al_ilet
+
+            yanit = hemen_al_ilet(platform_adi, ad)
+            govde = yanit.get_json(silent=True) if hasattr(yanit, "get_json") else None
+            oldu = bool(isinstance(govde, dict) and govde.get("fiyat"))
+        except Exception as hata:
+            print(f"[SOSYAL UYELIK] hemen al atlandi: {hata}", flush=True)
+        return {
+            "success": True,
+            "tip": "pey" if oldu else "yorum",
+            "pey": oldu,
+            "dukkan": kod,
+            "mesaj": "",
+        }
+    uye_id = karar.get("uye_id") if dur == "pey" else None
+    uye_ad = karar.get("ad") if dur == "pey" else None
     _yorum_yayinla(kod, platform_adi, ad, metin)
     _kalp_yayinla(kod, platform_adi)
     tutar = yorumdan_pey_coz(metin, D.tutar_coz)
     if not tutar or tutar <= 0:
         M._olcum_artir(False)
         return {"success": True, "tip": "yorum", "pey": False, "dukkan": kod}
-    pey = _pey_karsilastir_ve_uygula(kod, platform_adi, ad, float(tutar))
+    pey = _pey_karsilastir_ve_uygula(kod, platform_adi, ad, float(tutar), uye_id=uye_id, uye_ad=uye_ad)
     uygulandi = bool(pey.get("uygulandi"))
     M._olcum_artir(uygulandi)
     return {

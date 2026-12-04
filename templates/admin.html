@@ -69,6 +69,7 @@
             <input type="text" id="cyBaslik" placeholder="Yayın başlığı" maxlength="180">
             <input type="url" id="cyUrl" placeholder="Yayın linki (https://...)">
             <button type="button" id="cyAnahtar" class="btn btn-red" onclick="canliYayinAnahtar()">Diğer - Her Şey Canlı Yayın Başlat</button>
+            {% include 'admin_sosyal_uyelik_salter.html' %}
             <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px;">
                 <input type="text" id="cyYoutube" placeholder="YouTube linki veya video ID">
                 <input type="text" id="cyInstagram" placeholder="Instagram kullanıcı adı veya yayın URL">
@@ -178,6 +179,7 @@
                 </div>
             </details>
             <div id="canliYayinNot" style="font-size:12px; color:#86efac; min-height:16px;"></div>
+            {% include 'admin_sosyal_uyelik_kilidi.html' %}
         </div>
     </details>
     <div id="yeniUrunlerPanel" class="card" hidden>
@@ -1127,5 +1129,6 @@ window.__ADMIN_CONFIG__ = {
 <script src="/static/js/admin/01_admin_cekirdek_ve_dukkanlar.js?v={{ static_v or '20261203' }}"></script>
 <script src="/static/js/admin/02_reji_ve_yayin_havuzu.js?v={{ static_v or '20261203' }}"></script>
 <script src="/static/js/admin/03_urun_xml_ve_lojistik.js?v={{ static_v or '20261203' }}"></script>
+<script src="/static/js/admin/sosyal_uyelik_kilidi.js?v={{ static_v or '20261204' }}"></script>
 </body>
 </html>

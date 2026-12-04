@@ -605,6 +605,32 @@ def api_tiktok_web_chat():
     kullanici = veri.get("username") or veri.get("user") or veri.get("kullanici") or ""
     mesaj = veri.get("message") or veri.get("mesaj") or veri.get("comment") or ""
     try:
+        from moduller.sosyal_uyelik_kilidi.kapi import havuz_karari, hemen_al_ilet
+
+        hedef = _aktif_yayin_dukkani(veri.get("dukkan")) or ""
+        karar = havuz_karari(platform, kullanici, mesaj, hedef)
+    except Exception as hata:
+        print(f"[SOSYAL UYELIK] tiktok kapisi atlandi: {hata}", flush=True)
+        karar = None
+    dur = karar.get("dur") if isinstance(karar, dict) else "eski"
+    if dur in ("sessiz", "baglandi"):
+        return jsonify({"success": True, "tip": "yorum", "pey": False, "mesaj": ""})
+    if dur == "hemen_al":
+        try:
+            hemen_al_ilet(platform, kullanici)
+        except Exception as hata:
+            print(f"[SOSYAL UYELIK] tiktok hemen al atlandi: {hata}", flush=True)
+        return jsonify({"success": True, "tip": "pey", "pey": True})
+    if dur == "pey":
+        try:
+            from moduller.sosyal_havuz.canli_durum_ve_pey import havuz_yorumu_isle
+
+            sonuc = havuz_yorumu_isle("", platform, kullanici, mesaj)
+            govde = {anahtar: deger for anahtar, deger in sonuc.items() if anahtar != "kod"}
+            return jsonify(govde), (200 if sonuc.get("success") else int(sonuc.get("kod") or 400))
+        except Exception as hata:
+            print(f"[SOSYAL UYELIK] tiktok pey atlandi: {hata}", flush=True)
+    try:
         from moduller.sosyal_havuz.canli_durum_ve_pey import mukerrer_kapisi
 
         if mukerrer_kapisi(platform, kullanici, mesaj):
@@ -627,10 +653,27 @@ def api_hemen_al_tetikle():
     platform = str(veri.get("platform") or "TikTok")[:40]
     kullanici = str(veri.get("username") or veri.get("user") or "Misafir").strip()[:80] or "Misafir"
     dukkan = _aktif_yayin_dukkani(veri.get("dukkan"))
+    etiket_ad = f"[{platform}] {kullanici}"
+    kazanan_kim = None
+    try:
+        from moduller.sosyal_uyelik_kilidi.kapi import satis_karari
+
+        karar = satis_karari(platform, kullanici, dukkan or "")
+    except Exception as hata:
+        print(f"[SOSYAL UYELIK] satis kapisi atlandi: {hata}", flush=True)
+        karar = None
+    if isinstance(karar, dict) and karar.get("dur") == "sessiz":
+        return jsonify({"success": True, "pey": False})
+    if isinstance(karar, dict) and karar.get("uye_id"):
+        try:
+            kazanan_kim = int(karar["uye_id"])
+        except (TypeError, ValueError):
+            kazanan_kim = None
+        if karar.get("ad"):
+            etiket_ad = str(karar["ad"]).strip()[:100]
     if not dukkan:
         return jsonify({"success": False, "mesaj": "Aktif sahne yok."}), 409
     oda = odalar[dukkan]
-    etiket_ad = f"[{platform}] {kullanici}"
     with oda_kilitleri[dukkan]:
         urun_id = oda.get("aktif_urun_id")
         urun = db.session.get(Urun, urun_id) if urun_id else None
@@ -645,7 +688,7 @@ def api_hemen_al_tetikle():
         else:
             fiyat = round(mevcut_pey + max(100.0, round(mevcut_pey * 0.10)))
         yazildi, alan, taze = _satisi_tamamla(
-            dukkan, urun, etiket_ad, None, fiyat, tur=_satis_turu(oda),
+            dukkan, urun, etiket_ad, kazanan_kim, fiyat, tur=_satis_turu(oda),
         )
         if not yazildi:
             return jsonify({"success": False, "mesaj": "Bu ürün bu turda zaten satıldı."}), 409
@@ -657,15 +700,15 @@ def api_hemen_al_tetikle():
         _satis_kapanisini_isaretle(dukkan, oda)
         oda["durum"]["sure_bitis"] = 0
         oda["durum"]["kazanan"] = etiket_ad
-        oda["durum"]["kazanan_id"] = None
+        oda["durum"]["kazanan_id"] = kazanan_kim
         oda["durum"]["pey"] = fiyat
         biten_id = alan.get("urun_id") or urun_id
         oda["aktif_urun_id"] = None
         _son_satisi_yaz(oda, etiket_ad, fiyat, biten_id)
-        _havuz_kaynagini_dusur(taze, etiket_ad, None, fiyat)
-        urunu_kazanana_sepete_ekle(alan.get("urun_id"), etiket_ad, None)
+        _havuz_kaynagini_dusur(taze, etiket_ad, kazanan_kim, fiyat)
+        urunu_kazanana_sepete_ekle(alan.get("urun_id"), etiket_ad, kazanan_kim)
         _diger_canli_satis_kaydet(
-            dukkan, taze, etiket_ad, None, fiyat,
+            dukkan, taze, etiket_ad, kazanan_kim, fiyat,
             urun_adi=alan.get("baslik"), lot_no=alan.get("lot_no"), platform=platform,
         )
     _kopru_paket = {
@@ -677,7 +720,7 @@ def api_hemen_al_tetikle():
         "mesaj": "Hemen al tamamlandı.",
     }
     _kopru_paket.update(_satis_olay_alanlari(
-        None, etiket_ad, None, fiyat, urun_adi=alan.get("baslik"), lot_no=alan.get("lot_no"),
+        None, etiket_ad, kazanan_kim, fiyat, urun_adi=alan.get("baslik"), lot_no=alan.get("lot_no"),
     ))
     _iki_odayi("sayac_bitti", _kopru_paket, dukkan)
     socketio.emit(

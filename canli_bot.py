@@ -246,6 +246,34 @@ def guvenli_arkaplan_post(url, json_data, timeout_sure=1.2):
             pass
     threading.Thread(target=_post, daemon=True).start()
 
+
+def _sosyal_pey_izinli(platform, user, metin, dukkan=""):
+    """Özel Oda dışında spiker eski akışta kalır. Diğer dükkanlara sorgu gitmez."""
+    if str(dukkan or "").strip().lower() != "diger":
+        return True
+    kucuk = str(metin or "").casefold()
+    alim = any(parca in kucuk for parca in ("hemen al", "hemenal", "aldım", "aldim", "aldık", "aldik", "benim"))
+    if not alim and not re.search(r"\d{2,}", kucuk):
+        return True
+    try:
+        yol = os.path.join(os.path.dirname(os.path.abspath(__file__)), "instance", "sosyal_uyelik_kilidi.flag")
+        if os.path.exists(yol):
+            with open(yol, "r", encoding="utf-8") as dosya:
+                if dosya.read().strip() in ("0", "false", "hayir", "kapali"):
+                    return True
+    except Exception:
+        return True
+    try:
+        yanit = requests.post(
+            WEB_SERVER_URL + "/api/sosyal-uyelik/yorum-izni",
+            json={"platform": platform, "kullanici": user, "mesaj": metin, "dukkan": dukkan},
+            timeout=0.25,
+        )
+        veri = yanit.json()
+        return veri.get("dur") not in ("sessiz", "baglandi")
+    except Exception:
+        return True
+
 # =====================================================================
 # 2. MÜZİK SES KONTROLÜ (DUCKING)
 # =====================================================================
@@ -583,6 +611,10 @@ def ortak_chat_yoneticisi():
         if not sahnede_urun_var:
             if any(s in temiz_kucuk for s in ["selam", "merhaba", "sa", "iyi akşamlar"]):
                 konus(f"Aleyküm selam {user}, hoş geldiniz. Sahnede ürün yok, yeni lot hazırlanıyor.", False)
+            chat_queue.task_done()
+            continue
+
+        if not _sosyal_pey_izinli(platform, user, temiz_yorum, hedef_kod):
             chat_queue.task_done()
             continue
 

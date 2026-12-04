@@ -27,6 +27,12 @@ from moduller import sosyal_havuz, web_panel, xml_ve_botlar, yayin_koprusu
 web_panel.web_panel_bagla()
 yayin_koprusu.yayin_koprusu_bagla()
 sosyal_havuz.sosyal_havuz_bagla(app, admin_required, socketio=socketio)
+try:
+    from moduller.sosyal_uyelik_kilidi import bagla as sosyal_uyelik_kilidi_bagla
+
+    sosyal_uyelik_kilidi_bagla(app)
+except Exception as _uyelik_hata:
+    print(f"[BOOT] sosyal uyelik kilidi atlandi: {_uyelik_hata}", flush=True)
 xml_ve_botlar.bot_yardimci.katalog_havuzunu_bagla()
 
 try:
