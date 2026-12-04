@@ -648,6 +648,36 @@ def durum_getir():
             if u.id in satis_anlari and satis_anlari[u.id] is not None:
                 gruplanmis_dosyalar[grup_anahtari].setdefault("_anlar", []).append(satis_anlari[u.id])
             gruplanmis_dosyalar[grup_anahtari]["toplam_tutar"] += satiss_fiyati
+        try:
+            from moduller.web_panel.coklu_stok_satislari import coklu_stok_satislari
+
+            with db.session.begin_nested():
+                coklu_kalemler = coklu_stok_satislari(satilan_urunler)
+        except Exception as hata:
+            coklu_kalemler = []
+            print(f"[DURUM_GETIR] coklu stok satislari okunamadi: {hata}", flush=True)
+        for kalem in coklu_kalemler:
+            kisi = kalem["kullanici"]
+            u = kalem["urun"]
+            grup_anahtari = str(kisi.id)
+            if grup_anahtari not in gruplanmis_dosyalar:
+                kullanici_tel_map.setdefault(kisi.id, kisi.telefon or "-")
+                kullanici_adres_map.setdefault(kisi.id, kisi.adres or "")
+                gruplanmis_dosyalar[grup_anahtari] = {
+                    "musteri_id": kisi.id, "musteri_adi": kisi.ad_soyad or "İsimsiz",
+                    "telefon": kisi.telefon or "-", "urunler": [], "toplam_tutar": 0.0,
+                }
+            gruplanmis_dosyalar[grup_anahtari]["urunler"].append({
+                "urun_id": u.id, "lot": u.lot_no, "dukkan": u.dukkan_kodu or "gumus",
+                "urun_adi": u.urun_adi, "musteri_adi": kisi.ad_soyad or "", "fiyat": float(kalem["fiyat"]),
+                "kargo_firmasi": u.kargo_firmasi or "", "kargo_takip_no": u.kargo_takip_no or "",
+                "kargo_barkod_url": getattr(u, "kargo_barkod_url", None) or "",
+                "coklu_stok": True, "satis_kayit_id": kalem.get("kayit_id"),
+            })
+            if kalem.get("an") is not None:
+                gruplanmis_dosyalar[grup_anahtari].setdefault("_anlar", []).append(kalem["an"])
+            gruplanmis_dosyalar[grup_anahtari]["toplam_tutar"] += float(kalem["fiyat"])
+        toplam_ciro = round(sum(float(g.get("toplam_tutar") or 0) for g in gruplanmis_dosyalar.values()), 2)
         on_teklif_listesi = OnTeklif.query.filter_by(dukkan_kodu=dukkan).order_by(OnTeklif.id.desc()).limit(40).all()
         on_teklif_urun_idler = [ot.urun_id for ot in on_teklif_listesi]
         ilgili_urunler = {u.id: u for u in Urun.query.filter(Urun.id.in_(on_teklif_urun_idler)).all()} if on_teklif_urun_idler else {}
@@ -689,7 +719,7 @@ def durum_getir():
             "pey": oda["durum"]["pey"], "kazanan": oda["durum"]["kazanan"], "kazanan_id": oda["durum"].get("kazanan_id"),
             "aktif_urun": aktif_urun, "urunler": urunler, "musteriler": musteriler,
             "satilan_urunler": satilan_hafif,
-            "gruplanmis_dosyalar": dosya_listesi, "on_teklifler": on_teklifler, "muzik_listesi": muzikler,
+            "gruplanmis_dosyalar": dosya_listesi, "toplam_ciro": toplam_ciro, "on_teklifler": on_teklifler, "muzik_listesi": muzikler,
             "otonom_aktif": dukkan_otonom_mu(dukkan), "canli": dukkan_canli_mi(dukkan),
             "otonom_hata": (dukkan_kalici_durum.oku(dukkan).get("son_hata") or "") if dukkan_kalici_durum is not None else "",
         })
@@ -1160,6 +1190,19 @@ def musteri_dosya_sil():
         if not hedef_kullanici and ham_ad:
             hedef_kullanici = _tr_kullanici_bul(ham_ad)
         if hedef_kullanici:
+            try:
+                from moduller.web_panel.coklu_stok_satislari import coklu_stok_geri_al, coklu_stok_satislari
+
+                satilan_haric = (
+                    Urun.query.filter(or_(Urun.durum == "Satıldı", Urun.durum == "satildi"), Urun.silindi_mi.is_(False))
+                    .order_by(Urun.id.desc()).limit(200).all()
+                )
+                # Çoklu stoklu satışlar sepet silinmeden önce stoğa iade edilir.
+                coklu_stok_geri_al(
+                    [k for k in coklu_stok_satislari(satilan_haric) if k["kullanici"].id == hedef_kullanici.id]
+                )
+            except Exception as hata:
+                print(f"[ADMIN] coklu stok iadesi atlandi: {hata}", flush=True)
             SepetItem.query.filter_by(musteri_id=hedef_kullanici.id).delete()
             satilanlar = Urun.query.filter(or_(Urun.durum == "Satıldı", Urun.durum == "satildi"), Urun.silindi_mi.is_(False), Urun.kazanan_id == hedef_kullanici.id).all()
             for u in satilanlar:
