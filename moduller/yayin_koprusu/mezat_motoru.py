@@ -96,6 +96,315 @@ _KUMBARA_CAPRAZ_SIRA = 9000000
 _KUMBARA_CAPRAZ_YUKLENDI = False
 _KUMBARA_CAPRAZ_TAVAN = 500
 
+_SATIS_KAPI_KILIT = threading.Lock()
+_SATIS_TUR_KAYIT = {}
+_SATIS_MUSTERI_KAYIT = {}
+_SATIS_DEFTERI = []
+_SATIS_TUR_OMUR_SN = 600.0
+_SATIS_MUSTERI_PENCERE_SN = 10.0
+_SATIS_REDIS_LUA = """
+if redis.call('EXISTS', KEYS[1]) == 1 then return 0 end
+if ARGV[1] == '1' and redis.call('EXISTS', KEYS[2]) == 1 then return 0 end
+redis.call('SET', KEYS[1], '1', 'EX', 600)
+if ARGV[1] == '1' then redis.call('SET', KEYS[2], '1', 'EX', 10) end
+return 1
+"""
+
+
+def _urun_duz_alanlar(urun):
+    """commit() öncesi ORM alanlarını düz int/str değerlerine kopyalar."""
+    bos = {
+        "urun_id": None,
+        "lot_no": "",
+        "baslik": "",
+        "guncel_fiyat": 0.0,
+        "stok_adedi": 0,
+        "kazanan_id": None,
+        "kazanan_ad": "",
+        "dukkan": "",
+    }
+    if urun is None:
+        return bos
+
+    def _metin(deger):
+        return "" if deger is None else str(deger)
+
+    def _sayi(deger):
+        try:
+            return float(deger or 0)
+        except (TypeError, ValueError):
+            return 0.0
+
+    def _tam(deger):
+        try:
+            if deger in (None, ""):
+                return 0
+            return int(deger)
+        except (TypeError, ValueError):
+            return 0
+
+    kazanan_id = getattr(urun, "kazanan_id", None)
+    if kazanan_id in ("", "None"):
+        kazanan_id = None
+    lot = getattr(urun, "lot_no", "")
+    if lot is None:
+        lot = ""
+    urun_id = _tam(getattr(urun, "id", None))
+    return {
+        "urun_id": urun_id or None,
+        "lot_no": lot,
+        "baslik": _metin(getattr(urun, "urun_adi", "") or getattr(urun, "baslik", "")),
+        "guncel_fiyat": _sayi(getattr(urun, "guncel_fiyat", 0)),
+        "stok_adedi": _tam(getattr(urun, "stok_adedi", 0)),
+        "kazanan_id": kazanan_id,
+        "kazanan_ad": _metin(getattr(urun, "kazanan_adi", "") or getattr(urun, "kazanan_ad", "")),
+        "dukkan": _metin(getattr(urun, "dukkan_kodu", "") or getattr(urun, "dukkan", "")),
+    }
+
+
+def _eskimis_urunu_tazele(urun, urun_id):
+    """Ayrılmış Urun yerine oturuma bağlı taze satırı döndürür."""
+    if not urun_id:
+        return urun
+    try:
+        from sqlalchemy import inspect as sa_inspect
+        from sqlalchemy.orm.exc import DetachedInstanceError
+    except Exception:
+        return urun
+    try:
+        if urun is None:
+            return db.session.get(Urun, int(urun_id))
+        bilgi = sa_inspect(urun)
+        if bool(getattr(bilgi, "detached", False)) or getattr(bilgi, "session", None) is None:
+            return db.session.get(Urun, int(urun_id))
+        return urun
+    except DetachedInstanceError:
+        return db.session.get(Urun, int(urun_id))
+    except Exception:
+        return urun
+
+
+def _commit_sonrasi_taze_urun(urun_id):
+    if not urun_id:
+        return None
+    try:
+        return db.session.get(Urun, int(urun_id))
+    except Exception:
+        return None
+
+
+def _satis_turu(oda, gorev_id=None):
+    if oda is not None and oda.get("satis_tur") not in (None, ""):
+        try:
+            return int(oda.get("satis_tur"))
+        except (TypeError, ValueError):
+            pass
+    if gorev_id not in (None, ""):
+        try:
+            return int(gorev_id)
+        except (TypeError, ValueError):
+            return 0
+    if oda is not None:
+        try:
+            return int(oda.get("sayac_gorev_id") or 0)
+        except (TypeError, ValueError):
+            return 0
+    return 0
+
+
+def _satis_musteri_parcasi(kazanan_id, kazanan_ad):
+    if kazanan_id not in (None, "", "None"):
+        try:
+            return "id-%d" % int(kazanan_id)
+        except (TypeError, ValueError):
+            return "id-%s" % re.sub(r"\s+", "-", str(kazanan_id))[:40]
+    ad = str(kazanan_ad or "").strip().casefold()
+    if not ad or ad in ("yok", "kimse", "none", "-"):
+        return ""
+    return "ad-%s" % re.sub(r"[^a-z0-9çğıöşü]+", "-", ad)[:60]
+
+
+def _satis_redis():
+    try:
+        from moduller.redis_havuzu import redis_istemci_al
+
+        return redis_istemci_al()
+    except Exception:
+        return None
+
+
+def _satis_redis_kapi(tur_anahtar, musteri_anahtar):
+    r = _satis_redis()
+    if r is None:
+        return None
+    aktif = "1" if musteri_anahtar else "0"
+    try:
+        return int(r.eval(_SATIS_REDIS_LUA, 2, tur_anahtar, musteri_anahtar or "yok", aktif))
+    except Exception as hata:
+        try:
+            if musteri_anahtar and r.exists(musteri_anahtar):
+                return 0
+            if not r.set(tur_anahtar, "1", nx=True, ex=int(_SATIS_TUR_OMUR_SN)):
+                return 0
+            if musteri_anahtar and not r.set(musteri_anahtar, "1", nx=True, ex=int(_SATIS_MUSTERI_PENCERE_SN)):
+                try:
+                    r.delete(tur_anahtar)
+                except Exception:
+                    pass
+                return 0
+            return 1
+        except Exception:
+            print(f"[SATIS] redis kilit atlandi: {hata}", flush=True)
+            return None
+
+
+def _satis_redis_birak(tur_anahtar, musteri_anahtar):
+    r = _satis_redis()
+    if r is None:
+        return
+    try:
+        r.delete(tur_anahtar)
+        if musteri_anahtar:
+            r.delete(musteri_anahtar)
+    except Exception:
+        pass
+
+
+def _satis_kapi_anahtarlari(dukkan, urun_id, tur, kazanan_id, kazanan_ad):
+    dukkan = str(dukkan or "").strip() or "gumus"
+    urun_id = int(urun_id)
+    tur = int(tur or 0)
+    musteri = _satis_musteri_parcasi(kazanan_id, kazanan_ad)
+    tur_anahtar = (dukkan, urun_id, tur)
+    musteri_anahtar = (urun_id, musteri) if musteri else None
+    redis_tur = "mezat:satis:tur:%s:%s:%s" % (dukkan, urun_id, tur)
+    redis_musteri = "mezat:satis:musteri:%s:%s" % (urun_id, musteri) if musteri else ""
+    return tur_anahtar, musteri_anahtar, redis_tur, redis_musteri
+
+
+def _satis_kayitlarini_budama(simdi):
+    eski_tur = [k for k, an in _SATIS_TUR_KAYIT.items() if simdi - an > _SATIS_TUR_OMUR_SN]
+    for k in eski_tur:
+        _SATIS_TUR_KAYIT.pop(k, None)
+    eski_musteri = [k for k, an in _SATIS_MUSTERI_KAYIT.items() if simdi - an > _SATIS_MUSTERI_PENCERE_SN]
+    for k in eski_musteri:
+        _SATIS_MUSTERI_KAYIT.pop(k, None)
+
+
+def _satis_kapisini_gec(dukkan, urun_id, tur, kazanan_id=None, kazanan_ad=None):
+    """Aynı dükkan+ürün+tur veya 10 sn içinde aynı müşteriye aynı ürün için ikinci satışı reddeder."""
+    try:
+        urun_id = int(urun_id)
+    except (TypeError, ValueError):
+        return False
+    if urun_id <= 0:
+        return False
+    try:
+        tur_anahtar, musteri_anahtar, redis_tur, redis_musteri = _satis_kapi_anahtarlari(
+            dukkan, urun_id, tur, kazanan_id, kazanan_ad,
+        )
+    except (TypeError, ValueError):
+        return False
+    simdi = time.monotonic()
+    with _SATIS_KAPI_KILIT:
+        _satis_kayitlarini_budama(simdi)
+        if tur_anahtar in _SATIS_TUR_KAYIT:
+            return False
+        if musteri_anahtar is not None and musteri_anahtar in _SATIS_MUSTERI_KAYIT:
+            return False
+        redis_sonuc = _satis_redis_kapi(redis_tur, redis_musteri)
+        if redis_sonuc == 0:
+            return False
+        _SATIS_TUR_KAYIT[tur_anahtar] = simdi
+        if musteri_anahtar is not None:
+            _SATIS_MUSTERI_KAYIT[musteri_anahtar] = simdi
+        return True
+
+
+def _satis_kapisini_birak(dukkan, urun_id, tur, kazanan_id=None, kazanan_ad=None):
+    """Satış commit edilmeden düşerse tur kilidini geri verir."""
+    try:
+        tur_anahtar, musteri_anahtar, redis_tur, redis_musteri = _satis_kapi_anahtarlari(
+            dukkan, urun_id, tur, kazanan_id, kazanan_ad,
+        )
+    except (TypeError, ValueError):
+        return
+    with _SATIS_KAPI_KILIT:
+        _SATIS_TUR_KAYIT.pop(tur_anahtar, None)
+        if musteri_anahtar is not None:
+            _SATIS_MUSTERI_KAYIT.pop(musteri_anahtar, None)
+    _satis_redis_birak(redis_tur, redis_musteri)
+
+
+def _satis_defterine_yaz(kayit):
+    with _SATIS_KAPI_KILIT:
+        _SATIS_DEFTERI.append(dict(kayit))
+        if len(_SATIS_DEFTERI) > 200:
+            del _SATIS_DEFTERI[: len(_SATIS_DEFTERI) - 200]
+
+
+def _satisi_tamamla(dukkan, urun, kazanan_adi, kazanan_id, fiyat, tur=0, teklif=None):
+    """Tek turda tek satış yazar. Mükerrer çağrı hiçbir kayıt bırakmaz.
+
+    Dönüş: (yazildi, duz_alanlar, taze_urun).
+    commit() sonrası ayrılmış Urun alanlarına dokunulmaz.
+    """
+    alan = _urun_duz_alanlar(urun)
+    urun_id = alan["urun_id"]
+    try:
+        tur = int(tur or 0)
+    except (TypeError, ValueError):
+        tur = 0
+    try:
+        tutar = float(fiyat or 0)
+    except (TypeError, ValueError):
+        tutar = 0.0
+    dukkan_adi = str(dukkan or alan["dukkan"] or "").strip() or "gumus"
+    if not _satis_kapisini_gec(dukkan_adi, urun_id, tur, kazanan_id, kazanan_adi):
+        print(
+            f"[SATIS] mukerrer reddedildi dukkan={dukkan_adi} urun={urun_id} tur={tur}",
+            flush=True,
+        )
+        return False, alan, None
+    try:
+        _satisi_kesinlestir(urun, kazanan_adi, kazanan_id, tutar)
+        if urun_id:
+            OnTeklif.query.filter_by(urun_id=int(urun_id)).delete(synchronize_session=False)
+        if teklif is not None:
+            db.session.add(teklif)
+        if urun is not None:
+            db.session.add(urun)
+        db.session.commit()
+    except Exception:
+        _satis_kapisini_birak(dukkan_adi, urun_id, tur, kazanan_id, kazanan_adi)
+        try:
+            db.session.rollback()
+        except Exception:
+            pass
+        raise
+    taze = _commit_sonrasi_taze_urun(urun_id)
+    if taze is not None:
+        try:
+            alan = _urun_duz_alanlar(taze)
+        except Exception:
+            pass
+    alan["guncel_fiyat"] = tutar
+    alan["kazanan_id"] = kazanan_id
+    alan["kazanan_ad"] = str(kazanan_adi or "").strip()
+    alan["dukkan"] = dukkan_adi
+    _satis_defterine_yaz({
+        "urun_id": urun_id,
+        "lot_no": alan.get("lot_no"),
+        "baslik": alan.get("baslik") or "",
+        "guncel_fiyat": tutar,
+        "stok_adedi": alan.get("stok_adedi") or 0,
+        "kazanan_id": kazanan_id,
+        "kazanan_ad": alan["kazanan_ad"],
+        "dukkan": dukkan_adi,
+        "tur": tur,
+    })
+    return True, alan, taze
+
 
 def turkce_tutar_coz(metin):
     """Mesajın tamamı bir tutarsa rakama çevirir. 'yedi bin' -> 7000, '10 bin' -> 10000."""
@@ -450,6 +759,7 @@ def _pazarligi_hazirla(oda, urun):
     oda["durum"]["durum"] = "Sayim"
     oda["durum"]["sure_bitis"] = time.time() + 180
     oda["sayac_gorev_id"] += 1
+    oda["satis_tur"] = int(oda["sayac_gorev_id"])
     oda["sayac_aktif"] = True
     return oda["sayac_gorev_id"]
 
@@ -566,27 +876,32 @@ def _fiyati_acilisa_cek(
 
 def _satisi_kesinlestir(urun, kazanan_adi, kazanan_id, fiyat):
     if urun is None:
-        return
+        return None
+    alan = _urun_duz_alanlar(urun)
     try:
         tutar = float(fiyat or 0)
     except (TypeError, ValueError):
         tutar = 0.0
     ad = str(kazanan_adi or "").strip() or "Yok"
     an = datetime.now(timezone.utc)
+    urun_id = alan["urun_id"]
 
     urun.kazanan_adi = ad
     urun.kazanan_id = kazanan_id
     urun.guncel_fiyat = tutar
     stok_satis_sonrasi_dus(urun)
+    urun = _eskimis_urunu_tazele(urun, urun_id)
+    if urun is None:
+        return alan
     try:
         kalan_stok = int(getattr(urun, "stok_adedi", 0) or 0)
     except (TypeError, ValueError):
-        kalan_stok = 0
+        kalan_stok = int(alan["stok_adedi"] or 0)
     urun.durum = "Aktif" if kalan_stok > 0 else "Satıldı"
-    if "satis_tarihi" in _urun_kolon_adlari():
+    if urun_id and "satis_tarihi" in _urun_kolon_adlari():
         db.session.execute(
             text("UPDATE urun SET satis_tarihi = :an WHERE id = :id"),
-            {"an": an, "id": urun.id},
+            {"an": an, "id": int(urun_id)},
         )
     try:
         from tedarikci_havuzu import tedarikci_satis_senkronla
@@ -600,6 +915,7 @@ def _satisi_kesinlestir(urun, kazanan_adi, kazanan_id, fiyat):
         )
     except Exception as hata:
         print(f"[TEDARIKCI] satis kesinlestirme senkronu atlandi: {hata}", flush=True)
+    return alan
 
 
 def _satis_olay_alanlari(urun, kazanan_adi, kazanan_id, fiyat, urun_adi=None, lot_no=None):
@@ -738,6 +1054,15 @@ def _diger_canli_satis_kaydet(
 
 def _pazarlik_erken_sat(dukkan, oda, urun, etiket_ad, kullanici_id, tutar, konusma_adi):
     """Kilidi çağıran tutar. Gizli eşik hiçbir yayına konmaz."""
+    tur = _satis_turu(oda)
+    if urun is None:
+        return False
+    yazildi, alan, taze = _satisi_tamamla(
+        dukkan, urun, etiket_ad, kullanici_id, tutar, tur=tur,
+    )
+    if not yazildi:
+        return False
+    biten_id = alan.get("urun_id")
     oda["sayac_aktif"] = False
     oda["sayac_gorev_id"] += 1
     oda["sayac_kalan"] = 0
@@ -748,23 +1073,21 @@ def _pazarlik_erken_sat(dukkan, oda, urun, etiket_ad, kullanici_id, tutar, konus
     oda["durum"]["kazanan_id"] = kullanici_id
     oda["durum"]["pey"] = float(tutar)
     _satis_kapanisini_isaretle(dukkan, oda)
-    biten_id = oda.get("aktif_urun_id")
+    if oda.get("aktif_urun_id"):
+        biten_id = oda.get("aktif_urun_id")
     oda["aktif_urun_id"] = None
     _son_satisi_yaz(oda, etiket_ad, tutar, biten_id)
+    _havuz_kaynagini_dusur(taze, etiket_ad, kullanici_id, tutar)
+    urunu_kazanana_sepete_ekle(alan["urun_id"], etiket_ad, kullanici_id)
 
-    if urun is not None:
-        _satisi_kesinlestir(urun, etiket_ad, kullanici_id, tutar)
-        db.session.add(urun)
-        OnTeklif.query.filter_by(urun_id=urun.id).delete()
-        db.session.commit()
-        _havuz_kaynagini_dusur(urun, etiket_ad, kullanici_id, tutar)
-        urunu_kazanana_sepete_ekle(urun.id, etiket_ad, kullanici_id)
-
-    _diger_canli_satis_kaydet(dukkan, urun, etiket_ad, kullanici_id, tutar)
+    _diger_canli_satis_kaydet(
+        dukkan, taze, etiket_ad, kullanici_id, tutar,
+        urun_adi=alan.get("baslik"), lot_no=alan.get("lot_no"),
+    )
     _pey_duyur(
         dukkan,
         {
-            "urun_id": getattr(urun, "id", biten_id),
+            "urun_id": alan.get("urun_id") or biten_id,
             "pey": float(tutar),
             "kazanan": etiket_ad,
             "kazanan_id": kullanici_id,
@@ -777,13 +1100,17 @@ def _pazarlik_erken_sat(dukkan, oda, urun, etiket_ad, kullanici_id, tutar, konus
         "fiyat": float(tutar),
         "mesaj": "Tebrikler! Gizli pazarlık tabanı aşıldı, ürün sahibini buldu!",
     }
-    _erken_paket.update(_satis_olay_alanlari(urun, etiket_ad, kullanici_id, tutar))
+    _erken_paket.update(_satis_olay_alanlari(
+        None, etiket_ad, kullanici_id, tutar,
+        urun_adi=alan.get("baslik"), lot_no=alan.get("lot_no"),
+    ))
     _iki_odayi("urun_satildi_erken", _erken_paket, dukkan)
     bota_haber_ver("satis_bitti", {"dukkan": dukkan, "kazanan": etiket_ad, "fiyat": float(tutar)})
     ahmet_zaferi_seslendir(dukkan, konusma_adi or etiket_ad)
     _otonom_disi_satisi_bosalt(dukkan, oda)
     bota_haber_ver("ahmet_sifirla", {"dukkan": dukkan})
     _admin_satisi_duyur(dukkan, biten_id, etiket_ad, tutar, "esik")
+    return True
 
 
 def _sayac_saniye_dus(dukkan, oda, gorev_id, nesil):
@@ -1020,29 +1347,34 @@ def _gorunur_karar_sayaci(dukkan, gorev_id, giris="tanitim", yalniz_kapat=False)
                 satis_lot = urun.lot_no
                 satis_ad = urun.urun_adi or "Eser"
                 if pey_var_mi:
-                    _satisi_kesinlestir(
+                    yazildi, alan, taze = _satisi_tamamla(
+                        dukkan,
                         urun,
                         kapanis["kazanan"],
                         kapanis["kazanan_id"],
                         kapanis["pey"],
+                        tur=_satis_turu(oda, gorev_id),
                     )
-                    db.session.add(urun)
-                    OnTeklif.query.filter_by(urun_id=biten_urun_id).delete()
-                    db.session.commit()
+                    if not yazildi:
+                        return
+                    if alan.get("lot_no") not in (None, ""):
+                        satis_lot = alan.get("lot_no")
+                    if alan.get("baslik"):
+                        satis_ad = alan.get("baslik")
                     _havuz_kaynagini_dusur(
-                        urun,
+                        taze,
                         kapanis["kazanan"],
                         kapanis["kazanan_id"],
                         kapanis["pey"],
                     )
                     urunu_kazanana_sepete_ekle(
-                        biten_urun_id,
+                        alan.get("urun_id") or biten_urun_id,
                         kapanis["kazanan"],
                         kapanis["kazanan_id"],
                     )
                     _diger_canli_satis_kaydet(
                         dukkan,
-                        urun,
+                        taze,
                         kapanis["kazanan"],
                         kapanis["kazanan_id"],
                         kapanis["pey"],
@@ -1402,14 +1734,14 @@ def _otonom_secileni_yayinla(dukkan, secilen_urun, acilis_fiyati, kazanan, kazan
         secilen_urun.durum = "Aktif"
         secilen_urun.kazanan_adi = kazanan
         secilen_urun.kazanan_id = kazanan_id
-        db.session.add(secilen_urun)
-        db.session.commit()
         paket = secilen_urun.to_dict()
         lot_no = secilen_urun.lot_no
         baslik = secilen_urun.urun_adi
         hemen_al = secilen_urun.hemen_al_fiyati or 0
         tanitim = secilen_urun.tanitim_yazisi or ""
         urun_id = secilen_urun.id
+        db.session.add(secilen_urun)
+        db.session.commit()
     for idx_t, _takip in enumerate(UrunTakip.query.filter_by(urun_id=urun_id).all()):
         if idx_t and idx_t % 20 == 0:
             gevent_nefes_al()
@@ -1483,8 +1815,9 @@ def _otonomu_baslat(dukkan):
         secim = _otonom_siradaki_sec(dukkan, None)
         if secim is not None:
             secilen_urun, acilis_fiyati, kazanan, kazanan_id, _yeniden = secim
+            secilen_lot = getattr(secilen_urun, "lot_no", None)
             if _otonom_secileni_yayinla(dukkan, secilen_urun, acilis_fiyati, kazanan, kazanan_id):
-                lot = secilen_urun.lot_no
+                lot = secilen_lot
     _otonom_donguyu_garantile(dukkan)
     _otonom_durum_duyur(dukkan, True)
     return lot
@@ -1719,6 +2052,10 @@ def _dukkan_otonom_dongusu_ic(dukkan):
                             continue
                         oda.pop("otonom_bos_uyari", None)
                         secilen_urun, acilis_fiyati, kazanan, kazanan_id, yeniden_sahne = secim
+                        try:
+                            secilen_id = int(secilen_urun.id) if secilen_urun is not None else None
+                        except Exception:
+                            secilen_id = None
                         if yeniden_sahne and not _otonom_secileni_yayinla(
                             dukkan, secilen_urun, acilis_fiyati, kazanan, kazanan_id
                         ):
@@ -1726,11 +2063,14 @@ def _dukkan_otonom_dongusu_ic(dukkan):
                             socketio.sleep(0.5)
                             continue
                         gevent_nefes_al()
+                        if secilen_id:
+                            bagli_urun = db.session.get(Urun, secilen_id)
+                            if bagli_urun is not None:
+                                secilen_urun = bagli_urun
                         _otonom_secere_oku(dukkan, secilen_urun, acilis_fiyati)
-                        _oturumu_birak()
-                        gevent_nefes_al()
                         _otonom_sayaci_baslat(dukkan, secilen_urun)
-                        son_biten_id = secilen_urun.id
+                        son_biten_id = secilen_id
+                        _oturumu_birak()
 
                     son_lider_ts = time.monotonic()
                     while oda.get("otonom_aktif") and oda.get("aktif_urun_id") and oda.get("sayac_aktif"):
@@ -2490,6 +2830,10 @@ __all__ = [
     "_pey_kabul_mu",
     "_pazarligi_hazirla",
     "_fiyati_acilisa_cek",
+    "_urun_duz_alanlar",
+    "_satis_turu",
+    "_satis_kapisini_gec",
+    "_satisi_tamamla",
     "_satisi_kesinlestir",
     "_satis_olay_alanlari",
     "_kumbara_capraz_kaydet",

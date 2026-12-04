@@ -90,7 +90,8 @@ from moduller.yayin_koprusu.mezat_motoru import (
     _sahneyi_bosa_al,
     _satis_kapanisini_isaretle,
     _satis_olay_alanlari,
-    _satisi_kesinlestir,
+    _satis_turu,
+    _satisi_tamamla,
     _sayac_uzatma_nesli_artir,
     _serbest_pey_modu,
     _son_onbes_saniyeyi_yenile,
@@ -539,6 +540,10 @@ def chat_mesaj_gonder():
                 oda["durum"]["kazanan"] = etiket_ad
                 oda["durum"]["kazanan_id"] = kullanici_id
                 urun_adi = urun.urun_adi or ""
+                anons_acilis = _acilis_tabani(oda, urun)
+                anons_hemen = float(getattr(urun, "hemen_al_fiyati", 0) or 0)
+                anons_aciklama = getattr(urun, "tanitim_yazisi", "") or ""
+                pey_urun_id = int(urun.id)
                 urun.guncel_fiyat = teklif_tutari
                 urun.kazanan_adi = etiket_ad
                 urun.kazanan_id = kullanici_id
@@ -546,13 +551,16 @@ def chat_mesaj_gonder():
                 db.session.add(
                     Teklif(
                         dukkan_kodu=dukkan,
-                        urun_id=urun.id,
+                        urun_id=pey_urun_id,
                         musteri_id=kullanici_id,
                         musteri_adi=etiket_ad,
                         tutar=teklif_tutari,
                     )
                 )
                 db.session.commit()
+                taze = db.session.get(Urun, pey_urun_id)
+                if taze is not None:
+                    urun = taze
 
                 if oda.get("mevat_asama") == "karar":
                     oda["karar_pey_geldi"] = True
@@ -573,9 +581,6 @@ def chat_mesaj_gonder():
                     },
                 )
                 _son_onbes_saniyeyi_yenile(dukkan, oda)
-                anons_acilis = _acilis_tabani(oda, urun)
-                anons_hemen = float(getattr(urun, "hemen_al_fiyati", 0) or 0)
-                anons_aciklama = getattr(urun, "tanitim_yazisi", "") or ""
         except Exception as e:
             db.session.rollback()
             print(f"Pey işleme hatası: {e}", flush=True)
@@ -639,6 +644,11 @@ def api_hemen_al_tetikle():
             fiyat = statik
         else:
             fiyat = round(mevcut_pey + max(100.0, round(mevcut_pey * 0.10)))
+        yazildi, alan, taze = _satisi_tamamla(
+            dukkan, urun, etiket_ad, None, fiyat, tur=_satis_turu(oda),
+        )
+        if not yazildi:
+            return jsonify({"success": False, "mesaj": "Bu ürün bu turda zaten satıldı."}), 409
         oda["sayac_aktif"] = False
         oda["sayac_gorev_id"] += 1
         oda["sayac_kalan"] = 0
@@ -649,16 +659,15 @@ def api_hemen_al_tetikle():
         oda["durum"]["kazanan"] = etiket_ad
         oda["durum"]["kazanan_id"] = None
         oda["durum"]["pey"] = fiyat
-        biten_id = urun_id
+        biten_id = alan.get("urun_id") or urun_id
         oda["aktif_urun_id"] = None
         _son_satisi_yaz(oda, etiket_ad, fiyat, biten_id)
-        _satisi_kesinlestir(urun, etiket_ad, None, fiyat)
-        OnTeklif.query.filter_by(urun_id=urun.id).delete()
-        db.session.add(urun)
-        db.session.commit()
-        _havuz_kaynagini_dusur(urun, etiket_ad, None, fiyat)
-        urunu_kazanana_sepete_ekle(urun.id, etiket_ad, None)
-        _diger_canli_satis_kaydet(dukkan, urun, etiket_ad, None, fiyat, platform=platform)
+        _havuz_kaynagini_dusur(taze, etiket_ad, None, fiyat)
+        urunu_kazanana_sepete_ekle(alan.get("urun_id"), etiket_ad, None)
+        _diger_canli_satis_kaydet(
+            dukkan, taze, etiket_ad, None, fiyat,
+            urun_adi=alan.get("baslik"), lot_no=alan.get("lot_no"), platform=platform,
+        )
     _kopru_paket = {
         "dukkan": dukkan,
         "urun_id": biten_id,
@@ -667,7 +676,9 @@ def api_hemen_al_tetikle():
         "fiyat": fiyat,
         "mesaj": "Hemen al tamamlandı.",
     }
-    _kopru_paket.update(_satis_olay_alanlari(urun, etiket_ad, None, fiyat))
+    _kopru_paket.update(_satis_olay_alanlari(
+        None, etiket_ad, None, fiyat, urun_adi=alan.get("baslik"), lot_no=alan.get("lot_no"),
+    ))
     _iki_odayi("sayac_bitti", _kopru_paket, dukkan)
     socketio.emit(
         "yeni_canli_yorum",
@@ -682,11 +693,7 @@ def api_hemen_al_tetikle():
     )
     ahmet_usta_anons_yap(
         dukkan,
-        ahmet_satis_cumlesi(
-            getattr(urun, "lot_no", ""),
-            getattr(urun, "urun_adi", "") or "Eser",
-            kullanici,
-        ),
+        ahmet_satis_cumlesi(alan.get("lot_no"), alan.get("baslik") or "Eser", kullanici),
         tur="satis",
     )
     if not oda.get("otonom_aktif"):
@@ -957,31 +964,33 @@ def pey_ver():
                 else:
                     hemen_al_fiyat = round(mevcut_pey + max(100.0, round(mevcut_pey * 0.10)))
 
-                urun.durum = "Satıldı"
-                urun.guncel_fiyat = hemen_al_fiyat
-                urun.kazanan_adi = etiket_ad
-                urun.kazanan_id = kullanici.id
+                tur = _satis_turu(oda)
+                teklif = Teklif(
+                    dukkan_kodu=dukkan,
+                    urun_id=int(urun.id),
+                    musteri_id=kullanici.id,
+                    musteri_adi=etiket_ad,
+                    tutar=hemen_al_fiyat,
+                )
+                yazildi, alan, taze = _satisi_tamamla(
+                    dukkan, urun, etiket_ad, kullanici.id, hemen_al_fiyat, tur=tur, teklif=teklif,
+                )
+                if not yazildi:
+                    return jsonify({
+                        "success": False,
+                        "mesaj": "Bu ürün bu turda zaten satıldı.",
+                    }), 409
 
                 if not sahnedeki_urun_mu:
-                    db.session.add(
-                        Teklif(
-                            dukkan_kodu=dukkan,
-                            urun_id=urun.id,
-                            musteri_id=kullanici.id,
-                            musteri_adi=etiket_ad,
-                            tutar=hemen_al_fiyat,
-                        )
-                    )
-                    db.session.add(urun)
-                    OnTeklif.query.filter_by(urun_id=urun.id).delete()
-                    _satisi_kesinlestir(urun, etiket_ad, kullanici.id, hemen_al_fiyat)
-                    db.session.commit()
-                    _havuz_kaynagini_dusur(urun, etiket_ad, kullanici.id, hemen_al_fiyat)
-                    urunu_kazanana_sepete_ekle(urun.id, etiket_ad, kullanici.id)
+                    _havuz_kaynagini_dusur(taze, etiket_ad, kullanici.id, hemen_al_fiyat)
+                    urunu_kazanana_sepete_ekle(alan.get("urun_id"), etiket_ad, kullanici.id)
                     _diger_canli_satis_kaydet(
-                        dukkan, urun, etiket_ad, kullanici.id, hemen_al_fiyat, platform="Web",
+                        dukkan, taze, etiket_ad, kullanici.id, hemen_al_fiyat,
+                        urun_adi=alan.get("baslik"), lot_no=alan.get("lot_no"), platform="Web",
                     )
-                    _admin_satisi_duyur(dukkan, urun.id, etiket_ad, hemen_al_fiyat, "vitrin_hemen_al")
+                    _admin_satisi_duyur(
+                        dukkan, alan.get("urun_id"), etiket_ad, hemen_al_fiyat, "vitrin_hemen_al",
+                    )
                     return jsonify({
                         "success": True,
                         "guncel_fiyat": hemen_al_fiyat,
@@ -999,32 +1008,19 @@ def pey_ver():
                 oda["durum"]["kazanan_id"] = kullanici.id
                 oda["durum"]["pey"] = hemen_al_fiyat
                 _satis_kapanisini_isaretle(dukkan, oda)
-                biten_id = oda["aktif_urun_id"]
+                biten_id = alan.get("urun_id") or oda.get("aktif_urun_id")
                 oda["aktif_urun_id"] = None
                 _son_satisi_yaz(oda, etiket_ad, hemen_al_fiyat, biten_id)
-
-                db.session.add(
-                    Teklif(
-                        dukkan_kodu=dukkan,
-                        urun_id=urun.id,
-                        musteri_id=kullanici.id,
-                        musteri_adi=etiket_ad,
-                        tutar=hemen_al_fiyat,
-                    )
-                )
-                db.session.add(urun)
-                OnTeklif.query.filter_by(urun_id=urun.id).delete()
-                _satisi_kesinlestir(urun, etiket_ad, kullanici.id, hemen_al_fiyat)
-                db.session.commit()
-                _havuz_kaynagini_dusur(urun, etiket_ad, kullanici.id, hemen_al_fiyat)
-                urunu_kazanana_sepete_ekle(urun.id, etiket_ad, kullanici.id)
+                _havuz_kaynagini_dusur(taze, etiket_ad, kullanici.id, hemen_al_fiyat)
+                urunu_kazanana_sepete_ekle(alan.get("urun_id"), etiket_ad, kullanici.id)
                 _diger_canli_satis_kaydet(
-                    dukkan, urun, etiket_ad, kullanici.id, hemen_al_fiyat, platform="Web",
+                    dukkan, taze, etiket_ad, kullanici.id, hemen_al_fiyat,
+                    urun_adi=alan.get("baslik"), lot_no=alan.get("lot_no"), platform="Web",
                 )
                 _pey_duyur(
                     dukkan,
                     {
-                        "urun_id": urun.id,
+                        "urun_id": alan.get("urun_id"),
                         "pey": hemen_al_fiyat,
                         "kazanan": etiket_ad,
                         "kazanan_id": kullanici.id,
@@ -1038,7 +1034,10 @@ def pey_ver():
                     "kazanan_id": kullanici.id,
                     "fiyat": hemen_al_fiyat,
                 }
-                _hemen_paket.update(_satis_olay_alanlari(urun, etiket_ad, kullanici.id, hemen_al_fiyat))
+                _hemen_paket.update(_satis_olay_alanlari(
+                    None, etiket_ad, kullanici.id, hemen_al_fiyat,
+                    urun_adi=alan.get("baslik"), lot_no=alan.get("lot_no"),
+                ))
                 _iki_odayi("sayac_bitti", _hemen_paket, dukkan)
                 bota_haber_ver(
                     "satis_bitti",
@@ -1046,7 +1045,7 @@ def pey_ver():
                 )
                 ahmet_usta_anons_yap(
                     dukkan,
-                    ahmet_satis_cumlesi(urun.lot_no, urun.urun_adi, kullanici.ad_soyad),
+                    ahmet_satis_cumlesi(alan.get("lot_no"), alan.get("baslik") or "Eser", kullanici.ad_soyad),
                     tur="satis",
                 )
                 from moduller.yayin_koprusu.mezat_motoru import _otonom_disi_satisi_bosalt
@@ -1105,13 +1104,18 @@ def pey_ver():
                 oda["durum"]["pey"] = miktar
                 oda["durum"]["kazanan"] = etiket_ad
                 oda["durum"]["kazanan_id"] = kullanici.id
+                pey_urun_id = int(urun.id)
+                anons_ad = urun.urun_adi
+                anons_acilis = _acilis_tabani(oda, urun)
+                anons_hemen = float(urun.hemen_al_fiyati or 0)
+                anons_aciklama = urun.tanitim_yazisi or ""
                 urun.guncel_fiyat = miktar
                 urun.kazanan_adi = etiket_ad
                 urun.kazanan_id = kullanici.id
                 db.session.add(
                     Teklif(
                         dukkan_kodu=dukkan,
-                        urun_id=urun.id,
+                        urun_id=pey_urun_id,
                         musteri_id=kullanici.id,
                         musteri_adi=etiket_ad,
                         tutar=miktar,
@@ -1119,6 +1123,9 @@ def pey_ver():
                 )
                 db.session.add(urun)
                 db.session.commit()
+                taze = db.session.get(Urun, pey_urun_id)
+                if taze is not None:
+                    urun = taze
 
                 if oda.get("mevat_asama") == "karar":
                     oda["karar_pey_geldi"] = True
@@ -1134,15 +1141,15 @@ def pey_ver():
                         dukkan,
                         kullanici.ad_soyad,
                         miktar,
-                        urun.urun_adi,
-                        _acilis_tabani(oda, urun),
-                        float(urun.hemen_al_fiyati or 0),
-                        urun.tanitim_yazisi or "",
+                        anons_ad,
+                        anons_acilis,
+                        anons_hemen,
+                        anons_aciklama,
                     )
                 _pey_duyur(
                     dukkan,
                     {
-                        "urun_id": urun.id,
+                        "urun_id": pey_urun_id,
                         "pey": miktar,
                         "kazanan": etiket_ad,
                         "kazanan_id": kullanici.id,
@@ -1449,18 +1456,28 @@ def satis_bitir():
                         else float(urun.acilis_fiyati or 0)
                     )
                     satis_fiyat = fiyat
-                    _satisi_kesinlestir(urun, kazanan, kazanan_id, fiyat)
-                    db.session.add(urun)
-                    OnTeklif.query.filter_by(urun_id=biten_urun_id).delete()
-                    db.session.commit()
-                    _havuz_kaynagini_dusur(urun, kazanan, kazanan_id, fiyat)
-                    urunu_kazanana_sepete_ekle(biten_urun_id, kazanan, kazanan_id)
+                    yazildi, alan, taze = _satisi_tamamla(
+                        dukkan, urun, kazanan, kazanan_id, fiyat, tur=_satis_turu(oda),
+                    )
+                    if not yazildi:
+                        return jsonify({
+                            "success": False,
+                            "mesaj": "Bu ürün bu turda zaten satıldı.",
+                        }), 409
+                    if alan.get("lot_no") not in (None, ""):
+                        satis_lot = alan.get("lot_no")
+                    if alan.get("baslik"):
+                        satis_ad = alan.get("baslik")
+                    _havuz_kaynagini_dusur(taze, kazanan, kazanan_id, fiyat)
+                    urunu_kazanana_sepete_ekle(alan.get("urun_id") or biten_urun_id, kazanan, kazanan_id)
+                    urun = taze
                 else:
                     urun.durum = "Aktif"
                     urun.kazanan_adi = "Yok"
                     urun.kazanan_id = None
                     db.session.add(urun)
                     db.session.commit()
+                    urun = None
                     if dukkan == "diger":
                         _havuz_odunc_pas(biten_urun_id)
             elif not satis_gecerli and dukkan == "diger":
@@ -1471,7 +1488,7 @@ def satis_bitir():
             _son_satisi_yaz(oda, kazanan, satis_fiyat, biten_urun_id)
             _diger_canli_satis_kaydet(
                 dukkan,
-                urun,
+                None,
                 kazanan,
                 kazanan_id,
                 satis_fiyat,
@@ -1488,7 +1505,7 @@ def satis_bitir():
             }
             _bitir_paket.update(
                 _satis_olay_alanlari(
-                    urun,
+                    None,
                     kazanan,
                     kazanan_id,
                     satis_fiyat,
