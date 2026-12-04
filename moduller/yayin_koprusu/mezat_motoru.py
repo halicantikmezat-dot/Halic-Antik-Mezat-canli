@@ -1490,13 +1490,52 @@ def _otonomu_baslat(dukkan):
     return lot
 
 
+def _otonom_bayraklarini_kapat(kodlar):
+    """Otonom bayrağını PostgreSQL + Redis + bellekte aynı anda kapatır (eski önbellek yazımı atlatamaz)."""
+    kodlar = [k for k in (kodlar or []) if k in odalar]
+    if not kodlar:
+        return
+    for kod in kodlar:
+        if _otonom_dongu_calisiyor.get(kod):
+            _otonom_sahipleri.add(kod)  # sahne indirme sorumluluğu kaybolmasın
+        odalar[kod]["otonom_aktif"] = False
+        _otonom_dongu_calisiyor[kod] = False
+    if dukkan_kalici_durum is None:
+        return
+    onbellek = getattr(dukkan_kalici_durum, "_BELLEK_CACHE", None)
+    for kod in kodlar:
+        if isinstance(onbellek, dict):
+            onbellek.pop(kod, None)
+        try:
+            dukkan_kalici_durum.kaydet(kod, otonom_aktif=False)
+        except Exception as hata:
+            _db_baglanti_hatasi_temizle(hata)
+            print(f"[OTONOM] {kod} kalici kapatma hatasi: {hata}", flush=True)
+    try:
+        from sqlalchemy import bindparam
+
+        db.session.execute(
+            text("UPDATE dukkan_durum SET otonom_aktif = :kapali WHERE dukkan_kodu IN :kodlar AND otonom_aktif = :acik")
+            .bindparams(bindparam("kodlar", expanding=True)),
+            {"kapali": False, "acik": True, "kodlar": kodlar},
+        )
+        db.session.commit()
+    except Exception as hata:
+        _db_baglanti_hatasi_temizle(hata)
+        print(f"[OTONOM] dukkan_durum dogrudan kapatma atlandi: {hata}", flush=True)
+    try:
+        anasayfa_onbellek_sil()
+    except Exception:
+        pass
+
+
 def _otonomu_durdur(dukkan):
-    if dukkan_kalici_durum is not None:
-        dukkan_kalici_durum.kaydet(dukkan, otonom_aktif=False)
+    dongu_vardi = bool(_otonom_dongu_calisiyor.get(dukkan))
+    _otonom_bayraklarini_kapat([dukkan])
     oda = odalar.get(dukkan)
     if oda is not None:
         oda["otonom_aktif"] = False
-    sahip = dukkan in _otonom_sahipleri or bool(_otonom_dongu_calisiyor.get(dukkan))
+    sahip = dukkan in _otonom_sahipleri or dongu_vardi
     if sahip or (oda is not None and (oda.get("aktif_urun_id") or oda.get("sayac_aktif")) and dukkan in _canli_otorite):
         _otonom_sahipleri.discard(dukkan)
         _otonom_sahneyi_indir(dukkan)
@@ -1796,6 +1835,11 @@ def _otonom_salonlari_uygula(durum, nesil):
 def otonom_toplu_tetikle(durum):
     global _otonom_toplu_nesil
     _otonom_toplu_nesil += 1
+    if not durum:
+        try:
+            _otonom_bayraklarini_kapat(list(DUKKANLAR.keys()))
+        except Exception as hata:
+            print(f"[OTONOM] toplu kalici kapatma hatasi: {hata}", flush=True)
     socketio.start_background_task(_otonom_salonlari_uygula, bool(durum), _otonom_toplu_nesil)
     return _otonom_toplu_nesil
 

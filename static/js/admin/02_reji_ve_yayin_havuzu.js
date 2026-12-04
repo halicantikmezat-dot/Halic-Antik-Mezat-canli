@@ -1455,8 +1455,17 @@
     function otonomButonlariniCiz(aktif) {
         const baslat = document.getElementById('btnOtonomBaslat');
         const durdur = document.getElementById('btnOtonomDurdur');
-        if (baslat) baslat.style.display = aktif ? 'none' : 'inline-flex';
-        if (durdur) durdur.style.display = aktif ? 'inline-flex' : 'none';
+        aktif = !!aktif;
+        if (baslat) {
+            baslat.style.display = aktif ? 'none' : 'inline-flex';
+            baslat.textContent = 'Başlat ▶';
+        }
+        if (durdur) {
+            durdur.style.display = aktif ? 'inline-flex' : 'none';
+            durdur.textContent = 'Durdur ⏸';
+        }
+        const baslik = document.getElementById('otonomBaslikMetni');
+        if (baslik) baslik.style.color = aktif ? 'var(--accent-green, #2ecc71)' : 'var(--accent-gold)';
     }
 
     function otonomKontrolGonder(durum, dukkan) {
@@ -1485,7 +1494,12 @@
             } else {
                 otonomDurumlari[seciliDukkan] = durum;
             }
-            otonomButonlariniCiz(!!durum);
+            if (res.durumlar && typeof res.durumlar === 'object' && (!durum || dukkan !== 'tumu')) {
+                Object.keys(res.durumlar).forEach(function (k) {
+                    if (dukkan === 'tumu' || k === seciliDukkan) otonomDurumlari[k] = !!res.durumlar[k];
+                });
+            }
+            otonomButonlariniCiz(!!otonomDurumlari[seciliDukkan]);
             alert(res.mesaj || 'İşlem tamam.');
         })
         .catch(function () {

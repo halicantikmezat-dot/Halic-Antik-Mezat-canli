@@ -225,21 +225,16 @@ def sahneye_siradaki_urunu_hazirla(dukkan):
 def canli_durum():
     dukkan = dukkan_dogrula(request.args.get("dukkan", "diger"))
     try:
-        oda = odalar.get(dukkan) or {}
-        if not oda.get("aktif_urun_id"):
-            try:
-                sahneye_siradaki_urunu_hazirla(dukkan)
-            except Exception:
-                db.session.rollback()
-        if oda.get("otonom_aktif") and not oda.get("aktif_urun_id") and not _otonom_dongu_calisiyor.get(dukkan):
-            try:
-                _otonom_donguyu_garantile(dukkan)
-            except Exception:
-                pass
+        # GET isteği otonomu başlatmaz ve sahneye ürün sürmez; yalnızca mevcut durumu okur.
         paket = _sahne_durumu_paketi(dukkan)
         aktif_urun_obj = paket.get("aktif_urun")
+        try:
+            otonom_aktif = bool(dukkan_otonom_mu(dukkan))
+        except Exception:
+            otonom_aktif = bool((odalar.get(dukkan) or {}).get("otonom_aktif"))
         return jsonify({
             "dukkan": dukkan,
+            "otonom_aktif": otonom_aktif,
             "dukkanlar": [{"kod": k, "ad": v.get("ad", k)} for k, v in DUKKANLAR.items()],
             "durum": paket.get("durum"),
             "sure_bitis": (odalar.get(dukkan) or {}).get("durum", {}).get("sure_bitis"),

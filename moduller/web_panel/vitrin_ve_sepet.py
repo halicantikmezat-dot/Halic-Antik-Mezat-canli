@@ -149,10 +149,7 @@ def _anasayfa_html_uret(dukkan):
             urun = db.session.get(Urun, urun_id)
             if urun and (urun.silindi_mi or (urun.durum or "") in ("Satıldı", "satildi", "Pasif")):
                 urun = None
-        if urun is None:
-            from moduller.yayin_koprusu.canli_rotalar import sahneye_siradaki_urunu_hazirla
-
-            urun = sahneye_siradaki_urunu_hazirla(dukkan)
+        # GET / sahneye ürün sürmez; sahne boşsa boş kalır.
         if urun and not urun.silindi_mi:
             aktif_urun_dict = urun.to_dict()
     except Exception:

@@ -522,11 +522,17 @@
 
         if (Object.prototype.hasOwnProperty.call(otonomDurumlari, kod)) {
             otonomButonlariniCiz(!!otonomDurumlari[kod]);
+        } else {
+            otonomButonlariniCiz(false);
         }
         fetch("/canli-durum?dukkan=" + encodeURIComponent(kod), { cache: "no-store" })
             .then(function (r) { return r.json(); })
             .then(function (data) {
                 if (!data || kod !== seciliDukkan) return;
+                if (typeof data.otonom_aktif !== "undefined") {
+                    otonomDurumlari[kod] = !!data.otonom_aktif;
+                    otonomButonlariniCiz(!!data.otonom_aktif);
+                }
                 adminSahneyiUygula(data);
             })
             .catch(function () {});
