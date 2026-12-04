@@ -155,6 +155,71 @@
         }).catch(function (hata) { durumYaz(hata.message); });
     });
 
+    function puanTablosunuYenile() {
+        if (typeof veriCekAdmin === "function") veriCekAdmin(true);
+    }
+
+    window.musteriBaglantiYeniKod = function (uyeId) {
+        jsonIste("/admin/sosyal-uyelik/yeni-kod", {
+            method: "POST",
+            credentials: "same-origin",
+            headers: { "Content-Type": "application/json", "Accept": "application/json" },
+            body: JSON.stringify({ uye_id: uyeId })
+        }).then(function (veri) {
+            durumYaz((veri.mesaj || "Yeni kod üretildi.") + " " + (veri.gorunen || ""));
+            yenile();
+            puanTablosunuYenile();
+        }).catch(function (hata) { durumYaz(hata.message); });
+    };
+
+    window.musteriBaglantiKodAktar = function (uyeId) {
+        jsonIste("/admin/sosyal-uyelik/uyeler").then(function (veri) {
+            var uyeler = veri.uyeler || [];
+            var kaynak = null;
+            uyeler.forEach(function (uye) {
+                if (Number(uye.id) === Number(uyeId)) kaynak = uye;
+            });
+            if (!kaynak || !kaynak.baglanti_kodu) {
+                durumYaz("Bu üyede aktarılacak kod yok.");
+                return;
+            }
+            var eski = document.getElementById("baglantiKodAktarPerde");
+            if (eski) eski.remove();
+            var hedefler = uyeler.filter(function (uye) { return Number(uye.id) !== Number(uyeId); });
+            var perde = document.createElement("div");
+            perde.id = "baglantiKodAktarPerde";
+            perde.style.cssText = "position:fixed;inset:0;background:rgba(0,0,0,.55);z-index:9999;display:flex;align-items:center;justify-content:center;padding:16px;";
+            var kutu = document.createElement("div");
+            kutu.style.cssText = "background:#0f172a;color:#e2e8f0;padding:16px;border-radius:10px;width:min(420px,100%);";
+            kutu.innerHTML = "<div style='font-weight:700;margin-bottom:8px;'>" + kacis(kaynak.gorunen || kaynak.ad_soyad) + " kodunu aktar</div>"
+                + "<select id='baglantiKodAktarHedef' style='width:100%;margin:0 0 10px;'>"
+                + (hedefler.length
+                    ? hedefler.map(function (uye) {
+                        return "<option value='" + Number(uye.id) + "'>" + kacis(uye.gorunen || uye.ad_soyad) + "</option>";
+                    }).join("")
+                    : "<option value=''>Başka üye yok</option>")
+                + "</select>"
+                + "<div style='display:flex;gap:6px;'><button type='button' id='baglantiKodAktarOnay' class='btn btn-green btn-sm'>Aktar</button><button type='button' id='baglantiKodAktarVazgec' class='btn btn-red btn-sm'>Vazgeç</button></div>";
+            perde.appendChild(kutu);
+            document.body.appendChild(perde);
+            document.getElementById("baglantiKodAktarVazgec").addEventListener("click", function () { perde.remove(); });
+            document.getElementById("baglantiKodAktarOnay").addEventListener("click", function () {
+                var hedef = document.getElementById("baglantiKodAktarHedef");
+                jsonIste("/admin/sosyal-uyelik/aktar", {
+                    method: "POST",
+                    credentials: "same-origin",
+                    headers: { "Content-Type": "application/json", "Accept": "application/json" },
+                    body: JSON.stringify({ kod: kaynak.baglanti_kodu, hedef_uye_id: hedef ? hedef.value : "" })
+                }).then(function (sonuc) {
+                    perde.remove();
+                    durumYaz(sonuc.mesaj || "Kod aktarıldı.");
+                    yenile();
+                    puanTablosunuYenile();
+                }).catch(function (hata) { durumYaz(hata.message); });
+            });
+        }).catch(function (hata) { durumYaz(hata.message); });
+    };
+
     salteriYukle();
     if (document.getElementById("sosyalUyelikYonetim")) yenile();
 })();

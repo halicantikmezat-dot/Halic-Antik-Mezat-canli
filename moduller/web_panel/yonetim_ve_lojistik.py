@@ -587,6 +587,14 @@ def durum_getir():
         urunler = [u.to_dict(hafif=True) for u in urunler_db]
         gevent_nefes_al()
         tum_kullanicilar = Kullanici.query.filter(Kullanici.silindi_mi.is_(False)).order_by(Kullanici.id.desc()).limit(50).all()
+        baglanti_kodlari = {}
+        try:
+            from moduller.sosyal_uyelik_kilidi.depo import kodlari_getir
+
+            baglanti_kodlari = kodlari_getir(k.id for k in tum_kullanicilar)
+        except Exception:
+            db.session.rollback()
+            baglanti_kodlari = {}
         kullanici_tel_map = {k.id: (k.telefon or "-") for k in tum_kullanicilar}
         kullanici_adres_map = {k.id: (k.adres or "") for k in tum_kullanicilar}
         def _ip_maskele(ip_deger):
@@ -595,7 +603,9 @@ def durum_getir():
 
         musteriler = [
             {
-                "id": m.id, "ad": m.ad_soyad or "İsimsiz", "tel": m.telefon or "-",
+                "id": m.id, "ad": m.ad_soyad or "İsimsiz",
+                "baglanti_kodu": baglanti_kodlari.get(m.id) or "",
+                "tel": m.telefon or "-",
                 "mail": m.email or "-", "adres": m.adres or "-", "bonus": m.bonus or 0.0,
                 "puan": m.puan if m.puan is not None else 100.0, "onayli_mi": bool(m.onayli_mi),
                 "durum": m.durum or "bekliyor", "ip": _ip_maskele(m.ip_adresi),

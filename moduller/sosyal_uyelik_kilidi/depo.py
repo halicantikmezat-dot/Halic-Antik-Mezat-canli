@@ -439,7 +439,7 @@ def kodu_garanti_et(uye_id):
     return ""
 
 
-def bos_kodlari_doldur(limit=2000):
+def bos_kodlari_doldur(limit=50000):
     """Kodu boş kayıtlara tek seferlik kod verir. Dolu kodlara dokunmaz."""
     if not _kolon_var_mi("uye_baglanti_kodu"):
         return 0
