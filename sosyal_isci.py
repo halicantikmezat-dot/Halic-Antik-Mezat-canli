@@ -171,7 +171,12 @@ def yorum_birak(platform, kullanici, metin, yedek_ad=""):
         govde.update(ek)
         _post(kok + "/api/canli-yayin/webhook-yorum", govde)
     if not havuz_api_url():
-        bot_govde = {"platform": platform, "user": kullanici, "comment": metin[:500]}
+        bot_govde = {
+            "platform": platform,
+            "user": kullanici,
+            "comment": metin[:500],
+            "tekil_on_ek": "spiker",
+        }
         bot_govde.update(ek)
         _post("http://127.0.0.1:%s/canli_yorum" % BOT_PORT, bot_govde)
     durum_yaz(_SON.get("durum") or "bagli", _SON.get("mesaj") or "", son_yorum=_simdi())
@@ -393,18 +398,44 @@ for (let y of yanitlar) {
         let hamSatir = (blok.innerText || '').split('\n').map(s => s.trim()).filter(
             s => s.length > 0 && s.toLowerCase() !== 'yanıtla' && s !== '...' && s !== '…'
         );
-        if (hamSatir.length > 0) sonuclar.push(hamSatir[0]);
+        if (hamSatir.length > 0) sonuclar.push(hamSatir.join('\n'));
     }
 }
 return sonuclar;
 """
 
 
+_IG_SON_KOMUT = re.compile(
+    r"^(?:\d[\d.,\s]*|ald[ıi]m|ald[ıi]k|benim|hemen\s*al|hemenal)$",
+    re.IGNORECASE,
+)
+_IG_YAZI_TUTAR = re.compile(r"(?:^|\s)(?:bin|yüz|yuz|milyon)(?:\s|$)", re.IGNORECASE)
+
+
+def instagram_son_satir_tutar_mi(satir):
+    metin = str(satir or "").strip()
+    if not metin:
+        return False
+    if _IG_SON_KOMUT.match(metin):
+        return True
+    if re.search(r"\d", metin):
+        return True
+    return _IG_YAZI_TUTAR.search(metin) is not None
+
+
+def instagram_cok_satir_birlestir(metin):
+    """Ad üstte, tutar veya komut altta ise son satırı ada bağlar. Ayşe\\n1500 -> Ayşe 1500."""
+    satirlar = [parca.strip() for parca in str(metin or "").splitlines() if parca.strip()]
+    if len(satirlar) >= 2 and instagram_son_satir_tutar_mi(satirlar[-1]):
+        return " ".join(satirlar[:-1]) + " " + satirlar[-1]
+    return satirlar[0] if satirlar else ""
+
+
 def _instagram_yorumlari(driver):
     ham = driver.execute_script(_IG_JS) or []
     bulunan = []
     for satir in ham:
-        metin = str(satir or "").strip()
+        metin = instagram_cok_satir_birlestir(satir)
         if len(metin) < 2:
             continue
         from moduller.sosyal_havuz.instagram_bridge import instagram_satir_ayir

@@ -104,23 +104,42 @@ def _eski_nik(ham):
     return metin.casefold()[:80]
 
 
-def norm_nik(ham):
-    from moduller.sosyal_uyelik_kilidi.tekil_pey import turkce_kucuk
-
+def _nik_govdesi(ham):
     metin = str(ham or "").replace("\u200b", "").replace("\ufeff", "").strip()
     metin = metin.lstrip("@").strip()
     metin = " ".join(metin.split()).strip(".,!?").strip()
-    metin = turkce_kucuk(metin)
+    return metin
+
+
+def norm_nik(ham):
+    from moduller.sosyal_uyelik_kilidi.tekil_pey import turkce_kucuk
+
+    metin = turkce_kucuk(_nik_govdesi(ham))
+    metin = " ".join(metin.split()).strip(".,!?").strip()
+    return metin[:80]
+
+
+def _ascii_nik(ham):
+    from moduller.sosyal_uyelik_kilidi.tekil_pey import ascii_kucuk
+
+    metin = ascii_kucuk(_nik_govdesi(ham))
     metin = " ".join(metin.split()).strip(".,!?").strip()
     return metin[:80]
 
 
 def nik_bicimleri(ham):
-    """Yeni biçim önce, eski casefold kayıt sonra. Boş ve tekrarlar düşer."""
+    """Türkçe (ı) ve ASCII (i) katları birlikte aranır. ISMAIL ile ismail aynı kişidir."""
     bulunan = []
-    for ad in (norm_nik(ham), _eski_nik(ham)):
-        if ad and ad not in bulunan:
-            bulunan.append(ad)
+    adaylar = [norm_nik(ham), _ascii_nik(ham), _eski_nik(ham)]
+    for ad in list(adaylar):
+        if not ad:
+            continue
+        adaylar.append(ad.replace("ı", "i"))
+        adaylar.append(ad.replace("i", "ı"))
+    for ad in adaylar:
+        temiz = str(ad or "")[:80]
+        if temiz and temiz not in bulunan:
+            bulunan.append(temiz)
     return bulunan
 
 

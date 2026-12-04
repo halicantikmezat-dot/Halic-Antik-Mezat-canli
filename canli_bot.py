@@ -247,6 +247,28 @@ def guvenli_arkaplan_post(url, json_data, timeout_sure=1.2):
     threading.Thread(target=_post, daemon=True).start()
 
 
+def pey_yazimi_basarili(yanit):
+    """Ortak tekilleştirme ancak gerçek 200 ve success!=false ise tüketilir."""
+    try:
+        if int(getattr(yanit, "status_code", 0) or 0) != 200:
+            return False
+        veri = yanit.json()
+    except Exception:
+        return False
+    if isinstance(veri, dict) and veri.get("success") is False:
+        return False
+    return True
+
+
+def spiker_pey_kapisi(platform, kullanici, metin, yanit, on_ek="spiker"):
+    """Başarılı peyden sonra yalnız spiker ön-ekini işaretler. Havuz anahtarına dokunmaz."""
+    if not pey_yazimi_basarili(yanit):
+        return False
+    from moduller.sosyal_uyelik_kilidi.tekil_pey import pey_tekrari_mi
+
+    return pey_tekrari_mi(str(on_ek or "spiker"), kullanici, metin)
+
+
 def _sosyal_pey_izinli(platform, user, metin, dukkan="", yedek_ad=""):
     """Özel Oda dışında spiker eski akışta kalır. Diğer dükkanlara sorgu gitmez."""
     if str(dukkan or "").strip().lower() != "diger":
@@ -592,8 +614,11 @@ def ortak_chat_yoneticisi():
         try:
             paket = chat_queue.get(timeout=0.2)
             yedek_ad = ""
+            tekil_on_ek = "spiker"
             if len(paket) >= 5:
                 platform, user, comment, zorlanan_dukkan, yedek_ad = paket[:5]
+                if len(paket) >= 6:
+                    tekil_on_ek = str(paket[5] or "spiker")
             elif len(paket) == 4:
                 platform, user, comment, zorlanan_dukkan = paket
             else:
@@ -665,12 +690,6 @@ def ortak_chat_yoneticisi():
                 g_pey = hafiza["guncel_pey"]
 
             if pey_artisi_gecerli_mi(fiyat, g_pey, hedef_kod):
-                try:
-                    from moduller.sosyal_uyelik_kilidi.tekil_pey import pey_tekrari_mi
-
-                    tekrar_pey = pey_tekrari_mi(platform, user, temiz_yorum)
-                except Exception:
-                    tekrar_pey = False
                 with hafiza_lock:
                     hafiza["guncel_pey"] = float(fiyat)
                     hafiza["son_pey_veren"] = user
@@ -679,13 +698,20 @@ def ortak_chat_yoneticisi():
                 with hafiza_lock:
                     eser_adi = hafiza["aktif_urun"].get("baslik", "")
                 konus(ahmet_pey_metni(user, fiyat, eser_adi, g_pey), True)
-                if not tekrar_pey:
-                    guvenli_arkaplan_post(f"{WEB_SERVER_URL}/pey-ver", {
-                        "dukkan": hedef_kod,
-                        "musteri_adi": f"[{platform}] {user}",
-                        "miktar": float(fiyat),
-                        "islem": "pey"
-                    })
+                try:
+                    yanit = requests.post(
+                        f"{WEB_SERVER_URL}/pey-ver",
+                        json={
+                            "dukkan": hedef_kod,
+                            "musteri_adi": f"[{platform}] {user}",
+                            "miktar": float(fiyat),
+                            "islem": "pey",
+                        },
+                        timeout=1.2,
+                    )
+                    spiker_pey_kapisi(platform, user, temiz_yorum, yanit, tekil_on_ek)
+                except Exception:
+                    pass
             elif fiyat <= g_pey:
                 gereken = int(g_pey + asgari_artis_hesapla(g_pey, hedef_kod))
                 konus(f"Sayın {user}, güncel pey {int(g_pey)} lira. Lütfen en az {gereken} lira yazınız!", True)
@@ -870,8 +896,9 @@ def canli_yorum_al():
     comment = data.get("comment", "")
     dukkan = data.get("dukkan")
     yedek = data.get("gorunen_ad") or data.get("nickname") or ""
+    on_ek = data.get("tekil_on_ek") or "spiker"
     if comment and chat_queue.qsize() < 100:
-        chat_queue.put((platform, user, comment, dukkan, yedek))
+        chat_queue.put((platform, user, comment, dukkan, yedek, on_ek))
     return jsonify({"status": "ok"}), 200
 
 def web_servisi_baslat():

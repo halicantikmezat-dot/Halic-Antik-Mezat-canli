@@ -656,6 +656,21 @@ def _pey_karsilastir_ve_uygula(dukkan, platform, kullanici, tutar, uye_id=None, 
                 pass
 
 
+def _ozel_kilit_sessiz_zorunlu(dukkan):
+    """Kilitli Özel Oda'da kapı hatası eski akışa düşmesin. Diğer salon False döner."""
+    if str(dukkan or "").strip().lower() != "diger":
+        return False
+    try:
+        from moduller.sosyal_uyelik_kilidi.kapi import ozel_oda_kapsaminda_mi
+        from moduller.sosyal_uyelik_kilidi import depo
+
+        if not ozel_oda_kapsaminda_mi(dukkan):
+            return False
+        return bool(depo.kilit_aktif_mi())
+    except Exception:
+        return True
+
+
 def havuz_yorumu_isle(dukkan, platform, kullanici, mesaj, yerel_kopru=False, hedef_zorunlu=False, yedek_nik=""):
     platform_adi = _platform_coz(platform)
     if not platform_adi:
@@ -686,7 +701,7 @@ def havuz_yorumu_isle(dukkan, platform, kullanici, mesaj, yerel_kopru=False, hed
         karar = havuz_karari(platform_adi, ad, metin, kod, yedek_nik)
     except Exception as hata:
         print(f"[SOSYAL UYELIK] kapi atlandi: {hata}", flush=True)
-        karar = None
+        karar = {"dur": "sessiz"} if _ozel_kilit_sessiz_zorunlu(kod) else None
     dur = karar.get("dur") if isinstance(karar, dict) else "eski"
     if dur in ("sessiz", "baglandi"):
         return {"success": True, "tip": "yorum", "pey": False, "dukkan": kod, "mesaj": ""}

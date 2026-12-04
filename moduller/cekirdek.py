@@ -54,6 +54,7 @@ def gevent_dongu_nefes(indeks, adim=50):
 from flask_socketio import SocketIO
 from flask_sqlalchemy import SQLAlchemy
 from gevent.lock import BoundedSemaphore
+from werkzeug.middleware.proxy_fix import ProxyFix
 from werkzeug.security import check_password_hash, generate_password_hash
 from werkzeug.utils import secure_filename
 
@@ -430,6 +431,8 @@ socketio = SocketIO(
     max_http_buffer_size=8000000,
 )
 print(f"[BOOT] socketio hazir async={socketio.async_mode}", flush=True)
+# Socket.IO sarmalından sonra tek vekil. x_for=1 gerçek müşteri IP'sini okur.
+app.wsgi_app = ProxyFix(app.wsgi_app, x_for=1, x_proto=1, x_host=1)
 
 
 def _ortam_uyarilarini_yaz():

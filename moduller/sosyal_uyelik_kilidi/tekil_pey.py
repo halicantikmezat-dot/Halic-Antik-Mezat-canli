@@ -45,6 +45,13 @@ def turkce_kucuk(ham):
     return metin.translate(_TR_HARF).casefold()
 
 
+def ascii_kucuk(ham):
+    """İngilizce I, Türkçe İ ve ı hepsi i olur. ISMAIL ile ismail aynı katlanır."""
+    metin = str(ham or "").replace("\u0307", "")
+    metin = metin.replace("İ", "i").replace("I", "i").replace("ı", "i")
+    return metin.casefold()
+
+
 def acik_tutar_var(metin):
     return _TUTAR_RE.search(str(metin or "")) is not None
 

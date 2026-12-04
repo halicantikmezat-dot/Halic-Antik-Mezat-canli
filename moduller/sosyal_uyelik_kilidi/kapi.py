@@ -1,4 +1,8 @@
-"""Dinleyici kapısı. Şalter kapalıysa veya şema hazır değilse eski akışa bırakır."""
+"""Dinleyici kapısı. Şalter kapalıysa eski akışa bırakır.
+
+Özel Oda yayını ve kilit açıkken şema yoksa veya kapı hata verirse
+kayıtsız pey yazılmaz; karar sessiz kalır.
+"""
 
 import json
 import re
@@ -8,6 +12,7 @@ from moduller.sosyal_uyelik_kilidi.tekil_pey import yalin_alim_mi
 _KOD_RE = re.compile(r"(?<![A-Z0-9])([A-HJ-NP-Z2-9]{5})(?![A-Z0-9])")
 _TUTAR_COZ = None
 _TUTAR_BAKILDI = False
+_YAZILI_COZ = None
 
 
 def _tutar_cozucu():
@@ -21,6 +26,29 @@ def _tutar_cozucu():
         except Exception:
             _TUTAR_COZ = None
     return _TUTAR_COZ
+
+
+def _yazili_tutar_cozucu():
+    """Havuzla aynı yazı çözücü. '5 bin' ve 'beş bin' kapıda rakamlı pey gibi görünür."""
+    global _YAZILI_COZ
+    if callable(_YAZILI_COZ):
+        return _YAZILI_COZ
+    try:
+        from moduller.sosyal_havuz.canli_durum_ve_pey import D
+
+        aday = getattr(D, "tutar_coz", None)
+        if callable(aday):
+            _YAZILI_COZ = aday
+            return _YAZILI_COZ
+    except Exception:
+        pass
+    try:
+        from moduller.yayin_koprusu.mezat_motoru import turkce_tutar_coz
+
+        _YAZILI_COZ = turkce_tutar_coz
+    except Exception:
+        return None
+    return _YAZILI_COZ
 
 
 def _kaba_tutar(mesaj):
@@ -38,7 +66,12 @@ def _pey_tutari(mesaj):
     coz = _tutar_cozucu()
     if coz is not None:
         try:
-            deger = coz(mesaj)
+            deger = coz(mesaj, _yazili_tutar_cozucu())
+        except TypeError:
+            try:
+                deger = coz(mesaj)
+            except Exception:
+                deger = None
         except Exception:
             deger = None
         try:
@@ -72,6 +105,13 @@ def _kod_disi_tutar(mesaj, kodlar):
 
 def _eski():
     return {"dur": "eski"}
+
+
+def _sessiz(tutar=None):
+    paket = {"dur": "sessiz"}
+    if tutar:
+        paket["tutar"] = tutar
+    return paket
 
 
 OZEL_ODA = "diger"
@@ -133,8 +173,17 @@ def havuz_karari(platform, nick, mesaj, dukkan="", yedek_nik=""):
     """Eşleşme varsa üye kimliğini, yoksa sessiz reddi döndürür."""
     if not ozel_oda_kapsaminda_mi(dukkan):
         return _eski()
-    if not depo.kilit_aktif_mi() or not depo.sema_hazir_mi():
+    if not depo.kilit_aktif_mi():
         return _eski()
+    if not depo.sema_hazir_mi():
+        return _sessiz()
+    try:
+        return _havuz_karari_kilitli(platform, nick, mesaj, dukkan, yedek_nik)
+    except Exception:
+        return _sessiz()
+
+
+def _havuz_karari_kilitli(platform, nick, mesaj, dukkan="", yedek_nik=""):
     kodlar = kodlari_ayikla(mesaj)
     tutar = _kod_disi_tutar(mesaj, kodlar)
     anahtar = depo.platform_anahtari(platform)
@@ -180,8 +229,17 @@ def havuz_karari(platform, nick, mesaj, dukkan="", yedek_nik=""):
 def satis_karari(platform, nick, dukkan="", yedek_nik=""):
     if not ozel_oda_kapsaminda_mi(dukkan):
         return _eski()
-    if not depo.kilit_aktif_mi() or not depo.sema_hazir_mi():
+    if not depo.kilit_aktif_mi():
         return _eski()
+    if not depo.sema_hazir_mi():
+        return _sessiz()
+    try:
+        return _satis_karari_kilitli(platform, nick, dukkan, yedek_nik)
+    except Exception:
+        return _sessiz()
+
+
+def _satis_karari_kilitli(platform, nick, dukkan="", yedek_nik=""):
     anahtar = depo.platform_anahtari(platform)
     if not anahtar:
         depo.deneme_yaz(platform, nick, "hemen al", dukkan)
