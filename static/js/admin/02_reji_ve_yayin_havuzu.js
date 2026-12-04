@@ -1955,20 +1955,6 @@
         return (s && s !== '-') ? '***.***.***' : '-';
     }
 
-    function puanMetinKacis(deger) {
-        return String(deger == null ? '' : deger)
-            .replace(/&/g, '&amp;')
-            .replace(/</g, '&lt;')
-            .replace(/>/g, '&gt;')
-            .replace(/"/g, '&quot;');
-    }
-
-    function puanMusteriAdi(m) {
-        const kod = String((m && m.baglanti_kodu) || '').trim();
-        const ad = (m && m.ad) || '';
-        return kod ? ('[' + kod + '] ' + ad) : ad;
-    }
-
     function onayBekleyenSatiriEkle(m) {
         const onayListesi = document.getElementById('onayBekleyenlerListesi');
         if (!onayListesi || !m || !m.id) return;
@@ -2273,6 +2259,7 @@
                 let onayListesi = document.getElementById('onayBekleyenlerListesi');
                 let puanTablo = document.getElementById('musteriPuanTablo');
                 onayListesi.innerHTML = "";
+                if (typeof musteriPuanMenuyuKapat === "function") musteriPuanMenuyuKapat();
                 puanTablo.innerHTML = "";
                 let bekleyenSayisi = 0;
 
@@ -2292,22 +2279,7 @@
                         onayListesi.appendChild(div);
                     }
 
-                    let tr = document.createElement('tr');
-                    let durumRozet = m.durum === 'onayli' ? '<span style="color:#34d399; font-weight:bold;">Onaylı</span>' : (m.durum === 'engellendi' ? '<span style="color:#ef4444; font-weight:bold;">Engelli</span>' : '<span style="color:#d4af37; font-weight:bold;">Bekliyor</span>');
-                    tr.innerHTML = `
-                        <td><b>${puanMetinKacis(puanMusteriAdi(m))}</b></td>
-                        <td>${m.tel} <br><small style="color:#94a3b8;">${ipMaskele(m.ip)}</small></td>
-                        <td style="color:#38bdf8; font-weight:bold;">%${m.puan}</td>
-                        <td>
-                            ${durumRozet}
-                            <button type="button" class="btn btn-blue btn-sm" style="margin-left:4px;" onclick="musteriBaglantiYeniKod(${Number(m.id)})">Yeni Kod</button>
-                            <button type="button" class="btn btn-blue btn-sm" style="margin-left:4px;" onclick="musteriBaglantiKodAktar(${Number(m.id)})">Kod Aktar</button>
-                            <button class="btn btn-yellow btn-sm" style="margin-left:4px;" onclick="musteriDurumDegistir(${m.id}, 'engellendi')">Banla</button>
-                            <button class="btn btn-green btn-sm" style="margin-left:4px;" onclick="musteriDurumDegistir(${m.id}, 'onayli')">Banı Kaldır</button>
-                            <button class="btn btn-red btn-sm" style="margin-left:4px;" onclick="musteriSil(${m.id})">Sil</button>
-                        </td>
-                    `;
-                    puanTablo.appendChild(tr);
+                    if (typeof musteriPuanBantEkle === "function") musteriPuanBantEkle(puanTablo, m);
                 });
 
                 document.getElementById('bekleyenSayisiRozet').innerText = `${bekleyenSayisi} Bekleyen`;
