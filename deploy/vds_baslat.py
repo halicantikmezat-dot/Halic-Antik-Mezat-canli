@@ -17,6 +17,13 @@ KOK = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "
 if KOK not in sys.path:
     sys.path.insert(0, KOK)
 
+# Python 3.6 uyumu (ThreadingHTTPServer, UTF-8 çıktı); dosya yoksa sessizce atlanır, 3.7+ üzerinde etkisizdir.
+try:
+    import vds_py36_uyum  # noqa: F401
+except ModuleNotFoundError as _hata:
+    if _hata.name != "vds_py36_uyum":
+        raise
+
 for _ad, _yol in (
     ("moduller", os.path.join(KOK, "moduller")),
     ("moduller.sosyal_havuz", os.path.join(KOK, "moduller", "sosyal_havuz")),
