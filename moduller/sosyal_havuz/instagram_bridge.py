@@ -45,6 +45,10 @@ def _havuz_koku():
     return havuz_api_url() or "http://127.0.0.1:5000"
 
 
+_POST_BEKLE = 20.0
+_POST_SEMAFOR = threading.BoundedSemaphore(64)
+
+
 def _arka_plan_post(url, payload):
     baslik = {}
     token = (os.environ.get("ENTEGRASYON_TOKEN") or "").strip()
@@ -53,13 +57,34 @@ def _arka_plan_post(url, payload):
     sir = (os.environ.get("WEBHOOK_SECRET") or "").strip()
     if sir:
         baslik["X-Webhook-Secret"] = sir
-    bekle = min(5, 3 if havuz_api_url() else 0.8)
+    if not _POST_SEMAFOR.acquire(blocking=False):
+        print(f"[IG KOPRU] POST kuyrugu dolu, atlandi: {url}", flush=True)
+        return
 
     def _gonder():
         try:
-            requests.post(url, json=payload, headers=baslik or None, timeout=bekle)
-        except Exception:
-            pass
+            for deneme in (1, 2):
+                try:
+                    yanit = requests.post(url, json=payload, headers=baslik or None, timeout=_POST_BEKLE)
+                except (requests.Timeout, requests.ConnectionError) as hata:
+                    if deneme == 1:
+                        print(f"[IG KOPRU] POST yeniden denenecek ({url}): {str(hata)[:140]}", flush=True)
+                        time.sleep(1.0)
+                        continue
+                    print(f"[IG KOPRU] POST basarisiz ({url}): {str(hata)[:140]}", flush=True)
+                    return
+                kod = int(getattr(yanit, "status_code", 0) or 0)
+                if kod in (502, 503, 504) and deneme == 1:
+                    print(f"[IG KOPRU] POST {kod}, yeniden denenecek ({url})", flush=True)
+                    time.sleep(1.0)
+                    continue
+                if kod >= 400:
+                    print(f"[IG KOPRU] POST hata {kod} ({url})", flush=True)
+                return
+        except Exception as hata:
+            print(f"[IG KOPRU] POST hatasi ({url}): {str(hata)[:140]}", flush=True)
+        finally:
+            _POST_SEMAFOR.release()
 
     threading.Thread(target=_gonder, daemon=True).start()
 

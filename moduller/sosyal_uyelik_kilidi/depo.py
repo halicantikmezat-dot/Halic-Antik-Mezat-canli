@@ -53,6 +53,7 @@ _INDEKSLER = (
 _KILIT = threading.Lock()
 _SEMA_HAZIR = False
 _ARKA_PLAN_BASLADI = False
+_SON_HAZIRLIK_HATA = 0.0
 _BAYRAK = True
 _BAYRAK_MTIME = None
 _LOG_SON = {}
@@ -309,14 +310,18 @@ def semayi_hazirla():
 
 
 def arka_planda_hazirla(flask_app=None):
-    global _ARKA_PLAN_BASLADI
+    global _ARKA_PLAN_BASLADI, _SON_HAZIRLIK_HATA
     with _KILIT:
         if _ARKA_PLAN_BASLADI:
-            return
+            # Şema hazırlığı hata verdiyse en fazla 30 sn'de bir yeniden denenir.
+            if _SEMA_HAZIR or not _SON_HAZIRLIK_HATA or (time.time() - _SON_HAZIRLIK_HATA) < 30:
+                return
+            _SON_HAZIRLIK_HATA = time.time()
         _ARKA_PLAN_BASLADI = True
     uygulama = flask_app or app
 
     def _calis():
+        global _SON_HAZIRLIK_HATA
         with uygulama.app_context():
             try:
                 semayi_hazirla()
@@ -324,6 +329,8 @@ def arka_planda_hazirla(flask_app=None):
                 bos_kodlari_doldur()
             except Exception as hata:
                 print(f"[SOSYAL UYELIK] hazirlik atlandi: {hata}", flush=True)
+                if not _SEMA_HAZIR:
+                    _SON_HAZIRLIK_HATA = time.time()
                 try:
                     db.session.rollback()
                 except Exception:

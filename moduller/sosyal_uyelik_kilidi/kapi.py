@@ -169,6 +169,19 @@ def _uye_ya_da_sessiz(anahtar, nick, yedek_nik, mesaj, dukkan, tutar=None):
     return uye
 
 
+def _kilitsiz_karar(mesaj):
+    """Şema hazır değil veya kapı hata verdi: yalnızca pey/alım/kod içeren mesaj sessiz kalır.
+
+    Düz yorum eski akışla (kutuya düşen) devam eder; kilit sadece pey ve alımı durdurur.
+    """
+    try:
+        if kodlari_ayikla(mesaj) or alim_mi(mesaj) or _pey_tutari(mesaj):
+            return _sessiz()
+        return _eski()
+    except Exception:
+        return _sessiz()
+
+
 def havuz_karari(platform, nick, mesaj, dukkan="", yedek_nik=""):
     """Eşleşme varsa üye kimliğini, yoksa sessiz reddi döndürür."""
     if not ozel_oda_kapsaminda_mi(dukkan):
@@ -176,11 +189,15 @@ def havuz_karari(platform, nick, mesaj, dukkan="", yedek_nik=""):
     if not depo.kilit_aktif_mi():
         return _eski()
     if not depo.sema_hazir_mi():
-        return _sessiz()
+        try:
+            depo.arka_planda_hazirla()
+        except Exception:
+            pass
+        return _kilitsiz_karar(mesaj)
     try:
         return _havuz_karari_kilitli(platform, nick, mesaj, dukkan, yedek_nik)
     except Exception:
-        return _sessiz()
+        return _kilitsiz_karar(mesaj)
 
 
 def _havuz_karari_kilitli(platform, nick, mesaj, dukkan="", yedek_nik=""):

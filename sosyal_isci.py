@@ -109,13 +109,48 @@ def _havuz_koku():
     return havuz_api_url() or ("http://127.0.0.1:%s" % FLASK_PORT)
 
 
+_POST_BEKLE = 20.0
+_POST_SEMAFOR = threading.BoundedSemaphore(64)
+_AKTIF_DUKKAN_ARALIK = 10.0
+_AKTIF_DUKKAN_SON = 0.0
 _AKTIF_DUKKAN = ""
 _DUKKAN_KOD = re.compile(r"^[a-z]{3,20}$")
 
 
+def _hafif_paketler():
+    """İşçi sürecinde ağır `__init__` zincirini (Flask uygulaması, DB) yüklemeden alt modülleri açar.
+
+    `moduller.*` paketlerinin `__init__` dosyaları tüm çekirdeği içe aktarır. İşçi yalnızca
+    saf yardımcıları (tekil_pey, meta_ve_dinleyici, instagram_bridge) kullanır; bu yüzden üst
+    paketler yalnızca bu süreçte boş yer tutucu olarak tanıtılır. Gerçek paket yüklüyse dokunulmaz.
+    """
+    import types
+
+    for ad, parcalar in (
+        ("moduller", ("moduller",)),
+        ("moduller.sosyal_havuz", ("moduller", "sosyal_havuz")),
+        ("moduller.sosyal_uyelik_kilidi", ("moduller", "sosyal_uyelik_kilidi")),
+    ):
+        if ad in sys.modules:
+            continue
+        yol = os.path.join(KOK, *parcalar)
+        if not os.path.isdir(yol):
+            continue
+        paket = types.ModuleType(ad)
+        paket.__path__ = [yol]
+        sys.modules[ad] = paket
+
+
 def aktif_dukkani_yenile():
     """Yorum yolunu bekletmez. Nabız, canlı odanın kodunu bellekte tutar."""
-    global _AKTIF_DUKKAN
+    global _AKTIF_DUKKAN, _AKTIF_DUKKAN_SON
+    # Oda kodu yalnızca yerel bot kapısı için kullanılır; uzak havuzda sorguya gerek yok.
+    if havuz_api_url():
+        return
+    simdi = time.time()
+    if simdi - _AKTIF_DUKKAN_SON < _AKTIF_DUKKAN_ARALIK:
+        return
+    _AKTIF_DUKKAN_SON = simdi
     try:
         import requests
 
@@ -147,15 +182,36 @@ def _post(url, payload):
     sir = (os.environ.get("WEBHOOK_SECRET") or "").strip()
     if sir:
         baslik["X-Webhook-Secret"] = sir
-    bekle = min(5, 3 if havuz_api_url() else 0.8)
+    if not _POST_SEMAFOR.acquire(blocking=False):
+        print("[ISCI] POST kuyrugu dolu, atlandi: %s" % url, flush=True)
+        return
 
     def _gonder():
         try:
             import requests
 
-            requests.post(url, json=payload, headers=baslik or None, timeout=bekle)
-        except Exception:
-            pass
+            for deneme in (1, 2):
+                try:
+                    yanit = requests.post(url, json=payload, headers=baslik or None, timeout=_POST_BEKLE)
+                except (requests.Timeout, requests.ConnectionError) as hata:
+                    if deneme == 1:
+                        print("[ISCI] POST yeniden denenecek (%s): %s" % (url, str(hata)[:140]), flush=True)
+                        time.sleep(1.0)
+                        continue
+                    print("[ISCI] POST basarisiz (%s): %s" % (url, str(hata)[:140]), flush=True)
+                    return
+                kod = int(getattr(yanit, "status_code", 0) or 0)
+                if kod in (502, 503, 504) and deneme == 1:
+                    print("[ISCI] POST %s, yeniden denenecek (%s)" % (kod, url), flush=True)
+                    time.sleep(1.0)
+                    continue
+                if kod >= 400:
+                    print("[ISCI] POST hata %s (%s)" % (kod, url), flush=True)
+                return
+        except Exception as hata:
+            print("[ISCI] POST hatasi (%s): %s" % (url, str(hata)[:140]), flush=True)
+        finally:
+            _POST_SEMAFOR.release()
 
     threading.Thread(target=_gonder, daemon=True).start()
 
@@ -967,6 +1023,7 @@ def main():
             os.remove(_DUR_YOL)
         except Exception:
             pass
+    _hafif_paketler()
     durum_yaz("baglaniyor", "İşçi başladı", hedef=str(arg.hedef or "")[:500])
     aktif_dukkani_yenile()
     threading.Thread(target=_kalp, daemon=True).start()
