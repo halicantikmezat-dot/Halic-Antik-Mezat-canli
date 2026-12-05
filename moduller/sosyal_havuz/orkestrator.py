@@ -816,6 +816,110 @@ def _gelen_hedefler(veri):
     return kayit
 
 
+_YAYIN = {"zaman": 0.0, "durum": None, "acik_goruldu": False, "kapali_tur": 0}
+_YAYIN_ONBELLEK_SN = 4.0
+
+
+def _uzak_yayin_aktif(uzak):
+    """PC destekli mod: gerçek yayın durumu ana sunucudadır (HAVUZ_API_URL). Okunamazsa None."""
+    from urllib.request import Request, urlopen
+
+    try:
+        with urlopen(Request(uzak + "/api/canli-yayin/durum", headers={"Accept": "application/json"}), timeout=1.5) as yanit:
+            if int(getattr(yanit, "status", 200) or 200) != 200:
+                return None
+            veri = json.loads(yanit.read(65536).decode("utf-8", "replace"))
+    except Exception:
+        return None
+    if not isinstance(veri, dict):
+        return None
+    return bool(str(veri.get("aktif_dukkan") or "").strip())
+
+
+def yayin_durumu(taze=False):
+    """True: "diger" yayını açık, False: kesin kapalı, None: bilinmiyor (bilinmiyorsa mevcut davranış korunur).
+
+    Yerelde bellekten (kilitsiz, ucuz), HAVUZ_API_URL varsa ana sunucudan 4 sn önbellekli okunur.
+    """
+    simdi = time.time()
+    if not taze and simdi - _YAYIN["zaman"] < _YAYIN_ONBELLEK_SN:
+        return _YAYIN["durum"]
+    durum = None
+    try:
+        uzak = havuz_api_url()
+        if uzak:
+            durum = _uzak_yayin_aktif(uzak)
+        else:
+            from moduller.sosyal_havuz import durum_deposu as D
+
+            durum = bool(str(D.BELLEK.get("aktif_dukkan") or "").strip())
+    except Exception:
+        durum = None
+    _YAYIN["zaman"] = simdi
+    _YAYIN["durum"] = durum
+    return durum
+
+
+def _yayin_gecisini_isle(durum):
+    """Açık görülen yayın kesin kapalı görülünce (3 tur ~15 sn) açık kalan işçileri bir kez temizler."""
+    if durum is True:
+        _YAYIN["acik_goruldu"] = True
+        _YAYIN["kapali_tur"] = 0
+    elif durum is False:
+        _YAYIN["kapali_tur"] += 1
+        if _YAYIN["acik_goruldu"] and _YAYIN["kapali_tur"] >= 3:
+            _YAYIN["acik_goruldu"] = False
+            yayin_kapandi_temizle()
+
+
+def yayin_kapandi_temizle():
+    """Yayın kapanınca tüm platform ve çoklu hesap işçilerini (Chrome dahil) arka planda temiz kapatır.
+
+    Hedef adresleri saklı kalır; yayın yeniden açılınca bağlanma eskisi gibi çalışır.
+    Yayın bu arada yeniden açıldıysa (yarış) hiçbir şey yapmaz. Render'da işçi olmadığından atlanır.
+    """
+    if _gozetci_devre_disi_mi():
+        return False
+
+    def _is():
+        try:
+            if yayin_durumu(taze=True) is True:
+                return
+            with _karar():
+                if yayin_durumu() is True:
+                    return
+                kayit = _hedefleri_oku()
+                for kod, _ad in PLATFORMLAR:
+                    kayit[kod]["istenen"] = False
+                coklu = kayit.get("coklu") or {}
+                for satir in coklu.values():
+                    if isinstance(satir, dict):
+                        satir["istenen"] = False
+                _hedefleri_yaz(kayit)
+            anahtarlar = list(coklu.keys())
+            for kod, _ad in PLATFORMLAR:
+                _istek_no(kod)
+            for anahtar in anahtarlar:
+                _istek_no(anahtar)
+            for kod, _ad in PLATFORMLAR:
+                try:
+                    _durdur_bir(kod)
+                except Exception as hata:
+                    print("[SOSYAL ORKESTRATOR] %s kapatilamadi: %s" % (kod, hata), flush=True)
+            for anahtar in anahtarlar:
+                try:
+                    with _karar():
+                        _durdur_slot(anahtar, istenen_sil=True)
+                except Exception as hata:
+                    print("[SOSYAL ORKESTRATOR] slot kapatilamadi: %s" % hata, flush=True)
+        except Exception as hata:
+            print("[SOSYAL ORKESTRATOR] yayin kapandi temizligi: %s" % hata, flush=True)
+            _db_hedef_oturumu_geri_al()
+
+    threading.Thread(target=_is, name="orkestrator-yayin-kapandi", daemon=True).start()
+    return True
+
+
 def _gozetci_dongu():
     try:
         from gevent.monkey import get_original
@@ -833,6 +937,8 @@ def _gozetci_dongu():
 
 def _gozetci_turu():
     simdi = time.time()
+    yayin = yayin_durumu()
+    _yayin_gecisini_isle(yayin)
     kayit = _hedefleri_oku()
     for kod, _ad in PLATFORMLAR:
         try:
@@ -859,6 +965,8 @@ def _gozetci_turu():
                 zaman = _YENIDEN.get(kod) or 0
             if zaman and simdi < zaman:
                 continue
+            if yayin is False:
+                continue  # yayın kapalı: kopan işçiyi/Chrome'u yeniden açma
             _durum_not(kod, "baglaniyor", "Kopan işçi yeniden bağlanıyor")
             kod_sonuc, _mesaj = _baslat_bir(kod, satir.get("hedef") or "")
             with _KILIT:
@@ -872,7 +980,7 @@ def _gozetci_turu():
             _durum_not(kod, "hata", str(hata)[:180])
             print("[SOSYAL ORKESTRATOR] %s gozetci: %s" % (kod, hata), flush=True)
     try:
-        _gozetci_coklu(simdi)
+        _gozetci_coklu(simdi, yayin)
     except Exception as hata:
         print("[SOSYAL ORKESTRATOR] coklu gozetci: %s" % hata, flush=True)
     try:
@@ -881,7 +989,7 @@ def _gozetci_turu():
         print("[SOSYAL ORKESTRATOR] havuz baglanamadi: %s" % hata, flush=True)
 
 
-def _gozetci_coklu(simdi):
+def _gozetci_coklu(simdi, yayin=None):
     kayit = _hedefleri_oku()
     for anahtar, satir in list((kayit.get("coklu") or {}).items()):
         try:
@@ -922,6 +1030,8 @@ def _gozetci_coklu(simdi):
                 zaman = _YENIDEN.get(anahtar) or 0
             if zaman and simdi < zaman:
                 continue
+            if yayin is False:
+                continue  # yayın kapalı: kopan hesap işçisini yeniden açma
             _durum_not(anahtar, "baglaniyor", "Kopan işçi yeniden bağlanıyor")
             kod_sonuc, _mesaj = _baslat_coklu(platform, hedef)
             with _KILIT:
@@ -937,6 +1047,9 @@ def _gozetci_coklu(simdi):
 
 
 def _havuz_aktiflerini_bagla():
+    if yayin_durumu() is False:
+        return  # yayın kapalı: ne DB sorgusu ne yeni işçi/Chrome (yayın açılınca gözetçi bağlar)
+
     def _satirlari_oku():
         try:
             from moduller.cekirdek import app, db

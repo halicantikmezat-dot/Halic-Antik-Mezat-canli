@@ -1,0 +1,47 @@
+# MediaMTX v1.x — yalnızca RTMP alıcı/dağıtım kaynağı ("diger" odası için tek yol: live/yayin)
+# RAM tasarrufu için RTSP/HLS/WebRTC/SRT kapalı. Sürümünüzün yapılandırma anahtarlarını
+# `mediamtx --help` / resmi mediamtx.yml ile doğrulayın (anahtar adları sürümler arasında değişebilir).
+#
+# Yayın adresi (PC/Iriun köprüsü):  rtmp://VDS_IP:1935/live/yayin?user=pc&pass=PC_PAROLASI
+# Okuma (VDS ffmpeg -c copy):        rtmp://127.0.0.1:1935/live/yayin   (yalnızca localhost)
+
+logLevel: warn
+
+rtmp: yes
+rtmpAddress: :1935
+rtsp: no
+hls: no
+webrtc: no
+srt: no
+
+# Yerel durum API'si: vds_aktarici.py "yayın var mı?" kontrolü için (VDS_KAYNAK_DURUM_URL)
+api: yes
+apiAddress: 127.0.0.1:9997
+
+readTimeout: 10s
+writeTimeout: 10s
+writeQueueSize: 256
+
+authMethod: internal
+authInternalUsers:
+  # VDS içi süreçler (ingest ffmpeg yayın basar, dağıtım ffmpeg okur, API sorgusu)
+  - user: any
+    pass:
+    ips: ['127.0.0.1', '::1']
+    permissions:
+      - action: publish
+        path: live/yayin
+      - action: read
+        path: live/yayin
+      - action: api
+  # PC köprüsü (Iriun/kamera -> PC -> VDS). Parolayı değiştirin; güvenlik duvarında yalnızca PC IP'sine 1935 açın.
+  - user: pc
+    pass: DEGISTIR_PC_PAROLASI
+    ips: []
+    permissions:
+      - action: publish
+        path: live/yayin
+
+paths:
+  live/yayin:
+    maxReaders: 12

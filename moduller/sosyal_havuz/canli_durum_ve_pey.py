@@ -67,6 +67,12 @@ def _komut_guncel(nesil):
         return int(D.KOMUT_NESLI) == int(nesil or 0)
 
 
+def aktif_dukkan_hafif():
+    """Yorum başına JSON kopyası (D.kopya) yerine yalnızca aktif dükkan kodunu kilit altında okur."""
+    with D.KILIT:
+        return str(D.BELLEK.get("aktif_dukkan") or "")
+
+
 def _sade_dukkan_adi(ham):
     kat = str(ham or "").strip().lower()
     for eski, yeni in (("ı", "i"), ("ş", "s"), ("ğ", "g"), ("ü", "u"), ("ö", "o"), ("ç", "c")):
@@ -104,7 +110,7 @@ def _hedef_dukkan(istenen):
     kod = _dukkan_kodu(istenen) if str(istenen or "").strip() else ""
     if kod:
         return kod
-    return str(D.kopya().get("aktif_dukkan") or "")
+    return aktif_dukkan_hafif()
 
 
 def _platform_coz(ham):
@@ -115,7 +121,7 @@ def _platform_coz(ham):
 def _duyuru_hazir(kayit, kod):
     ozel = str((kayit or {}).get("duyuru_metni") or "").strip()
     ad = D.dukkan_adi(kod)
-    link = D.SITE + "/?dukkan=" + (kod or "gumus")
+    link = D.SITE + "/?dukkan=" + (kod or D.SABIT_CANLI_DUKKAN)
     if ozel:
         return ozel.replace("{dukkan_adi}", ad).replace("{dukkan}", kod or "").replace("{link}", link)
     return (
@@ -150,7 +156,7 @@ def _ayarlar_paketi():
         "webhook_url": kayit.get("webhook_url") or "",
         "webhook_env": bool(D.guvenli_url(os.environ.get("MAKE_N8N_WEBHOOK_URL") or "")),
         "duyuru_metni": kayit.get("duyuru_metni") or "",
-        "duyuru_hazir": _duyuru_hazir(kayit, kod or "gumus"),
+        "duyuru_hazir": _duyuru_hazir(kayit, kod or D.SABIT_CANLI_DUKKAN),
         "taslaklar": kayit.get("taslaklar") or {},
         "restream_rtmp_url": kayit.get("restream_rtmp_url") or "",
         "restream_stream_key": _stream_key_maskele(ham_anahtar),
@@ -367,7 +373,7 @@ def _olay_yayinla(kayit):
     )
 
 
-def _yorum_yayinla(dukkan, platform, kullanici, mesaj, reji_ek=None):
+def _yorum_yayinla(dukkan, platform, kullanici, mesaj, reji_ek=None, sadece_yonetici=False):
     if D.socketio is None:
         return
     paket = {
@@ -381,6 +387,9 @@ def _yorum_yayinla(dukkan, platform, kullanici, mesaj, reji_ek=None):
     }
     if (reji_ek or {}).get("yanit"):
         paket["bant"] = False
+    if sadece_yonetici:
+        D.socketio.emit("yeni_canli_yorum", paket, room="admin_room")
+        return
     D.socketio.emit("yeni_canli_yorum", paket, room=dukkan)
     if dukkan != "admin_room":
         D.socketio.emit("yeni_canli_yorum", paket, room="admin_room")
@@ -457,8 +466,10 @@ def mukerrer_kapisi(platform, kullanici, mesaj):
     anahtar = platform_adi.casefold() + "\n" + ad + "\n" + metin
     simdi = time.time()
     with D.KILIT:
-        for k in [k for k, an in D.MUKERRER_YORUM.items() if simdi - an >= 10]:
-            D.MUKERRER_YORUM.pop(k, None)
+        # Süresi dolanları her yorumda taramak yerine yalnızca tablo şişince temizle (kontrol zaten süreyi denetler).
+        if len(D.MUKERRER_YORUM) > 60:
+            for k in [k for k, an in D.MUKERRER_YORUM.items() if simdi - an >= 10]:
+                D.MUKERRER_YORUM.pop(k, None)
         son = D.MUKERRER_YORUM.get(anahtar)
         if son is not None and simdi - son < 10:
             return True
@@ -503,6 +514,15 @@ def _kopru_platformu_mu(platform):
 
 
 def _aktif_sayac_odasi():
+    try:
+        from moduller.yayin_koprusu.mezat_motoru import _aktif_yayin_dukkani
+
+        aday = _aktif_yayin_dukkani()
+        anahtar_aday = str(aday or "").strip().lower()
+        if anahtar_aday and (not D.dukkanlar or anahtar_aday in D.dukkanlar):
+            return anahtar_aday
+    except Exception:
+        pass
     odalar = D.odalar if isinstance(D.odalar, dict) else {}
     urunlu = ""
     for kod, oda in list(odalar.items()):
@@ -671,6 +691,25 @@ def _ozel_kilit_sessiz_zorunlu(dukkan):
         return True
 
 
+def oda_kodu_coz(dukkan="", platform="", hedef_zorunlu=False, yerel_kopru=False):
+    """Yorum gönderimi ve dinleme tarafı için tek oda kuralı.
+
+    Sıra: açık hedef oda, canlı yayın odası, köprü platformunda aktif sahne odası,
+    istenen/aktif dükkan, yerel köprüde sabit canlı dükkan.
+    """
+    kod = _dukkan_kodu(dukkan) if hedef_zorunlu and str(dukkan or "").strip() else ""
+    if kod:
+        return kod
+    if aktif_dukkan_hafif() == D.SABIT_CANLI_DUKKAN:
+        return D.SABIT_CANLI_DUKKAN
+    if _kopru_platformu_mu(platform):
+        return _aktif_sayac_odasi()
+    kod = _hedef_dukkan(dukkan)
+    if not kod and yerel_kopru:
+        kod = D.SABIT_CANLI_DUKKAN
+    return kod
+
+
 def havuz_yorumu_isle(dukkan, platform, kullanici, mesaj, yerel_kopru=False, hedef_zorunlu=False, yedek_nik=""):
     platform_adi = _platform_coz(platform)
     if not platform_adi:
@@ -679,15 +718,7 @@ def havuz_yorumu_isle(dukkan, platform, kullanici, mesaj, yerel_kopru=False, hed
     metin = str(mesaj or "").strip()[:500]
     if not metin:
         return {"success": False, "kod": 400, "mesaj": "Boş yorum işlenmez."}
-    kod = _dukkan_kodu(dukkan) if hedef_zorunlu and str(dukkan or "").strip() else ""
-    if not kod and str(D.kopya().get("aktif_dukkan") or "") == D.SABIT_CANLI_DUKKAN:
-        kod = D.SABIT_CANLI_DUKKAN
-    elif not kod and _kopru_platformu_mu(platform):
-        kod = _aktif_sayac_odasi()
-    elif not kod:
-        kod = _hedef_dukkan(dukkan)
-        if not kod and yerel_kopru:
-            kod = D.SABIT_CANLI_DUKKAN
+    kod = oda_kodu_coz(dukkan, platform, hedef_zorunlu, yerel_kopru)
     if not kod:
         return {"success": False, "kod": 409, "mesaj": "Aktif canlı yayın yok."}
     if mukerrer_kapisi(platform_adi, ad, metin):
@@ -703,6 +734,13 @@ def havuz_yorumu_isle(dukkan, platform, kullanici, mesaj, yerel_kopru=False, hed
         print(f"[SOSYAL UYELIK] kapi atlandi: {hata}", flush=True)
         karar = {"dur": "sessiz"} if _ozel_kilit_sessiz_zorunlu(kod) else None
     dur = karar.get("dur") if isinstance(karar, dict) else "eski"
+    if dur in ("sessiz", "baglandi", "hemen_al"):
+        # Kilit yalnızca pey/alımı durdurur; düz yorum kutuya düşmeye devam eder.
+        # Bağlantı kodu içeren mesaj izleyici odasına değil yalnızca yönetici kutusuna gider.
+        try:
+            _yorum_yayinla(kod, platform_adi, ad, metin, sadece_yonetici=(dur == "baglandi"))
+        except Exception as hata:
+            print(f"[CANLI YAYIN] kilitli yorum yayini atlandi: {hata}", flush=True)
     if dur in ("sessiz", "baglandi"):
         return {"success": True, "tip": "yorum", "pey": False, "dukkan": kod, "mesaj": ""}
     if dur == "hemen_al":
@@ -804,10 +842,32 @@ def _restream_kopru_durdur():
         pass
 
 
+def _restream_yayin_acik_mi():
+    """Parça yolu için ucuz canlılık denetimi: önce bellek; kapalı görünürse Redis'li tam denetim. Belirsizse açık say."""
+    if aktif_dukkan_hafif() == D.SABIT_CANLI_DUKKAN:
+        return True
+    try:
+        return bool(ozel_yayin_acik_mi())
+    except Exception:
+        return True
+
+
 def _restream_parca_al(veri):
     """Tarayıcı kamera/mikrofon parçasını Render'da FFmpeg açmadan doğrudan VDS (94.102.2.52) alıcısına iletir."""
     if not _yonetici_mi():
         return {"success": False, "mesaj": "Yetki yok."}
+    if not _restream_yayin_acik_mi():
+        # Yayın kapalıyken VDS'ye parça/ffmpeg zorlama (tarayıcı kaydı durdurup yayın açılınca yeniden başlatır).
+        return {
+            "success": False,
+            "restream": False,
+            "vds": True,
+            "vds_canli": False,
+            "vds_izole": True,
+            "hedef_sayisi": 0,
+            "yayin_kapali": True,
+            "mesaj": "Canlı yayın kapalı; parça alınmadı.",
+        }
     veri = veri if isinstance(veri, dict) else {}
     parca = str(veri.get("parca") or "")
     baslik = bool(veri.get("baslik"))
@@ -879,12 +939,14 @@ def _baslat(veri):
     kod = _dukkan_kodu(veri.get("dukkan"))
     if kod != D.SABIT_CANLI_DUKKAN:
         return {"success": False, "mesaj": "Özel canlı yayın yalnızca Diğer - Her Şey dükkanında başlatılır."}
+    esle = False
     with D.KILIT:
         kayit = D.kopya()
         if D.BASLAT_SURUYOR or str(kayit.get("aktif_dukkan") or "") == D.SABIT_CANLI_DUKKAN:
             zaten = True
             anlik = None
             nesil = D.KOMUT_NESLI
+            esle = not D.BASLAT_SURUYOR  # yayın zaten açık (başlatma sürmüyor): tek tuşla toparlama
         else:
             zaten = False
             D.BASLAT_SURUYOR = True
@@ -902,13 +964,23 @@ def _baslat(veri):
             D.BELLEK.update(kayit)
             anlik = D.damgali_anlik()
     if zaten:
+        if esle:
+            # Yayın açıkken Başlat'a tekrar basmak düşmüş dinleyici/aktarım bayraklarını idempotent biçimde eşler.
+            try:
+                _restream_istek_guncelle()
+                _hub_isci(
+                    lambda: M.platform_dinleyici_baslat(None, nesil) if _komut_guncel(nesil) else None,
+                    "canli-dinleyici",
+                )
+            except Exception as hata:
+                print(f"[CANLI YAYIN] yeniden esleme atlandi: {hata}", flush=True)
         paket = herkese_acik_durum()
         paket["success"] = True
         paket["ayarlar"] = _ayarlar_paketi()
         paket["mesaj"] = "Diğer - Her Şey canlı yayını zaten açık."
         return paket
     try:
-        if D.anlik_bayat_mi(anlik) and str(D.kopya().get("aktif_dukkan") or "") != D.SABIT_CANLI_DUKKAN:
+        if D.anlik_bayat_mi(anlik) and aktif_dukkan_hafif() != D.SABIT_CANLI_DUKKAN:
             paket = herkese_acik_durum()
             paket["success"] = True
             paket["ayarlar"] = _ayarlar_paketi()
@@ -924,8 +996,7 @@ def _baslat(veri):
         except Exception as hata:
             print(f"[CANLI YAYIN] web push atlandi: {hata}", flush=True)
         _otonom_pas_uygula(True)
-        with D.KILIT:
-            hala = str(D.kopya().get("aktif_dukkan") or "") == D.SABIT_CANLI_DUKKAN
+        hala = aktif_dukkan_hafif() == D.SABIT_CANLI_DUKKAN
         if not hala:
             _hub_isci(lambda: M.platform_dinleyici_durdur(nesil) if _komut_guncel(nesil) else None, "canli-dinleyici-kapat")
             _restream_kopru_durdur()
@@ -1046,8 +1117,8 @@ def _durdur_korumasi_acik():
 
 def ozel_yayin_acik_mi():
     if _durdur_korumasi_acik():
-        return str(D.kopya().get("aktif_dukkan") or "") == D.SABIT_CANLI_DUKKAN
-    yerel = str(D.kopya().get("aktif_dukkan") or "")
+        return aktif_dukkan_hafif() == D.SABIT_CANLI_DUKKAN
+    yerel = aktif_dukkan_hafif()
     if D.REDIS is not None:
         uzak = K._redis_oku()
         if isinstance(uzak, dict):
@@ -1128,7 +1199,12 @@ def meta_webhook_yaniti():
     yerel = M._yerel_istek_mi() or not _hedef_dukkan("")
     sonuclar = []
     for satir in satirlar[:20]:
-        oda = M._meta_hedef_oda(satir)
+        kayitli_hesap, oda = M._meta_hedef_oda_ayrintili(satir)
+        if kayitli_hesap and not oda and aktif_dukkan_hafif() != D.SABIT_CANLI_DUKKAN:
+            # Havuza kayıtlı hesap, "O An Yayındaki Dükkan" hedefli ama Diğer yayında değil:
+            # yorum başka bir sayaç odasına (ör. gumus) kaymasın.
+            sonuclar.append({"success": False, "kod": 409, "mesaj": "Aktif canlı yayın yok."})
+            continue
         arguman = (
             satir.get("platform") or satir.get("kaynak") or "",
             satir.get("kullanici") or satir.get("username") or satir.get("user") or "",
@@ -1168,6 +1244,27 @@ def webhook_yorum_yaniti():
     veri = request.get_json(silent=True) or {}
     if not (M._yerel_istek_mi() or M.webhook_kabul(veri)):
         return jsonify({"success": False, "mesaj": "Köprü anahtarı geçersiz."}), 401
+    if isinstance(veri, list):
+        sonuclar = []
+        for oge in veri[:20]:
+            if not isinstance(oge, dict):
+                continue
+            sonuclar.append(
+                havuz_yorumu_isle(
+                    str(oge.get("dukkan") or oge.get("shop") or "").strip(),
+                    oge.get("platform") or oge.get("kaynak") or "",
+                    oge.get("kullanici") or oge.get("username") or oge.get("user") or "",
+                    oge.get("mesaj") or oge.get("message") or oge.get("comment") or "",
+                    yedek_nik=oge.get("gorunen_ad") or oge.get("nickname") or oge.get("display_name") or "",
+                )
+            )
+        govdeler = [{anahtar: deger for anahtar, deger in oge.items() if anahtar != "kod"} for oge in sonuclar]
+        if any(oge.get("success") for oge in sonuclar):
+            return jsonify({"success": True, "adet": len([o for o in sonuclar if o.get("success")]), "sonuclar": govdeler})
+        kodlar = [int(oge.get("kod") or 400) for oge in sonuclar]
+        return jsonify({"success": False, "adet": 0, "sonuclar": govdeler}), (409 if 409 in kodlar else (429 if 429 in kodlar else 400))
+    if not isinstance(veri, dict):
+        return jsonify({"success": False, "mesaj": "Geçersiz yük."}), 400
     dukkan = str(veri.get("dukkan") or veri.get("shop") or "").strip()
     platform = veri.get("platform") or veri.get("kaynak") or ""
     kullanici = veri.get("kullanici") or veri.get("username") or veri.get("user") or ""

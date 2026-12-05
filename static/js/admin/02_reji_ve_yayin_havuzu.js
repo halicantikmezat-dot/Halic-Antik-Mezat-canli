@@ -40,8 +40,16 @@
         if (anahtar && document.activeElement !== anahtar && Object.prototype.hasOwnProperty.call(ayar, 'restream_stream_key')) {
             anahtar.value = ayar.restream_stream_key || '';
         }
-        if (kamera && document.activeElement !== kamera && ayar.restream_video_id && restreamSecenekVar(kamera, ayar.restream_video_id)) {
-            kamera.value = ayar.restream_video_id;
+        if (kamera && document.activeElement !== kamera) {
+            // Kamera bu tarayıcıya bağlıdır: bu tarayıcıdaki son seçim (otomatik dahil) sunucu değerinden önceliklidir.
+            const tercih = kameraTercihOku();
+            const hedefId = tercih ? String(tercih.id || '') : String(ayar.restream_video_id || '');
+            if (hedefId) {
+                if (!restreamSecenekVar(kamera, hedefId)) kameraYerTutucuEkle(kamera, hedefId, tercih && tercih.etiket);
+                kamera.value = hedefId;
+            } else if (tercih) {
+                kamera.value = '';
+            }
         }
         if (mikrofon && document.activeElement !== mikrofon && ayar.restream_audio_id && restreamSecenekVar(mikrofon, ayar.restream_audio_id)) {
             mikrofon.value = ayar.restream_audio_id;
@@ -59,11 +67,49 @@
         return Array.from(secim.options).some(function (oge) { return oge.value === deger; });
     }
 
+    // Kamera/kaynak soyutlaması: Iriun yalnızca varsayılan öncelik listesinin ilk kalemidir.
+    // Başka kaynak eklemek için sayfada window.halicKameraOncelik = ['iriun', 'droidcam', 'obs'] gibi tanımlanır.
+    function kameraOncelikListesi() {
+        const ozel = window.halicKameraOncelik;
+        const ham = Array.isArray(ozel) && ozel.length ? ozel : ['iriun', 'droidcam', 'epoccam', 'camo', 'ivcam'];
+        return ham.map(function (x) { return String(x || '').toLowerCase(); }).filter(Boolean);
+    }
+
+    function kameraOnceligi(etiket) {
+        const ad = String(etiket || '').toLowerCase();
+        const liste = kameraOncelikListesi();
+        for (let i = 0; i < liste.length; i++) {
+            if (ad.indexOf(liste[i]) !== -1) return i;
+        }
+        return liste.length;
+    }
+
+    function kameraTercihOku() {
+        try {
+            const ham = window.localStorage && window.localStorage.getItem('halic_kamera_tercih');
+            const veri = ham ? JSON.parse(ham) : null;
+            return veri && typeof veri === 'object' ? veri : null;
+        } catch (e) { return null; }
+    }
+
+    function kameraTercihYaz(id, etiket) {
+        try {
+            if (window.localStorage) {
+                window.localStorage.setItem('halic_kamera_tercih', JSON.stringify({ id: String(id || ''), etiket: String(etiket || ''), an: Date.now() }));
+            }
+        } catch (e) {}
+    }
+
+    function kameraYerTutucuEkle(kutu, id, etiket) {
+        const oge = document.createElement('option');
+        oge.value = id;
+        oge.textContent = '(takılı değil) ' + (etiket || 'Seçilen kamera');
+        kutu.appendChild(oge);
+    }
+
     function restreamCihazSirasi(liste) {
         return liste.slice().sort(function (a, b) {
-            const aIriun = /iriun/i.test(a.label || '') ? 0 : 1;
-            const bIriun = /iriun/i.test(b.label || '') ? 0 : 1;
-            return aIriun - bIriun;
+            return kameraOnceligi(a.label) - kameraOnceligi(b.label);
         });
     }
 
@@ -83,6 +129,11 @@
             oge.textContent = etiket;
             secim.appendChild(oge);
         });
+        if (onceki && !restreamSecenekVar(secim, onceki) && id === 'cyRestreamKamera') {
+            // Seçili kamera çıkarıldı/koptu: seçimi sessizce "otomatik"e düşürme, geri takılınca yeniden kullanılsın.
+            const tercih = kameraTercihOku();
+            kameraYerTutucuEkle(secim, onceki, tercih && tercih.id === onceki ? tercih.etiket : '');
+        }
         if (onceki && restreamSecenekVar(secim, onceki)) secim.value = onceki;
     }
     function restreamCihazlariYukle() {
@@ -167,6 +218,25 @@
     let iriunBekleme = null;
     let iriunDenemeSuruyor = false;
     let iriunEtiketIzni = false;
+    let iriunDenemeBasi = 0;
+    let iriunDenemeJeton = 0;
+    let kaynakKayipDeneme = 0;
+    let kaynakBekliyor = false;
+    let restreamDuraklatildi = false;
+    let restreamDuraklatSure = 0;
+
+    // Yayın kapalıyken/sunucu parçayı reddedince kaydı durdurur; yayın tekrar açılınca senkron kaldığı yerden başlatır.
+    function restreamKaydiDuraklat(bekleMs) {
+        restreamDuraklatildi = true;
+        restreamDuraklatSure = Date.now() + (bekleMs || 0);
+        if (restreamKayit) {
+            restreamKayit.__durdu = true;
+            if (restreamKayit.state !== 'inactive') {
+                try { restreamKayit.stop(); } catch (e) {}
+            }
+        }
+        restreamKayit = null;
+    }
 
     function iriunCanliMi() {
         const kayit = canliYayinKaydi || {};
@@ -202,10 +272,36 @@
             const video = (liste || []).filter(function (cihaz) { return cihaz.kind === 'videoinput'; });
             const kutu = document.getElementById('cyRestreamKamera');
             const secili = kutu ? String(kutu.value || '') : String((restreamAlanlari().restream_video_id) || '');
-            if (secili && video.some(function (cihaz) { return cihaz.deviceId === secili; })) return secili;
-            if (kutu && kutu.selectedIndex > 0) return '';
-            const iriun = video.find(function (cihaz) { return /iriun/i.test(cihaz.label || ''); });
-            return iriun && iriun.deviceId ? String(iriun.deviceId) : '';
+            const tercih = kameraTercihOku();
+            const etiketli = function (cihaz) { return cihaz && cihaz.deviceId && String(cihaz.label || '').trim(); };
+            kaynakBekliyor = false;
+            // 1) Açıkça seçilen kaynak takılıysa onu kullan.
+            if (secili && video.some(function (cihaz) { return cihaz.deviceId === secili; })) {
+                kaynakKayipDeneme = 0;
+                return secili;
+            }
+            // 2) Seçilen kaynağın kimliği değiştiyse son seçimin etiketiyle yeniden eşle (aynı kamera, yeni kimlik).
+            if (tercih && tercih.etiket) {
+                const ayni = video.find(function (cihaz) { return etiketli(cihaz) && cihaz.label === tercih.etiket; });
+                if (ayni && (secili || tercih.id)) { kaynakKayipDeneme = 0; return String(ayni.deviceId); }
+            }
+            // 3) Seçili kaynak şu an yok (koptu/çıkarıldı): kısa süre geri gelmesini bekle, rastgele kameraya kayma.
+            if (secili) {
+                kaynakKayipDeneme += 1;
+                if (kaynakKayipDeneme <= 5) {
+                    kaynakBekliyor = true;
+                    return '';
+                }
+            }
+            // 4) Otomatik: öncelik listesindeki (Iriun, DroidCam...) ilk takılı kaynak; yoksa tarayıcı varsayılanı.
+            let enIyi = null;
+            let enIyiSira = kameraOncelikListesi().length;
+            video.forEach(function (cihaz) {
+                if (!etiketli(cihaz)) return;
+                const sira = kameraOnceligi(cihaz.label);
+                if (sira < enIyiSira) { enIyi = cihaz; enIyiSira = sira; }
+            });
+            return enIyi ? String(enIyi.deviceId) : '';
         }).catch(function () { return ''; });
     }
 
@@ -228,6 +324,8 @@
         }
         restreamKayit = null;
         restreamAkis = akis;
+        kaynakKayipDeneme = 0;
+        restreamDuraklatildi = false;
         if (typeof digerYayinSesIzleriniUygula === "function") digerYayinSesIzleriniUygula();
         iriunIzleriDinle(akis);
         if (deviceId) iriunSecimiYaz(deviceId);
@@ -270,9 +368,13 @@
             iriunBeklemeyiDurdur();
             return;
         }
-        if (iriunVideoCanli(restreamAkis) || iriunDenemeSuruyor) return;
+        if (iriunVideoCanli(restreamAkis)) return;
+        // Takılı kalmış (hiç dönmeyen) bir deneme bekleme döngüsünü kilitlemesin: 15 sn sonra yeni deneme açılır.
+        if (iriunDenemeSuruyor && Date.now() - iriunDenemeBasi < 15000) return;
         if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) return;
         iriunDenemeSuruyor = true;
+        iriunDenemeBasi = Date.now();
+        const jeton = ++iriunDenemeJeton;
         iriunCihazBul().then(function (deviceId) {
             if (deviceId || iriunEtiketIzni) return deviceId || '';
             iriunEtiketIzni = true;
@@ -282,6 +384,10 @@
             }).catch(function () { return ''; });
         }).then(function (deviceId) {
             if (!restreamAcik || !iriunCanliMi() || iriunVideoCanli(restreamAkis)) return null;
+            if (kaynakBekliyor && !deviceId) {
+                restreamDurumYaz('Seçili kamera/kaynak bekleniyor... Takılınca otomatik bağlanır.');
+                return null;
+            }
             const alan = restreamAlanlari();
             return restreamKameraAkisiAl({
                 restream_video_id: deviceId || '',
@@ -296,6 +402,11 @@
                 return { akis: akis, deviceId: secilen };
             });
         }).then(function (sonuc) {
+            if (jeton !== iriunDenemeJeton) {
+                // Eski (geç dönen) deneme: yeni deneme açıldıysa bu akışı bırak.
+                if (sonuc && sonuc.akis) sonuc.akis.getTracks().forEach(function (iz) { try { iz.stop(); } catch (e) {} });
+                return;
+            }
             iriunDenemeSuruyor = false;
             if (!sonuc) return;
             if (!restreamAcik || !iriunCanliMi()) {
@@ -305,6 +416,7 @@
             iriunBeklemeyiDurdur();
             iriunAkisiBagla(sonuc.akis, sonuc.deviceId);
         }).catch(function () {
+            if (jeton !== iriunDenemeJeton) return;
             iriunDenemeSuruyor = false;
             if (restreamAcik && iriunCanliMi() && !iriunVideoCanli(restreamAkis)) {
                 restreamDurumYaz('Kamera bağlantısı bekleniyor...');
@@ -341,6 +453,10 @@
             restreamKopruAc();
             return;
         }
+        if (restreamDuraklatildi && medyaGerekli && Date.now() >= restreamDuraklatSure && iriunVideoCanli(restreamAkis)) {
+            restreamDuraklatildi = false;
+            if (!restreamKayit || restreamKayit.state === 'inactive') restreamKaydiBaslat();
+        }
         if (!iriunVideoCanli(restreamAkis)) iriunBeklemeyiBaslat();
     }
 
@@ -363,6 +479,7 @@
 
     function restreamKaydiBaslat() {
         if (!restreamAkis || !window.MediaRecorder) return;
+        if (!iriunCanliMi()) return; // Diğer yayını kapalıyken parça akışı başlatma
         const mime = restreamMime(restreamAkis);
         const rec = restreamKayitAc(restreamAkis, mime);
         if (!rec) {
@@ -372,7 +489,12 @@
         const gidenMime = rec.mimeType || mime || '';
         let ilk = true;
         rec.ondataavailable = function (olay) {
-            if (!olay.data || !olay.data.size || !restreamAcik) return;
+            if (!olay.data || !olay.data.size || !restreamAcik || rec.__durdu) return;
+            if (!iriunCanliMi()) {
+                // Yayın kapandı: parça gönderme; açılınca senkron kaydı yeni başlıkla yeniden başlatır.
+                restreamKaydiDuraklat(0);
+                return;
+            }
             restreamParcaGonder(olay.data, ilk, rec.mimeType || gidenMime);
             ilk = false;
         };
@@ -404,6 +526,11 @@
                     })
                 }).then(function (yanit) { return yanit.json(); }).then(function (veri) {
                     if (!restreamAcik || !veri) return null;
+                    if (veri.yayin_kapali) {
+                        // Sunucu yayını kapalı görüyor: parça zorlama, kısa bekleyip senkronla yeniden dene.
+                        restreamKaydiDuraklat(5000);
+                        return null;
+                    }
                     if (Array.isArray(veri.hesaplar)) {
                         sosyalHavuzRozetleriGuncelle(veri.hesaplar);
                     }
@@ -530,6 +657,10 @@
     function restreamKopruKapat() {
         restreamAcik = false;
         restreamImza = '';
+        restreamDuraklatildi = false;
+        kaynakKayipDeneme = 0;
+        iriunDenemeJeton += 1; // yarıda kalan kamera denemeleri kapanmış köprüye akış bağlamasın
+        iriunDenemeSuruyor = false;
         iriunBeklemeyiDurdur();
         kameraYayininiKapat();
         if (restreamKayit && restreamKayit.state !== 'inactive') {
@@ -541,6 +672,28 @@
             restreamAkis = null;
         }
     }
+
+    // Kaynak değişimi: kullanıcı başka kamera seçince seçim hatırlanır, canlıysa akış yeni kaynağa geçer.
+    (function kameraKaynakDinleyicileri() {
+        const kutu = document.getElementById('cyRestreamKamera');
+        if (kutu && !kutu.dataset.kaynakDinleyici) {
+            kutu.dataset.kaynakDinleyici = '1';
+            kutu.addEventListener('change', function () {
+                const oge = kutu.options[kutu.selectedIndex];
+                const etiket = oge && kutu.value ? String(oge.textContent || '').replace(/^\(takılı değil\)\s*/, '') : '';
+                kameraTercihYaz(kutu.value, etiket);
+                kaynakKayipDeneme = 0;
+                if (restreamAcik && iriunCanliMi() && iriunVideoCanli(restreamAkis)) iriunAkisiDusur();
+            });
+        }
+        // Cihaz takılıp çıkarılınca listeyi tazele; kaynak bekleniyorsa 2 sn'lik döngüyü beklemeden hemen dene.
+        if (navigator.mediaDevices && typeof navigator.mediaDevices.addEventListener === 'function') {
+            navigator.mediaDevices.addEventListener('devicechange', function () {
+                restreamCihazlariYukle();
+                if (restreamAcik && iriunCanliMi() && !iriunVideoCanli(restreamAkis)) iriunYenidenDene();
+            });
+        }
+    })();
 
     function dukkanEtiketi(kod) {
         const ad = (dukkanlar[kod] && dukkanlar[kod].ad) || kod || "";
@@ -1053,18 +1206,21 @@
             if (onaySatir.style.display !== "none") onayKutusu.scrollTop = onayKutusu.scrollHeight;
             return;
         }
+        if (!data || typeof data !== "object") return;
+        const sohbetKutusu = document.getElementById("adminCanliSohbetAlani");
+        if (!sohbetKutusu) return;
         const bosUyari = document.getElementById("sohbetBosUyarisi");
         if (bosUyari) bosUyari.remove();
 
         toplamYorumSayisi++;
-        document.getElementById("yorumSayaci").innerText = toplamYorumSayisi + " Mesaj";
+        const yorumSayaciEl = document.getElementById("yorumSayaci");
+        if (yorumSayaciEl) yorumSayaciEl.innerText = toplamYorumSayisi + " Mesaj";
 
         const platformAd = data.platform || "Web";
         const rozet = platformSohbetRozeti(platformAd);
         if (data && data.havuz && data.rozet && String(data.rozet).indexOf(" - ") !== -1) {
             rozet.rozet.textContent = String(data.rozet);
         }
-        const sohbetKutusu = document.getElementById("adminCanliSohbetAlani");
         const yeniSatir = document.createElement("div");
         yeniSatir.setAttribute("data-dukkan", String((data && data.dukkan) || "").trim().toLowerCase());
         yeniSatir.style.cssText = "background:#18202c; border-left:3px solid " + rozet.kenar + "; padding:6px 10px; border-radius:4px; box-shadow:0 1px 3px rgba(0,0,0,0.3); font-size:11px;";

@@ -1,0 +1,10 @@
+# 8 GB VDS için toplam yayın altyapısı tavanı: bu slice altındaki tüm servisler birlikte bu sınırı aşamaz.
+# Kalan ~3 GB: işletim sistemi, veritabanı/Redis, SSH ve ani yükler için bırakılır.
+[Unit]
+Description=Halic yayin altyapisi (toplam kaynak siniri)
+
+[Slice]
+MemoryHigh=4500M
+MemoryMax=5G
+TasksMax=800
+CPUWeight=200

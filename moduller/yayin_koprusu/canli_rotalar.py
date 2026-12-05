@@ -421,7 +421,16 @@ def chat_mesaj_gonder():
     if veri.get("dukkan"):
         dukkan = dukkan_dogrula(veri.get("dukkan"))
     else:
-        dukkan = _aktif_yayin_dukkani() or "gumus"
+        dukkan = _aktif_yayin_dukkani()
+        if not dukkan:
+            # Diğer - Her Şey canlı yayındaysa ve sahnede ürün yoksa yorum "gumus"a kaymasın.
+            try:
+                from moduller.sosyal_havuz.canli_durum_ve_pey import aktif_dukkan_hafif
+
+                dukkan = "diger" if aktif_dukkan_hafif() == "diger" else ""
+            except Exception:
+                dukkan = ""
+        dukkan = dukkan or "gumus"
     platform = str(veri.get("platform", "Web") or "Web").strip()
     try:
         oturum_kid = int(session.get("kullanici_id") or session.get("musteri_id") or 0) or None

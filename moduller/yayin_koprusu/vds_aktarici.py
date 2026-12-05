@@ -10,10 +10,15 @@ import base64
 import hmac
 import json
 import os
+import re
+import signal
+import socket
 import subprocess
 import threading
 import time
+from collections import deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import urlparse
 
 import requests
 from flask import Blueprint, jsonify, request, session
@@ -34,6 +39,265 @@ VDS_INGEST_DURDUR_URL = (
     os.environ.get("VDS_INGEST_DURDUR_URL") or f"http://{VDS_IP}:{VDS_INGEST_PORT}/ingest/durdur"
 ).strip()
 _VDS_HTTP_OTURUM = requests.Session()
+
+
+def _ortam_sayi(ad, varsayilan):
+    try:
+        return float(os.environ.get(ad) or varsayilan)
+    except (TypeError, ValueError):
+        return float(varsayilan)
+
+
+VDS_INGEST_SAGLIK_URL = (
+    os.environ.get("VDS_INGEST_SAGLIK_URL") or VDS_INGEST_HTTP_URL.rsplit("/ingest/", 1)[0] + "/ingest/saglik"
+).strip()
+# Opsiyonel: yerel RTMP sunucusunun (MediaMTX) API adresi. Boşsa kaynak denetimi yapılmaz (eski davranış).
+# Örn: http://127.0.0.1:9997/v3/paths/get/live/yayin
+VDS_KAYNAK_DURUM_URL = (os.environ.get("VDS_KAYNAK_DURUM_URL") or "").strip()
+VDS_LOG_KLASOR = (
+    os.environ.get("VDS_LOG_KLASOR")
+    or os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "instance", "vds_log")
+)
+VDS_LOG_AZAMI_BAYT = int(_ortam_sayi("VDS_LOG_AZAMI_BAYT", 2 * 1024 * 1024))
+VDS_PASIF_TOLERANS_SN = _ortam_sayi("VDS_PASIF_TOLERANS_SN", 20)  # Render yeniden başlarken anlık "pasif" cevabına karşı
+VDS_BACKOFF_ILK_SN = _ortam_sayi("VDS_BACKOFF_ILK_SN", 2)
+VDS_BACKOFF_TAVAN_SN = _ortam_sayi("VDS_BACKOFF_TAVAN_SN", 120)
+VDS_KARARLI_SN = _ortam_sayi("VDS_KARARLI_SN", 60)  # bu kadar çalışıp düşen hedefte hata sayacı sıfırlanır
+# PC-direkt hedefler (ör. "tiktok,instagram"): VDS bu hedefleri açmaz, PC köprüsü doğrudan basar.
+_PC_DIREKT_HEDEFLER = {
+    x.strip().lower() for x in (os.environ.get("VDS_PC_DIREKT_HEDEFLER") or "").split(",") if x.strip()
+}
+
+# Dağıtım döngüsünün anlık özeti (aynı süreçteki ingest sağlık uç noktası okur).
+_DAGITIM_DURUM = {
+    "pasif": False,
+    "hedef_sayisi": 0,
+    "calisan": 0,
+    "hatali": 0,
+    "kaynak_canli": None,
+    "guncelleme": 0.0,
+    "hedef_durum": {},
+}
+
+
+def _surec_oldur(proc, sure=3.0, senkron=False):
+    """terminate -> sure içinde çıkmazsa kill -> wait. Varsayılan arka planda çalışır (çağıranı bloklamaz)."""
+    if proc is None:
+        return
+    try:
+        if proc.poll() is not None:
+            return
+    except Exception:
+        return
+    try:
+        proc.terminate()
+    except Exception:
+        pass
+
+    def _bekle():
+        try:
+            proc.wait(timeout=sure)
+        except subprocess.TimeoutExpired:
+            try:
+                proc.kill()
+            except Exception:
+                pass
+            try:
+                proc.wait(timeout=2)
+            except Exception:
+                pass
+        except Exception:
+            pass
+
+    if senkron:
+        _bekle()
+    else:
+        threading.Thread(target=_bekle, name="vds-kapat", daemon=True).start()
+
+
+def _url_maskele(url):
+    metin = str(url or "")
+    if "://" not in metin:
+        return "***"
+    taban = metin.rstrip("/").rpartition("/")[0]
+    return f"{taban}/***"
+
+
+def _stderr_toplayici(proc, kod, hedef_url, halka):
+    """ffmpeg stderr'ini boşaltır (pipe dolup süreci kilitlemesin), yayın anahtarını maskeler,
+    son satırları halkada tutar ve boyut sınırlı log dosyasına yazar."""
+    anahtar = str(hedef_url).rstrip("/").rsplit("/", 1)[-1]
+    maske = _url_maskele(hedef_url)
+    dosya = None
+    yazilan = 0
+    try:
+        os.makedirs(VDS_LOG_KLASOR, exist_ok=True)
+        yol = os.path.join(VDS_LOG_KLASOR, re.sub(r"[^A-Za-z0-9_.-]", "_", str(kod))[:60] + ".log")
+        boyut = os.path.getsize(yol) if os.path.exists(yol) else 0
+        dosya = open(yol, "w" if boyut > VDS_LOG_AZAMI_BAYT else "a", encoding="utf-8", errors="replace")
+    except Exception:
+        dosya = None
+    try:
+        for ham in iter(proc.stderr.readline, b""):
+            satir = ham.decode("utf-8", "replace").strip()
+            if not satir:
+                continue
+            satir = satir.replace(str(hedef_url), maske)
+            if len(anahtar) >= 8:
+                satir = satir.replace(anahtar, "***")
+            satir = satir[:300]
+            halka.append(satir)
+            if dosya is not None and yazilan < VDS_LOG_AZAMI_BAYT:
+                try:
+                    dosya.write(f"{time.strftime('%Y-%m-%d %H:%M:%S')} [{kod}] {satir}\n")
+                    dosya.flush()
+                    yazilan += len(satir) + 30
+                except Exception:
+                    dosya = None
+    except Exception:
+        pass
+    finally:
+        for nesne in (dosya, proc.stderr):
+            try:
+                if nesne is not None:
+                    nesne.close()
+            except Exception:
+                pass
+
+
+def _pc_direkt_mi(kod, hedef):
+    """PC'nin doğrudan bastığı hedefler VDS dağıtımında atlanır (esnek PC destekli akış)."""
+    if isinstance(hedef, dict) and (hedef.get("pc_direkt") or str(hedef.get("dagitim") or "").lower() == "pc"):
+        return True
+    if not _PC_DIREKT_HEDEFLER:
+        return False
+    adaylar = {str(kod).lower()}
+    if isinstance(hedef, dict):
+        adaylar.update(str(hedef.get(a) or "").lower() for a in ("id", "platform", "ad"))
+    return bool(adaylar & _PC_DIREKT_HEDEFLER)
+
+
+def _tcp_acik(host, port, sure=0.5):
+    try:
+        with socket.create_connection((host, int(port)), timeout=sure):
+            return True
+    except Exception:
+        return False
+
+
+def _kaynak_canli_mi():
+    """Yerel RTMP kaynağında yayın var mı? True/False; belirlenemezse None (None => engelleme yapılmaz)."""
+    if not VDS_KAYNAK_DURUM_URL:
+        return None
+    try:
+        yanit = requests.get(VDS_KAYNAK_DURUM_URL, timeout=(0.5, 1.0))
+        if yanit.status_code == 404:
+            return False
+        if yanit.status_code != 200:
+            return None
+        veri = yanit.json()
+        if isinstance(veri, dict) and "ready" in veri:
+            return bool(veri.get("ready"))
+        return None
+    except Exception:
+        return None
+
+
+def _bellek_ozeti():
+    """Linux /proc üzerinden bellek özeti; ölçülemezse alanlar None (hata fırlatmaz)."""
+    sonuc = {"toplam_mb": None, "musait_mb": None, "kullanim_yuzde": None, "surec_rss_mb": None, "yuk_1dk": None}
+    try:
+        deger = {}
+        with open("/proc/meminfo", "r", encoding="ascii", errors="ignore") as f:
+            for satir in f.read().splitlines()[:60]:
+                ad, _, geri = satir.partition(":")
+                parcalar = geri.split()
+                if parcalar:
+                    deger[ad.strip()] = int(parcalar[0])
+        toplam = deger["MemTotal"]
+        musait = deger.get("MemAvailable", deger.get("MemFree", 0))
+        sonuc["toplam_mb"] = toplam // 1024
+        sonuc["musait_mb"] = musait // 1024
+        sonuc["kullanim_yuzde"] = round(100.0 * (toplam - musait) / toplam, 1)
+    except Exception:
+        pass
+    try:
+        with open("/proc/self/status", "r", encoding="ascii", errors="ignore") as f:
+            for satir in f:
+                if satir.startswith("VmRSS:"):
+                    sonuc["surec_rss_mb"] = int(satir.split()[1]) // 1024
+                    break
+    except Exception:
+        pass
+    try:
+        sonuc["yuk_1dk"] = round(os.getloadavg()[0], 2)
+    except Exception:
+        pass
+    return sonuc
+
+
+def _saglik_paketi(ingest_durum=None):
+    """VDS üzerinde gerçek sağlık ölçümü: RTMP portu, ingest ffmpeg, dağıtım süreçleri, bellek. Asla istisna fırlatmaz."""
+    ingest_durum = ingest_durum or {}
+    try:
+        proc = ingest_durum.get("proc")
+        ingest_calisiyor = bool(proc is not None and proc.poll() is None)
+        ayrik = urlparse(VDS_RTMP_KAYNAK)
+        rtmp_acik = _tcp_acik(ayrik.hostname or "127.0.0.1", ayrik.port or 1935)
+        kaynak = _kaynak_canli_mi()
+        bellek = _bellek_ozeti()
+        dagitim = {k: v for k, v in _DAGITIM_DURUM.items() if k != "hedef_durum"}
+        sorunlar = []
+        if not rtmp_acik:
+            sorunlar.append("rtmp_kapali")
+        if bellek.get("kullanim_yuzde") is not None and bellek["kullanim_yuzde"] >= 90:
+            sorunlar.append("bellek_yuksek")
+        if dagitim["hedef_sayisi"] and dagitim["hatali"] >= dagitim["hedef_sayisi"]:
+            sorunlar.append("tum_hedefler_hatali")
+        return {
+            "saglik": "dusuk" if sorunlar else "iyi",
+            "sorunlar": sorunlar,
+            "rtmp_acik": rtmp_acik,
+            "kaynak_canli": kaynak,
+            "ingest_ffmpeg": ingest_calisiyor,
+            "ingest_mime": ingest_durum.get("mime") or "",
+            "ingest_son_hata": str(ingest_durum.get("son_hata") or "")[:200],
+            "ingest_yas_sn": int(time.time() - ingest_durum["basla"]) if ingest_calisiyor and ingest_durum.get("basla") else 0,
+            "dagitim": dagitim,
+            "bellek": bellek,
+        }
+    except Exception as hata:
+        return {"saglik": "dusuk", "sorunlar": ["olcum_hatasi"], "hata": str(hata)[:200]}
+
+
+_SAGLIK_ONBELLEK = {"zaman": 0.0, "veri": None}
+
+
+def _vds_saglik_olc():
+    """Render tarafı: VDS ingest sağlık uç noktasını kısa zaman aşımıyla sorgular (5 sn önbellek, asla bloklamaz/fırlatmaz)."""
+    simdi = time.monotonic()
+    onbellek = _SAGLIK_ONBELLEK["veri"]
+    if onbellek is not None and simdi - _SAGLIK_ONBELLEK["zaman"] < 5.0:
+        return onbellek
+    sonuc = {"erisilebilir": False, "saglik": "yok", "hata": "", "vds": {}}
+    try:
+        yanit = _VDS_HTTP_OTURUM.get(VDS_INGEST_SAGLIK_URL, headers=_vds_istek_basliklari(), timeout=(1.0, 1.5))
+        if yanit.status_code == 200:
+            veri = yanit.json()
+            sonuc.update({
+                "erisilebilir": True,
+                "saglik": str(veri.get("saglik") or "bilinmiyor"),  # eski VDS sürümü bu alanı döndürmez
+                "vds": veri if isinstance(veri, dict) else {},
+            })
+        else:
+            sonuc["hata"] = f"VDS sağlık uç noktası HTTP {yanit.status_code} döndürdü."
+    except requests.exceptions.RequestException as hata:
+        sonuc["hata"] = f"VDS'e ({VDS_IP}:{VDS_INGEST_PORT}) erişilemedi: {type(hata).__name__}"
+    except Exception as hata:
+        sonuc["hata"] = f"VDS sağlık ölçümü başarısız: {str(hata)[:120]}"
+    _SAGLIK_ONBELLEK["zaman"] = simdi
+    _SAGLIK_ONBELLEK["veri"] = sonuc
+    return sonuc
 
 
 def _vds_yetkili_mi():
@@ -142,14 +406,22 @@ def _tum_aktif_vds_hedefleri():
 
 @vds_bp.route("/api/vds/saglik", methods=["GET"])
 def vds_saglik():
-    return jsonify({
-        "success": True,
+    olcum = _vds_saglik_olc()
+    govde = {
+        "success": bool(olcum["erisilebilir"]),
         "vds_ip": VDS_IP,
         "kaynak_rtmp": VDS_RTMP_KAYNAK,
         "global_rtmp": VDS_GLOBAL_RTMP,
         "render_ffmpeg": False,
         "izole": True,
-    })
+        "erisilebilir": bool(olcum["erisilebilir"]),
+        "saglik": olcum["saglik"],
+    }
+    if not olcum["erisilebilir"]:
+        govde["hata"] = olcum["hata"]
+    if _vds_yetkili_mi():
+        govde["vds"] = olcum["vds"]
+    return jsonify(govde), (200 if olcum["erisilebilir"] else 503)
 
 
 @vds_bp.route("/api/vds/hedefler", methods=["GET"])
@@ -340,58 +612,184 @@ def vds_dagitim_dongusu():
     kaynak = os.environ.get("VDS_RTMP_KAYNAK", VDS_RTMP_KAYNAK)
     surecler = {}
     son_bilinen_hedefler = {}
+    bekleme = {}  # hedef başına geri çekilme: {"hata": n, "sonraki": ts, "son_hata": str}
+    pasif_baslangic = None
+    pasif_bildirildi = False
     basliklar = {"X-Vds-Token": token} if token else {}
 
+    def _hedefi_kapat(kod):
+        eski = surecler.pop(kod, None)
+        if eski:
+            _surec_oldur(eski.get("proc"))
+
+    def _sigterm(*_a):
+        raise SystemExit(0)
+
+    try:
+        signal.signal(signal.SIGTERM, _sigterm)
+    except (ValueError, OSError, AttributeError):
+        pass  # ana thread değilse sinyal kaydı atlanır
+
     print(f"[VDS-AKTARICI] Başlatıldı. Render={render_url} Kaynak={kaynak}", flush=True)
-    while True:
-        try:
-            yanit = requests.get(f"{render_url}/api/vds/hedefler", headers=basliklar, timeout=8)
-            if yanit.status_code == 200:
-                paket = yanit.json()
-                if paket.get("success") and isinstance(paket.get("hedefler"), list):
-                    yeni_harita = {str(h.get("id")): h for h in paket["hedefler"] if _hedef_adresi(h)}
-                    son_bilinen_hedefler = yeni_harita
-                    for kod in list(surecler.keys()):
-                        eski = surecler[kod]
-                        yeni = yeni_harita.get(kod)
-                        if not yeni or _hedef_adresi(yeni) != eski.get("url"):
-                            try:
-                                eski["proc"].terminate()
-                            except Exception:
-                                pass
-                            surecler.pop(kod, None)
-        except Exception as hata:
-            print(f"[VDS-AKTARICI] Render geçici erişilemez ({hata}); aktif yayınlar korunuyor.", flush=True)
-
-        for kod, hedef in list(son_bilinen_hedefler.items()):
-            mevcut = surecler.get(kod)
-            if mevcut and mevcut["proc"].poll() is None:
-                continue
-            hedef_url = _hedef_adresi(hedef)
-            if not hedef_url:
-                continue
-            komut = ffmpeg_komutu_olustur(hedef, kaynak)
+    try:
+        while True:
+            simdi = time.time()
+            render_aktif = None  # None: Render'dan geçerli cevap alınamadı (durum korunur)
             try:
-                proc = subprocess.Popen(komut, stdin=subprocess.DEVNULL)
-                surecler[kod] = {"proc": proc, "url": hedef_url}
-                print(f"[VDS-AKTARICI] Başlatıldı [{kod}] -> {len(hedef_url)} karakter hedef", flush=True)
+                yanit = requests.get(f"{render_url}/api/vds/hedefler", headers=basliklar, timeout=8)
+                if yanit.status_code == 200:
+                    paket = yanit.json()
+                    if paket.get("success") and isinstance(paket.get("hedefler"), list):
+                        render_aktif = bool(paket.get("aktif", True))
+                        yeni_harita = {str(h.get("id")): h for h in paket["hedefler"] if _hedef_adresi(h)}
+                        son_bilinen_hedefler = yeni_harita
+                        for kod in list(surecler.keys()):
+                            eski = surecler[kod]
+                            yeni = yeni_harita.get(kod)
+                            if not yeni or _hedef_adresi(yeni) != eski.get("url"):
+                                _hedefi_kapat(kod)
+                                bekleme.pop(kod, None)
             except Exception as hata:
-                print(f"[VDS-AKTARICI] FFmpeg başlatılamadı [{kod}]: {hata}", flush=True)
+                print(f"[VDS-AKTARICI] Render geçici erişilemez ({hata}); aktif yayınlar korunuyor.", flush=True)
 
-        try:
-            durum_map = {kod: {"calisiyor": (s["proc"].poll() is None), "hata": ""} for kod, s in surecler.items()}
-            if durum_map and token:
-                requests.post(f"{render_url}/api/vds/durum", headers=basliklar, json={"hedefler": durum_map}, timeout=5)
-        except Exception:
-            pass
+            for kod in list(bekleme.keys()):
+                if kod not in son_bilinen_hedefler:
+                    bekleme.pop(kod, None)
 
-        time.sleep(5)
+            # Yayın yoksa dağıtım yok: Render "pasif" derse tolerans süresi sonunda tüm hedefler kapatılır.
+            if render_aktif is True:
+                pasif_baslangic = None
+                pasif_bildirildi = False
+            elif render_aktif is False and pasif_baslangic is None:
+                pasif_baslangic = simdi
+            pasif = pasif_baslangic is not None and (simdi - pasif_baslangic) >= VDS_PASIF_TOLERANS_SN
+
+            if pasif:
+                kapananlar = list(surecler.keys())
+                for kod in kapananlar:
+                    _hedefi_kapat(kod)
+                bekleme.clear()
+                if kapananlar and not pasif_bildirildi:
+                    print(f"[VDS-AKTARICI] Yayın pasif; {len(kapananlar)} hedef kapatıldı.", flush=True)
+                if not pasif_bildirildi and token and kapananlar:
+                    try:
+                        requests.post(
+                            f"{render_url}/api/vds/durum",
+                            headers=basliklar,
+                            json={"hedefler": {k: {"calisiyor": False, "durum": "pasif", "hata": ""} for k in kapananlar}},
+                            timeout=5,
+                        )
+                    except Exception:
+                        pass
+                pasif_bildirildi = True
+                _DAGITIM_DURUM.update(
+                    pasif=True, hedef_sayisi=len(son_bilinen_hedefler), calisan=0, hatali=0,
+                    kaynak_canli=None, guncelleme=simdi, hedef_durum={},
+                )
+                time.sleep(5)
+                continue
+
+            kaynak_canli = _kaynak_canli_mi()
+
+            for kod, hedef in list(son_bilinen_hedefler.items()):
+                if _pc_direkt_mi(kod, hedef):
+                    _hedefi_kapat(kod)
+                    continue
+                mevcut = surecler.get(kod)
+                if mevcut is not None:
+                    if mevcut["proc"].poll() is None:
+                        continue
+                    # Süreç kendiliğinden kapandı (poll() zombiyi toplar): neden + geri çekilme kaydı
+                    neden = mevcut["halka"][-1] if mevcut["halka"] else f"ffmpeg çıkış kodu {mevcut['proc'].returncode}"
+                    surecler.pop(kod, None)
+                    gecikme = _backoff_kaydet(bekleme, kod, simdi - mevcut["baslangic"], neden, simdi)
+                    print(f"[VDS-AKTARICI] Hedef düştü [{kod}]: {neden} (yeniden deneme {int(gecikme)} sn sonra)", flush=True)
+                if render_aktif is False or kaynak_canli is False:
+                    continue  # yayın yok (pasif/kaynak boş): yeni ffmpeg açma; çalışanlar tolerans süresince kalır
+                b = bekleme.get(kod)
+                if b and simdi < b["sonraki"]:
+                    continue
+                hedef_url = _hedef_adresi(hedef)
+                if not hedef_url:
+                    continue
+                komut = ffmpeg_komutu_olustur(hedef, kaynak)
+                try:
+                    proc = subprocess.Popen(
+                        komut, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE
+                    )
+                    halka = deque(maxlen=20)
+                    threading.Thread(
+                        target=_stderr_toplayici, args=(proc, kod, hedef_url, halka), name=f"vds-log-{kod}", daemon=True
+                    ).start()
+                    surecler[kod] = {"proc": proc, "url": hedef_url, "baslangic": simdi, "halka": halka}
+                    print(f"[VDS-AKTARICI] Başlatıldı [{kod}] -> {len(hedef_url)} karakter hedef", flush=True)
+                except Exception as hata:
+                    gecikme = _backoff_kaydet(bekleme, kod, 0, f"FFmpeg başlatılamadı: {hata}", simdi)
+                    print(f"[VDS-AKTARICI] FFmpeg başlatılamadı [{kod}]: {hata} ({int(gecikme)} sn sonra tekrar)", flush=True)
+
+            # Gerçek durum haritası: yayinda / bekliyor / hata
+            durum_map = {}
+            for kod, hedef in son_bilinen_hedefler.items():
+                if _pc_direkt_mi(kod, hedef):
+                    continue
+                s = surecler.get(kod)
+                b = bekleme.get(kod)
+                if s is not None and s["proc"].poll() is None:
+                    yayinda = (simdi - s["baslangic"]) >= 5
+                    durum_map[kod] = {"calisiyor": yayinda, "durum": "yayinda" if yayinda else "bekliyor", "hata": ""}
+                elif b:
+                    bekle_sn = max(0, int(b["sonraki"] - simdi))
+                    durum_map[kod] = {
+                        "calisiyor": False,
+                        "durum": "hata",
+                        "hata": f"{b['son_hata']} (yeniden deneme {bekle_sn} sn)"[:300],
+                    }
+                else:
+                    durum_map[kod] = {
+                        "calisiyor": False,
+                        "durum": "bekliyor",
+                        "hata": "Yayın kaynağı bekleniyor." if kaynak_canli is False else "",
+                    }
+            _DAGITIM_DURUM.update(
+                pasif=False,
+                hedef_sayisi=len(durum_map),
+                calisan=sum(1 for v in durum_map.values() if v["calisiyor"]),
+                hatali=sum(1 for v in durum_map.values() if v["durum"] == "hata"),
+                kaynak_canli=kaynak_canli,
+                guncelleme=simdi,
+                hedef_durum={k: {"durum": v["durum"], "hata": v["hata"]} for k, v in durum_map.items()},
+            )
+            try:
+                if durum_map and token:
+                    requests.post(f"{render_url}/api/vds/durum", headers=basliklar, json={"hedefler": durum_map}, timeout=5)
+            except Exception:
+                pass
+
+            time.sleep(5)
+    finally:
+        # Servis durdurulurken zombi/yetim ffmpeg bırakma
+        for kod in list(surecler.keys()):
+            eski = surecler.pop(kod, None)
+            if eski:
+                _surec_oldur(eski.get("proc"), sure=3.0, senkron=True)
+
+
+def _backoff_kaydet(bekleme, kod, calisma_sn, neden, simdi):
+    """Hedef başına üstel geri çekilme (ilk,2x,...,tavan). Uzun süre kararlı çalışıp düşen hedefte sayaç sıfırlanır."""
+    b = bekleme.setdefault(kod, {"hata": 0, "sonraki": 0.0, "son_hata": ""})
+    if calisma_sn >= VDS_KARARLI_SN:
+        b["hata"] = 0
+    b["hata"] += 1
+    gecikme = min(VDS_BACKOFF_TAVAN_SN, VDS_BACKOFF_ILK_SN * (2 ** min(b["hata"] - 1, 10)))
+    b["sonraki"] = simdi + gecikme
+    b["son_hata"] = str(neden or "")[:240]
+    return gecikme
 
 
 def _vds_ingest_sunucusu_baslat(kaynak_rtmp=VDS_RTMP_KAYNAK, port=VDS_INGEST_PORT):
     """Yalnızca VDS üzerinde çalışır: tarayıcıdan gelen WebM/MP4 parçalarını yerel RTMP'ye basar."""
     kilit = threading.Lock()
-    durum = {"proc": None, "mime": "", "son_hata": ""}
+    durum = {"proc": None, "mime": "", "son_hata": "", "basla": 0.0}
 
     def _kapat():
         proc = durum.get("proc")
@@ -402,10 +800,7 @@ def _vds_ingest_sunucusu_baslat(kaynak_rtmp=VDS_RTMP_KAYNAK, port=VDS_INGEST_POR
                     proc.stdin.close()
             except Exception:
                 pass
-            try:
-                proc.terminate()
-            except Exception:
-                pass
+            _surec_oldur(proc)  # terminate -> wait(3 sn) -> kill (arka planda, zombi bırakmaz)
 
     def _baslat(mime):
         _kapat()
@@ -448,6 +843,7 @@ def _vds_ingest_sunucusu_baslat(kaynak_rtmp=VDS_RTMP_KAYNAK, port=VDS_INGEST_POR
         durum["proc"] = subprocess.Popen(cmd, stdin=subprocess.PIPE)
         durum["mime"] = mime or ""
         durum["son_hata"] = ""
+        durum["basla"] = time.time()
 
     beklenen_token = (
         os.environ.get("VDS_SYNC_TOKEN")
@@ -476,6 +872,16 @@ def _vds_ingest_sunucusu_baslat(kaynak_rtmp=VDS_RTMP_KAYNAK, port=VDS_INGEST_POR
             self.send_header("Content-Length", str(len(govde)))
             self.end_headers()
             self.wfile.write(govde)
+
+        def do_GET(self):
+            # Sağlık uç noktası ingest kilidini (kilit) KULLANMAZ: yayın akışını asla bekletmez.
+            if self.path.split("?", 1)[0].rstrip("/") != "/ingest/saglik":
+                self._json_don(404, {"success": False, "mesaj": "Bulunamadı."})
+                return
+            if not self._yetkili():
+                self._json_don(403, {"success": False, "mesaj": "Yetkisiz."})
+                return
+            self._json_don(200, _saglik_paketi(durum))
 
         def do_POST(self):
             if not self._yetkili():
@@ -525,8 +931,9 @@ def _vds_ingest_sunucusu_baslat(kaynak_rtmp=VDS_RTMP_KAYNAK, port=VDS_INGEST_POR
                     _kapat()
                     self._json_don(500, {"success": False, "mesaj": f"FFmpeg akışı kesildi: {hata}"})
                     return
+            gercek = _DAGITIM_DURUM.get("hedef_durum") or {}
             harita = {
-                str(h.get("id")): {"durum": "yayinda", "hata": ""}
+                str(h.get("id")): (gercek.get(str(h.get("id"))) or {"durum": "yayinda", "hata": ""})
                 for h in hedefler
                 if isinstance(h, dict) and h.get("id")
             }

@@ -1,0 +1,29 @@
+# RTMP alıcı sunucu (PC/Iriun köprüsü ve VDS ingest buraya basar; dağıtım ffmpeg'leri buradan -c copy okur)
+[Unit]
+Description=Halic RTMP sunucusu (MediaMTX)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Slice=halic-yayin.slice
+User=halic
+Group=halic
+ExecStart=/usr/local/bin/mediamtx /etc/halic/mediamtx.yml
+Restart=always
+RestartSec=2
+StartLimitIntervalSec=0
+
+# Kaynak sınırları (OOM durumunda diğer servisler değil önce bu kısıtlanır)
+MemoryHigh=250M
+MemoryMax=400M
+TasksMax=100
+CPUQuota=100%
+LimitNOFILE=4096
+OOMScoreAdjust=-300
+
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
+
+[Install]
+WantedBy=multi-user.target

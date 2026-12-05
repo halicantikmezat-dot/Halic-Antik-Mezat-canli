@@ -1,0 +1,37 @@
+# Ingest HTTP alıcısı (tarayıcı parçası -> x264 -> yerel RTMP) + hedef dağıtım döngüsü (ffmpeg -c copy, hedef başına 1 süreç)
+# deploy/vds_baslat.py yalnızca moduller/yayin_koprusu/vds_aktarici.py'yi hafif şekilde çalıştırır (Flask/DB çekirdeği yüklenmez).
+[Unit]
+Description=Halic yayin ingest + dagitim (vds_aktarici)
+After=network-online.target halic-mediamtx.service
+Wants=network-online.target halic-mediamtx.service
+
+[Service]
+Slice=halic-yayin.slice
+User=halic
+Group=halic
+WorkingDirectory=/opt/halic
+EnvironmentFile=/etc/halic/halic-yayin.env
+ExecStart=/usr/bin/python3 -u /opt/halic/deploy/vds_baslat.py
+Restart=always
+RestartSec=3
+StartLimitIntervalSec=0
+
+# Durdururken ffmpeg alt süreçleri dahil tüm cgroup sonlandırılır (zombi/yetim kalmaz)
+KillMode=control-group
+TimeoutStopSec=10
+LogsDirectory=halic-yayin
+
+# Kaynak sınırları: x264 ingest (~1 çekirdek) + hedef başına ffmpeg copy (40-80 MB)
+MemoryHigh=1500M
+MemoryMax=2G
+TasksMax=200
+CPUQuota=250%
+LimitNOFILE=4096
+OOMScoreAdjust=-100
+
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
+
+[Install]
+WantedBy=multi-user.target

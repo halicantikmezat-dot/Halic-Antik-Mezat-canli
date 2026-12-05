@@ -199,6 +199,12 @@ def _kanallar(kayit):
     return _kanallari_temizle((kayit or {}).get("kanallar") or {})
 
 
+def _hafif_kayit():
+    """Salt-okunur kullanım için D.kopya() yerine sığ kopya (JSON dump/load maliyeti yok)."""
+    with D.KILIT:
+        return dict(D.BELLEK)
+
+
 def _webhook_adresi(kayit):
     kayitli = D.guvenli_url((kayit or {}).get("webhook_url") or "")
     if kayitli:
@@ -311,7 +317,7 @@ def _meta_kanal_aktif():
             mesaj = D.DINLEYICI_MESAJ.get("meta") or ""
             if mesaj and mesaj != "Son yorum alındı":
                 return True
-    kayit = D.kopya()
+    kayit = _hafif_kayit()
     if not str(kayit.get("aktif_dukkan") or ""):
         return False
     kanallar = _kanallar(kayit)
@@ -319,15 +325,43 @@ def _meta_kanal_aktif():
 
 
 def webhook_kabul(veri=None):
-    if D.kopru_kabul is not None and D.kopru_kabul():
-        return True
+    try:
+        if D.kopru_kabul is not None and D.kopru_kabul():
+            return True
+    except Exception as hata:
+        print(f"[CANLI YAYIN] kopru kabul atlandi: {hata}", flush=True)
     govde = veri if isinstance(veri, dict) else {}
     return _webhook_anahtari_gecerli(govde)
 
 
+def _meta_sir_sunuldu_mu(veri=None):
+    govde = veri if isinstance(veri, dict) else {}
+    adaylar = (
+        request.headers.get("X-Webhook-Secret"),
+        request.headers.get("X-Entegrasyon-Token"),
+        request.headers.get("X-Mezat-Key"),
+        request.headers.get("X-Webhook-Token"),
+        request.headers.get("X-Make-Apikey"),
+        request.args.get("hub.verify_token"),
+        request.args.get("token"),
+        govde.get("token"),
+        govde.get("verify_token"),
+        govde.get("hub.verify_token"),
+    )
+    return any(str(aday or "").strip() for aday in adaylar)
+
+
 def _meta_post_kabul():
     veri = request.get_json(silent=True) or {}
-    return webhook_kabul(veri)
+    if webhook_kabul(veri):
+        return True
+    # Meta özel başlık gönderemez. İmza sırrı (META_APP_SECRET) hiç tanımlı değilse,
+    # yanlış bir sır sunulmamışsa ve yorum kanalı açıksa kabul edilir.
+    if (os.environ.get("META_APP_SECRET") or os.environ.get("FACEBOOK_APP_SECRET") or "").strip():
+        return False
+    if _meta_sir_sunuldu_mu(veri):
+        return False
+    return bool(_meta_kanal_aktif())
 
 
 def _meta_ping_challenge(veri):
@@ -348,8 +382,7 @@ def _meta_dogrulama_yaniti():
     mode = str(request.args.get("hub.mode") or "")
     token = str(request.args.get("hub.verify_token") or "")
     challenge = str(request.args.get("hub.challenge") or "")
-    beklenen = (os.environ.get("META_WEBHOOK_VERIFY_TOKEN") or os.environ.get("ENTEGRASYON_TOKEN") or "").strip()
-    if mode == "subscribe" and challenge and beklenen and _sabit_esit_metin(token, beklenen):
+    if mode == "subscribe" and challenge and any(_sabit_esit_metin(token, b) for b in _webhook_anahtarlari()):
         return Response(challenge, mimetype="text/plain")
     return Response("forbidden", status=403, mimetype="text/plain")
 
@@ -363,17 +396,24 @@ def _meta_platform(ham):
     return ""
 
 
-def _meta_hedef_oda(satir):
+def _meta_hedef_oda_ayrintili(satir):
+    """(havuzda kayıtlı mı, hedef oda) döndürür. Kayıtlı hesabın odası çözülemezse oda boş gelir."""
     hesap = str((satir or {}).get("hesap_kodu") or "").strip()
     if not hesap:
-        return ""
+        return False, ""
     try:
-        from moduller.sosyal_havuz.sosyal_kopru import hesap_hedef_odasi
+        from moduller.sosyal_havuz.sosyal_kopru import hesap_hedef_odasi, hesap_kayitli_mi
 
-        return str(hesap_hedef_odasi(hesap, (satir or {}).get("platform") or "") or "")
+        platform = (satir or {}).get("platform") or ""
+        oda = str(hesap_hedef_odasi(hesap, platform) or "")
+        return (bool(oda) or bool(hesap_kayitli_mi(hesap))), oda
     except Exception as hata:
         print(f"[CANLI YAYIN] meta oda eslesmedi: {hata}", flush=True)
-        return ""
+        return False, ""
+
+
+def _meta_hedef_oda(satir):
+    return _meta_hedef_oda_ayrintili(satir)[1]
 
 
 def _meta_duz_satir(veri):
@@ -391,35 +431,77 @@ def _meta_duz_satir(veri):
     }
 
 
+def _meta_alan_platformu(alan):
+    temiz = str(alan or "").strip().lower()
+    if temiz in ("comments", "live_comments", "mentions"):
+        return "instagram"
+    if temiz in ("feed", "live_videos"):
+        return "facebook"
+    return ""
+
+
+def _meta_deger_satiri(value, nesne, sayfa, alan=""):
+    """`value` nesnesinden tek yorum satırı çıkarır. Yorum yoksa None."""
+    if not isinstance(value, dict):
+        return None
+    metin = value.get("message") or value.get("text") or value.get("comment") or ""
+    if isinstance(metin, dict):
+        metin = metin.get("message") or metin.get("text") or ""
+    if not str(metin or "").strip():
+        return None
+    gonderen = value.get("from") if isinstance(value.get("from"), dict) else {}
+    platform = (
+        _meta_platform(value.get("platform") or value.get("item"))
+        or nesne
+        or _meta_alan_platformu(alan)
+        or "facebook"
+    )
+    return {
+        "platform": platform,
+        "kullanici": gonderen.get("username") or gonderen.get("name") or value.get("username") or platform,
+        "mesaj": metin,
+        "hesap_kodu": sayfa or str(value.get("page_id") or "").strip(),
+    }
+
+
 def _meta_satirlari(veri):
+    # Kök dizi: her öğe ayrı payload gibi işlenir.
+    if isinstance(veri, list):
+        toplam = []
+        for oge in veri[:50]:
+            if isinstance(oge, dict):
+                toplam.extend(_meta_satirlari(oge))
+        return toplam
     if not isinstance(veri, dict):
         return []
     duz = _meta_duz_satir(veri)
     if duz:
         return [duz]
     nesne = _meta_platform(veri.get("object"))
+    kok_sayfa = str(veri.get("hesap_kodu") or veri.get("page_id") or veri.get("entry_id") or "").strip()
     satirlar = []
+
+    def _ekle(value, sayfa, alan):
+        satir = _meta_deger_satiri(value, nesne, sayfa or kok_sayfa, alan)
+        if satir:
+            satirlar.append(satir)
+
+    # Kök: {"field": ..., "value": {...}} ve {"changes": [...]}
+    if isinstance(veri.get("value"), dict):
+        _ekle(veri.get("value"), "", veri.get("field"))
+    for change in veri.get("changes") or []:
+        if isinstance(change, dict):
+            _ekle(change.get("value"), "", change.get("field"))
     for entry in veri.get("entry") or []:
         if not isinstance(entry, dict):
             continue
         sayfa = str(entry.get("id") or "").strip()
+        # Entry üzerinde doğrudan field/value
+        if isinstance(entry.get("value"), dict):
+            _ekle(entry.get("value"), sayfa, entry.get("field"))
         for change in entry.get("changes") or []:
-            value = (change or {}).get("value") if isinstance(change, dict) else None
-            if not isinstance(value, dict):
-                continue
-            metin = value.get("message") or value.get("text") or ""
-            if not str(metin or "").strip():
-                continue
-            gonderen = value.get("from") if isinstance(value.get("from"), dict) else {}
-            platform = _meta_platform(value.get("platform") or value.get("item")) or nesne or "facebook"
-            satirlar.append(
-                {
-                    "platform": platform,
-                    "kullanici": gonderen.get("username") or gonderen.get("name") or platform,
-                    "mesaj": metin,
-                    "hesap_kodu": sayfa,
-                }
-            )
+            if isinstance(change, dict):
+                _ekle(change.get("value"), sayfa, change.get("field"))
     return satirlar
 
 
@@ -622,12 +704,29 @@ def _dinleyici_anlik():
         }
 
 
+_KISA_ONBELLEK = {}
+_KISA_ONBELLEK_KILIT = threading.Lock()
+
+
+def _kisa_onbellek(anahtar, saniye, uretici):
+    """Sık durum sorgularında aynı DB/dosya okumasını birkaç saniye bellekte tutar."""
+    simdi = time.time()
+    with _KISA_ONBELLEK_KILIT:
+        kayit = _KISA_ONBELLEK.get(anahtar)
+        if kayit is not None and simdi - kayit[0] < saniye:
+            return kayit[1]
+    deger = uretici()
+    with _KISA_ONBELLEK_KILIT:
+        _KISA_ONBELLEK[anahtar] = (time.time(), deger)
+    return deger
+
+
 def _orkestrator_platform_durumu(ad):
     ork = _orkestrator_al()
     if ork is None:
         return None
     try:
-        kayit = ork._hedefleri_oku()
+        kayit = _kisa_onbellek("ork_hedef", 2.0, ork._hedefleri_oku)
         kart = ork._kart(ad, kayit)
         durum = str((kart or {}).get("durum") or "kapali").strip().lower()
         if durum in ("bagli", "baglaniyor", "kapali", "hata"):
@@ -641,13 +740,13 @@ def _dinleyici_ozet(kayit=None):
     from moduller.sosyal_havuz.kalici_depo_ve_push import _push_sayisi
 
     if kayit is None:
-        kayit = D.kopya()
+        kayit = _hafif_kayit()
     anlik = _dinleyici_anlik()
 
     try:
         from moduller.sosyal_havuz.sosyal_kopru import aktif_kopru_ozeti
 
-        kopru_ozet = aktif_kopru_ozeti()
+        kopru_ozet = _kisa_onbellek("kopru_ozet", 2.0, aktif_kopru_ozeti)
     except Exception:
         kopru_ozet = {}
 
@@ -692,7 +791,7 @@ def _dinleyici_ozet(kayit=None):
         "facebook_mesaj": anlik.get("facebook_mesaj") or "",
         "coklu_sayfalar": kopru_ozet.get("sayilar") or {},
         "webhook": _webhook_rozet(kayit),
-        "push_abone": _push_sayisi(),
+        "push_abone": _kisa_onbellek("push_sayisi", 5.0, _push_sayisi),
         "toplam_yorum": anlik["toplam_yorum"],
         "otomatik_pey": anlik["otomatik_pey"],
     }
@@ -739,12 +838,49 @@ def _olcum_yayinla(zorla):
         print(f"[CANLI YAYIN] olcum yayini: {hata}", flush=True)
 
 
+_OLCUM_KALICI_AN = 0.0
+_OLCUM_KALICI_BEKLIYOR = False
+_OLCUM_KALICI_ARALIK = 3.0
+
+
+def _olcum_kalici_yaz_gecikmeli():
+    global _OLCUM_KALICI_AN, _OLCUM_KALICI_BEKLIYOR
+    _OLCUM_KALICI_BEKLIYOR = False
+    _OLCUM_KALICI_AN = time.time()
+    try:
+        _dinleyici_kalici()
+    except Exception as hata:
+        print(f"[CANLI YAYIN] olcum kalici yazim: {hata}", flush=True)
+
+
+def _olcum_kalici_hafif():
+    """Yorum başına DB/Redis yazmaz. En fazla 3 sn'de bir yazar, aradaki son değer tek seferlik gecikmeli yazılır."""
+    global _OLCUM_KALICI_AN, _OLCUM_KALICI_BEKLIYOR
+    simdi = time.time()
+    kalan = _OLCUM_KALICI_ARALIK - (simdi - _OLCUM_KALICI_AN)
+    if kalan <= 0:
+        _OLCUM_KALICI_AN = simdi
+        _dinleyici_kalici()
+        return
+    if _OLCUM_KALICI_BEKLIYOR:
+        return
+    _OLCUM_KALICI_BEKLIYOR = True
+    try:
+        import gevent
+
+        gevent.spawn_later(kalan, _olcum_kalici_yaz_gecikmeli)
+    except Exception:
+        timer = threading.Timer(kalan, _olcum_kalici_yaz_gecikmeli)
+        timer.daemon = True
+        timer.start()
+
+
 def _olcum_artir(pey):
     with D.DINLEYICI_KILIT:
         D.OLCUM["toplam_yorum"] = int(D.OLCUM.get("toplam_yorum") or 0) + 1
         if pey:
             D.OLCUM["otomatik_pey"] = int(D.OLCUM.get("otomatik_pey") or 0) + 1
-    _dinleyici_kalici()
+    _olcum_kalici_hafif()
     _olcum_yayinla(False)
 
 
@@ -1005,8 +1141,8 @@ def _orkestratore_devret(kayit, nesil=None):
 
 def platform_dinleyici_baslat(kayit=None, nesil=None):
     if nesil is not None and not _komut_guncel(nesil):
-        return _dinleyici_ozet(kayit or D.kopya())
-    kayit = kayit or D.kopya()
+        return _dinleyici_ozet(kayit or _hafif_kayit())
+    kayit = kayit or _hafif_kayit()
     kod = str(kayit.get("aktif_dukkan") or "")
     if not kod:
         platform_dinleyici_durdur(nesil)
@@ -1027,6 +1163,13 @@ def platform_dinleyici_durdur(nesil=None):
     for p in ("youtube", "tiktok", "twitch", "kick", "instagram", "facebook"):
         _dinleyici_yenile(p, "", "", None)
     _orkestrator_birak(sahip)
+    # Havuz hesaplarından (sosyal_kanallar) açılmış işçi/Chrome'lar da yayın kapanınca temiz kapansın.
+    ork = _orkestrator_al()
+    if ork is not None:
+        try:
+            ork.yayin_kapandi_temizle()
+        except Exception as hata:
+            print(f"[CANLI YAYIN] orkestrator temizligi: {hata}", flush=True)
     _meta_not("", False)
 
 
@@ -1105,9 +1248,10 @@ def _kopru_yonet(veri, islem):
         return _paket(D.KANAL_ETIKET[platform] + " köprüsü durduruldu.")
 
     hedef = str((veri or {}).get("hedef") or "").strip()
+    guncel_kayit = _hafif_kayit()
     if not hedef:
-        hedef = str((_kanallar(D.kopya()).get(platform)) or "").strip()
-    kod = str(D.kopya().get("aktif_dukkan") or "") or D.SABIT_CANLI_DUKKAN
+        hedef = str((_kanallar(guncel_kayit).get(platform)) or "").strip()
+    kod = str(guncel_kayit.get("aktif_dukkan") or "") or D.SABIT_CANLI_DUKKAN
     if platform == "tiktok":
         kullanici = _tiktok_kullanici(hedef)
         if not kullanici:

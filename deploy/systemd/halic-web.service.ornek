@@ -1,0 +1,32 @@
+# OPSİYONEL: Ana web uygulaması + yorum işçileri/Chrome aynı VDS'de koşacaksa kullanın (uzantı .ornek: varsayılan kurulmaz).
+# Render'da koşuyorsa bu birimi KURMAYIN. Kullanmak için: kopyalayıp adını halic-web.service yapın.
+# Chrome/Selenium alt süreçleri bu servisin cgroup'unda olduğundan MemoryMax Chrome'u da kapsar:
+# sınır aşılırsa yalnızca bu servis yeniden başlar; yayın (halic-yayin) ve RTMP etkilenmez.
+[Unit]
+Description=Halic web + yorum isleri (gunicorn)
+After=network-online.target
+
+[Service]
+Slice=halic-yayin.slice
+User=halic
+Group=halic
+WorkingDirectory=/opt/halic
+EnvironmentFile=/etc/halic/halic-web.env
+ExecStart=/usr/bin/python3 -m gunicorn -c gunicorn.conf.py app:app
+Restart=always
+RestartSec=5
+StartLimitIntervalSec=0
+KillMode=control-group
+TimeoutStopSec=20
+
+MemoryHigh=2500M
+MemoryMax=3G
+TasksMax=400
+CPUQuota=200%
+OOMScoreAdjust=300
+
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

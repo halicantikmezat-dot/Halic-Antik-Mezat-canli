@@ -4,6 +4,7 @@ import json
 import os
 import re
 import threading
+import time
 from datetime import datetime, timezone
 from functools import wraps
 from urllib.error import HTTPError
@@ -39,7 +40,35 @@ def aktif_kopru_ozeti():
         }
 
 
+_SATIR_ONBELLEK = {"zaman": 0.0, "satirlar": None}
+_SATIR_ONBELLEK_KILIT = threading.Lock()
+_SATIR_ONBELLEK_SN = 3.0
+_SON_ETKINLIK_YAZILDI = {}
+_SON_ETKINLIK_ARALIK = 15.0
+
+
+def _onbellek_temizle():
+    with _SATIR_ONBELLEK_KILIT:
+        _SATIR_ONBELLEK["satirlar"] = None
+
+
+def _satirlar_onbellekli():
+    """Yorum yolunda her yorumda tüm kanal tablosunu okumamak için kısa süreli (3 sn) bellek kopyası.
+    Yazma işlemleri `_ozet_senkronize` ile önbelleği hemen sıfırlar."""
+    simdi = time.monotonic()
+    with _SATIR_ONBELLEK_KILIT:
+        onbellek = _SATIR_ONBELLEK["satirlar"]
+        if onbellek is not None and simdi - _SATIR_ONBELLEK["zaman"] < _SATIR_ONBELLEK_SN:
+            return onbellek
+    taze = [dict(satir) for satir in _satirlar()]
+    with _SATIR_ONBELLEK_KILIT:
+        _SATIR_ONBELLEK["satirlar"] = taze
+        _SATIR_ONBELLEK["zaman"] = time.monotonic()
+    return taze
+
+
 def _ozet_senkronize(satirlar=None, yayinla=False):
+    _onbellek_temizle()
     if satirlar is None:
         satirlar = _satirlar()
     plat = {}
@@ -156,14 +185,25 @@ def _satirlar():
     )
 
 
-def _kanal_bul(ham_kod):
+def _kanal_bul(ham_kod, taze=False):
     aranan = hesap_anahtari(ham_kod)
     if not aranan:
         return None
-    for satir in _satirlar():
+    for satir in (_satirlar() if taze else _satirlar_onbellekli()):
         if hesap_anahtari(satir.get("hesap_kodu")) == aranan:
             return satir
     return None
+
+
+def hesap_kayitli_mi(ham_kod):
+    """Hesap, havuzda (sosyal_kanallar) aktif bir kanal olarak kayıtlı mı?"""
+    aranan = hesap_anahtari(ham_kod)
+    if not aranan:
+        return False
+    for satir in _satirlar_onbellekli():
+        if hesap_anahtari(satir.get("hesap_kodu")) == aranan and int(satir.get("aktif") or 0) == 1:
+            return True
+    return False
 
 
 def hesap_hedef_odasi(ham_kod, platform=""):
@@ -172,7 +212,7 @@ def hesap_hedef_odasi(ham_kod, platform=""):
         return ""
     platform_kodu = str(platform or "").strip().lower()
     adaylar = []
-    for satir in _satirlar():
+    for satir in _satirlar_onbellekli():
         if hesap_anahtari(satir.get("hesap_kodu")) != aranan:
             continue
         if int(satir.get("aktif") or 0) != 1:
@@ -290,7 +330,9 @@ def _hesabi_yayina_al(kayit, rtmp_url, stream_key):
     try:
         from moduller.sosyal_havuz import orkestrator
 
-        orkestrator.bos_slotu_doldur((kayit or {}).get("platform"), (kayit or {}).get("hesap_kodu"))
+        # Yayın kesin kapalıysa işçi/Chrome açma; yayın açılınca orkestratör gözetçisi aktif hesapları bağlar.
+        if orkestrator.yayin_durumu() is not False:
+            orkestrator.bos_slotu_doldur((kayit or {}).get("platform"), (kayit or {}).get("hesap_kodu"))
     except Exception as hata:
         print(f"[SOSYAL KOPRU] orkestrator atlandi: {hata}", flush=True)
     return notlar
@@ -332,7 +374,7 @@ def kanal_ekle(platform, sayfa_adi, hesap_kodu, hedef_dukkan, rtmp_url="", strea
     hedef = _hedef_gecerli(hedef_dukkan)
     if not hedef:
         return None, "Hedef dükkan tanınmadı."
-    if _kanal_bul(kod) is not None:
+    if _kanal_bul(kod, taze=True) is not None:
         return None, "Bu sayfa kodu zaten kayıtlı."
     db = _db()
     olusan = _simdi()
@@ -431,10 +473,9 @@ def kanal_sil(kanal_id):
 
 def _yayindaki_kod():
     try:
-        from moduller.sosyal_havuz.canli_durum_ve_pey import herkese_acik_durum
+        from moduller.sosyal_havuz.canli_durum_ve_pey import aktif_dukkan_hafif
 
-        durum = herkese_acik_durum() or {}
-        return str(durum.get("aktif_dukkan") or "").strip().lower()
+        return aktif_dukkan_hafif().strip().lower()
     except Exception as hata:
         print(f"[SOSYAL KOPRU] yayindaki dukkan okunamadi: {hata}", flush=True)
         return ""
@@ -463,12 +504,18 @@ def _yorum_alanlari(veri):
 
 
 def _son_etkinlik(kanal_id):
+    # Yorum başına DB yazımı yerine kanal başına en fazla 15 sn'de bir güncelle.
+    anahtar = int(kanal_id)
+    son = _SON_ETKINLIK_YAZILDI.get(anahtar)
+    if son is not None and time.monotonic() - son < _SON_ETKINLIK_ARALIK:
+        return
     db = _db()
     db.session.execute(
         text("UPDATE sosyal_kanallar SET son_etkinlik = :an WHERE id = :id"),
-        {"an": _simdi(), "id": int(kanal_id)},
+        {"an": _simdi(), "id": anahtar},
     )
     db.session.commit()
+    _SON_ETKINLIK_YAZILDI[anahtar] = time.monotonic()
 
 
 def _sohbete_yaz(oda, platform_adi, sayfa_adi, kullanici, mesaj):
