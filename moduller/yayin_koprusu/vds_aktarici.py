@@ -802,7 +802,7 @@ def _vds_ingest_sunucusu_baslat(kaynak_rtmp=VDS_RTMP_KAYNAK, port=VDS_INGEST_POR
                 pass
             _surec_oldur(proc)  # terminate -> wait(3 sn) -> kill (arka planda, zombi bırakmaz)
 
-    def _baslat(mime):
+    def _baslat(mime, hedefler=None):
         _kapat()
         bicim = "mp4" if "mp4" in str(mime or "").lower() else "matroska"
         cmd = [
@@ -840,6 +840,15 @@ def _vds_ingest_sunucusu_baslat(kaynak_rtmp=VDS_RTMP_KAYNAK, port=VDS_INGEST_POR
             "no_duration_filesize",
             kaynak_rtmp,
         ]
+        try:  # "diger" Instagram uyum modu (DIGER_IG_UYUM); kapalıyken boş liste, komut değişmez
+            from moduller.yayin_koprusu.diger_ig_uyum import ffmpeg_argumanlari
+
+            ig_ek = ffmpeg_argumanlari(hedefler)
+        except Exception:
+            ig_ek = []
+        if ig_ek:
+            cmd[-1:-1] = ig_ek
+            print("[VDS-INGEST] Instagram uyum modu aktif (dikey 9:16, 2 sn anahtar kare).", flush=True)
         durum["proc"] = subprocess.Popen(cmd, stdin=subprocess.PIPE)
         durum["mime"] = mime or ""
         durum["son_hata"] = ""
@@ -917,7 +926,7 @@ def _vds_ingest_sunucusu_baslat(kaynak_rtmp=VDS_RTMP_KAYNAK, port=VDS_INGEST_POR
                 proc = durum.get("proc")
                 if baslik or proc is None or proc.poll() is not None:
                     try:
-                        _baslat(mime)
+                        _baslat(mime, hedefler)
                         proc = durum.get("proc")
                     except Exception as hata:
                         durum["son_hata"] = str(hata)
